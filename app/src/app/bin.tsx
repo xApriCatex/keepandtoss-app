@@ -2,13 +2,13 @@
 // (iOS asks first).
 import { Image } from 'expo-image';
 import { useRouter } from 'expo-router';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, FlatList, Modal, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { imageUri } from '@/lib/library';
 import { countOf, formatDate, formatDuration, type Item } from '@/lib/sessions';
-import { askForRating, noteEmptied } from '@/lib/review';
+import { askIfDue, noteEmptied } from '@/lib/review';
 import { emptyBin, rescue, useStore } from '@/lib/store';
 import { Button } from '@/ui/Button';
 import { haptic, useColors } from '@/ui/theme';
@@ -25,7 +25,8 @@ export default function Bin() {
   const byId = useStore(s => s.byId);
   const deleting = useStore(s => s.deleting);
   const [done, setDone] = useState<string | null>(null);
-  const [rate, setRate] = useState(false);
+  // A rating, if one is due, is asked for after this screen closes, whichever way it is left.
+  useEffect(() => () => void setTimeout(askIfDue, 600), []);
   const [failed, setFailed] = useState(false);
   const [look, setLook] = useState<string | null>(null);
   const [barH, setBarH] = useState(120);
@@ -43,7 +44,7 @@ export default function Bin() {
     if (typeof n === 'number' && n > 0) {
       haptic.done();
       setDone(label);
-      setRate(await noteEmptied());
+      noteEmptied();
     } else if (n === 'failed') setFailed(true);
     // 'cancelled': the person said no to iOS. Nothing to say; the bin is as it was.
   };
@@ -62,11 +63,7 @@ export default function Bin() {
         <Button
           label="Done"
           kind="secondary"
-          onPress={() => {
-            router.back();
-            // Once the success screen is closed, not while it is being read.
-            if (rate) setTimeout(askForRating, 600);
-          }}
+          onPress={() => router.back()}
           style={{ marginTop: 24, alignSelf: 'stretch' }}
         />
       </View>

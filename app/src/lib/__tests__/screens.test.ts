@@ -1,3 +1,4 @@
+/// <reference types="node" />
 // Standing check (LESSONS.md 2026-11-04): on iOS 26 the large-title header is transparent, so a scrolling list in a
 // screen with a header must set contentInsetAdjustmentBehavior="automatic" or its top hides under the title.
 // A screen whose lists are not under the header says so with a `no-header-inset:` comment giving the reason.

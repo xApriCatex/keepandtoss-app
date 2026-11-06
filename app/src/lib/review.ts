@@ -16,15 +16,20 @@ async function count(): Promise<number> {
   return batches;
 }
 
-/** Call after the bin was emptied. Returns whether this is a moment to ask for a rating. */
-export async function noteEmptied(): Promise<boolean> {
+let due = false;
+
+/** Call after the bin was emptied (a real, non-empty delete). Marks a rating as due on the 2nd and 5th time. */
+export async function noteEmptied(): Promise<void> {
   const n = (await count()) + 1;
   batches = n;
   writeText(FILE, String(n)).catch(() => {});
-  return ASK_AT.has(n);
+  if (ASK_AT.has(n)) due = true;
 }
 
-export async function askForRating() {
+/** Call once the bin screen has closed, however it was left (Done, Back, swipe back). Asks at most once per mark. */
+export async function askIfDue() {
+  if (!due) return;
+  due = false;
   try {
     if (await StoreReview.isAvailableAsync()) await StoreReview.requestReview();
   } catch {}
