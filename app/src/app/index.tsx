@@ -105,10 +105,13 @@ function Sessions({ limited }: { limited: boolean }) {
   const topKey = useRef<string | null>(null);
   const shown = useRef(view);
   const retries = useRef(0);
+  const atTop = useRef(true);
   useEffect(() => {
     if (shown.current === view) return;
     shown.current = view;
     retries.current = 0;
+    // At the top of the list, stay there: jumping to the first set would hide the lines above it.
+    if (atTop.current) return;
     const key = topKey.current;
     const index = key ? rows.findIndex(r => keysOf(r).includes(key)) : -1;
     if (index <= 0) return;
@@ -139,6 +142,7 @@ function Sessions({ limited }: { limited: boolean }) {
         data={rows}
         keyExtractor={r => `${r.kind}:${keysOf(r)[0]}`}
         onViewableItemsChanged={({ viewableItems }) => {
+          atTop.current = viewableItems.some(v => v.index === 0);
           const top = viewableItems.find(v => (v.item as Row).kind !== 'head');
           if (top) topKey.current = keysOf(top.item as Row)[0];
         }}
