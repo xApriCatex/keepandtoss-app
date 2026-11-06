@@ -1,19 +1,37 @@
 // The swiping screen: one set (a month, or a quick sort), top three cards, Toss / Undo / Later / Keep underneath.
 // no-header-inset: its scroll views are the cap and finished panels inside the deck, below the header.
-import { useLocalSearchParams, useRouter } from 'expo-router';
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
-import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useLocalSearchParams, useRouter } from "expo-router";
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  useWindowDimensions,
+  View,
+} from "react-native";
+import {
+  SafeAreaView,
+  useSafeAreaInsets,
+} from "react-native-safe-area-context";
 
-import { FREE_PER_DAY, left as quotaLeft } from '@/lib/quota';
-import { countOf, deck, progress } from '@/lib/sessions';
-import { dayDate, decide, getState, retrySave, unmark, useSessions, useStore } from '@/lib/store';
-import { setLast } from '@/lib/viewPref';
-import { useUnlock } from '@/lib/unlock';
-import { Button } from '@/ui/Button';
-import { Icon } from '@/ui/Icon';
-import { SwipeCard, type CardHandle, type Decision } from '@/ui/SwipeCard';
-import { haptic, useColors } from '@/ui/theme';
+import { FREE_PER_DAY, left as quotaLeft } from "@/lib/quota";
+import { countOf, deck, progress } from "@/lib/sessions";
+import {
+  dayDate,
+  decide,
+  getState,
+  retrySave,
+  unmark,
+  useSessions,
+  useStore,
+} from "@/lib/store";
+import { setLast } from "@/lib/viewPref";
+import { useUnlock } from "@/lib/unlock";
+import { Button } from "@/ui/Button";
+import { Icon } from "@/ui/Icon";
+import { SwipeCard, type CardHandle, type Decision } from "@/ui/SwipeCard";
+import { haptic, useColors } from "@/ui/theme";
 
 const UNDO_DEPTH = 50;
 /** The swipe-direction hint shows until someone has made this many decisions in all. */
@@ -25,19 +43,21 @@ export default function Swipe() {
   const router = useRouter();
   const { width } = useWindowDimensions();
   const { key } = useLocalSearchParams<{ key: string }>();
-  const session = useSessions().find(s => s.key === key);
-  const byId = useStore(s => s.byId);
-  const kept = useStore(s => s.kept);
-  const tossedSet = useStore(s => s.tossedSet);
-  const tossed = useStore(s => s.tossed);
-  const quota = useStore(s => s.quota);
-  const today = useStore(s => s.today);
-  const ready = useStore(s => s.ready);
-  const deleted = useStore(s => s.deleted);
-  const saveFailed = useStore(s => s.saveFailed);
+  const session = useSessions().find((s) => s.key === key);
+  const byId = useStore((s) => s.byId);
+  const kept = useStore((s) => s.kept);
+  const tossedSet = useStore((s) => s.tossedSet);
+  const tossed = useStore((s) => s.tossed);
+  const quota = useStore((s) => s.quota);
+  const today = useStore((s) => s.today);
+  const ready = useStore((s) => s.ready);
+  const deleted = useStore((s) => s.deleted);
+  const saveFailed = useStore((s) => s.saveFailed);
   const { unlimited, price, status } = useUnlock();
   const top = useRef<CardHandle>(null);
-  const [history, setHistory] = useState<{ id: string; kind: Decision; charged: string | null }[]>([]);
+  const [history, setHistory] = useState<
+    { id: string; kind: Decision; charged: string | null }[]
+  >([]);
   const [back, setBack] = useState<{ id: string; kind: Decision } | null>(null);
   // The card on its way off screen: its decision is not in the history yet, so Undo waits for it.
   const [flying, setFlying] = useState<string | null>(null);
@@ -52,11 +72,14 @@ export default function Swipe() {
   const marks = useMemo(() => ({ kept, tossed: tossedSet }), [kept, tossedSet]);
   const ids = useMemo(() => session?.ids ?? [], [session]);
   const left = useMemo(() => {
-    const open = deck(ids, marks).filter(id => byId.has(id));
+    const open = deck(ids, marks).filter((id) => byId.has(id));
     if (!later.length) return open;
     const back = new Set(later);
     const here = new Set(open);
-    return [...open.filter(id => !back.has(id)), ...later.filter(id => here.has(id))];
+    return [
+      ...open.filter((id) => !back.has(id)),
+      ...later.filter((id) => here.has(id)),
+    ];
   }, [ids, marks, byId, later]);
   const { done, total } = progress(ids, marks);
   // Computed from selected values, never by calling into the store or reading the clock here: the React Compiler
@@ -64,11 +87,11 @@ export default function Swipe() {
   // `today` moves on at midnight, so a capped screen opens up again by itself.
   const free = unlimited ? Infinity : quotaLeft(quota, dayDate(today));
   const capped = !unlimited && free <= 0 && left.length > 0;
-  const binList = tossed.filter(id => byId.has(id));
+  const binList = tossed.filter((id) => byId.has(id));
   const bin = binList.length;
   const binCount = countOf(binList, byId);
   // Undo only offers decisions whose photos still exist (the bin may have been emptied since).
-  const undoable = history.filter(h => byId.has(h.id));
+  const undoable = history.filter((h) => byId.has(h.id));
   const undoReady = undoable.length > 0 && !(flying && left.includes(flying));
   const laterReady = left.length > 1 && !capped && flying !== left[0];
   const newcomer = kept.size + tossed.length + deleted < HINT_UNTIL;
@@ -80,13 +103,17 @@ export default function Swipe() {
   const cardW = Math.min(maxW, cardH / 1.3);
 
   const onDecide = (id: string, kind: Decision) => {
-    setFlying(f => (f === id ? null : f));
+    setFlying((f) => (f === id ? null : f));
     const r = decide(id, kind, unlimited);
     if (!r) return;
     setBack(null);
-    setHistory(h => [...h.slice(-(UNDO_DEPTH - 1)), { id, kind, charged: r.charged }]);
+    setHistory((h) => [
+      ...h.slice(-(UNDO_DEPTH - 1)),
+      { id, kind, charged: r.charged },
+    ]);
     const s = getState();
-    if (deck(ids, { kept: s.kept, tossed: s.tossedSet }).length === 0) haptic.done();
+    if (deck(ids, { kept: s.kept, tossed: s.tossedSet }).length === 0)
+      haptic.done();
   };
 
   const undo = () => {
@@ -94,7 +121,7 @@ export default function Swipe() {
     const last = undoable[undoable.length - 1];
     unmark(last.id, last.charged);
     setHistory(undoable.slice(0, -1));
-    setLater(l => l.filter(x => x !== last.id));
+    setLater((l) => l.filter((x) => x !== last.id));
     setBack({ id: last.id, kind: last.kind });
   };
 
@@ -104,7 +131,7 @@ export default function Swipe() {
     if (!laterReady) return;
     const id = left[0];
     setBack(null);
-    setLater(l => [...l.filter(x => x !== id), id]);
+    setLater((l) => [...l.filter((x) => x !== id), id]);
     haptic.edge();
   };
 
@@ -112,9 +139,19 @@ export default function Swipe() {
     // Opened by a link before the library has loaded: wait quietly instead of saying the photos are gone.
     if (!ready) return <View style={{ flex: 1, backgroundColor: c.bg }} />;
     return (
-      <SafeAreaView edges={['top']} style={[styles.center, { backgroundColor: c.bg }]}>
-        <Text style={[styles.big, { color: c.text }]}>These photos are gone.</Text>
-        <Button label="Back" kind="secondary" onPress={() => router.back()} style={{ marginTop: 20 }} />
+      <SafeAreaView
+        edges={["top"]}
+        style={[styles.center, { backgroundColor: c.bg }]}
+      >
+        <Text style={[styles.big, { color: c.text }]}>
+          These photos are gone.
+        </Text>
+        <Button
+          label="Back"
+          kind="secondary"
+          onPress={() => router.back()}
+          style={{ marginTop: 20 }}
+        />
       </SafeAreaView>
     );
   }
@@ -122,31 +159,68 @@ export default function Swipe() {
   // Quick sorts are part of Unlimited, however the screen was reached (a link can open it directly).
   if (session.extra && !unlimited) {
     return (
-      <SafeAreaView edges={['top']} style={[styles.center, { backgroundColor: c.bg }]}>
-        {status === 'checking' ? null : (
+      <SafeAreaView
+        edges={["top"]}
+        style={[styles.center, { backgroundColor: c.bg }]}
+      >
+        {status === "checking" ? null : (
           <>
-            <Text style={[styles.big, { color: c.text }]}>Quick sorts come with Unlimited.</Text>
-            <Button label="Get Unlimited" onPress={() => router.replace({ pathname: '/unlock', params: { for: session.key } })} style={{ marginTop: 20 }} />
-            <Button label="Back" kind="secondary" onPress={() => router.back()} style={{ marginTop: 12 }} />
+            <Text style={[styles.big, { color: c.text }]}>
+              Quick sorts come with Unlimited.
+            </Text>
+            <Button
+              label="Get Unlimited"
+              onPress={() =>
+                router.replace({
+                  pathname: "/unlock",
+                  params: { for: session.key },
+                })
+              }
+              style={{ marginTop: 20 }}
+            />
+            <Button
+              label="Back"
+              kind="secondary"
+              onPress={() => router.back()}
+              style={{ marginTop: 12 }}
+            />
           </>
         )}
       </SafeAreaView>
     );
   }
 
-
   return (
     // edges top: on iOS 26 the screen runs under the see-through header; this keeps the count below it.
-    <SafeAreaView edges={['top']} style={{ flex: 1, backgroundColor: c.bg, paddingBottom: insets.bottom + 8 }}>
-      <Text style={[styles.count, { color: c.muted }]} accessibilityLiveRegion="polite">
-        {left.length ? `${Math.min(done + 1, total).toLocaleString('en-US')} of ${total.toLocaleString('en-US')}` : ' '}
+    <SafeAreaView
+      edges={["top"]}
+      style={{
+        flex: 1,
+        backgroundColor: c.bg,
+        paddingBottom: insets.bottom + 8,
+      }}
+    >
+      <Text
+        style={[styles.count, { color: c.muted }]}
+        accessibilityLiveRegion="polite"
+      >
+        {left.length
+          ? `${Math.min(done + 1, total).toLocaleString("en-US")} of ${total.toLocaleString("en-US")}`
+          : " "}
       </Text>
 
-      <View style={styles.stage} onLayout={e => setStageH(e.nativeEvent.layout.height)}>
+      <View
+        style={styles.stage}
+        onLayout={(e) => setStageH(e.nativeEvent.layout.height)}
+      >
         {capped ? (
           <Limit price={price} bin={bin} binCount={binCount} />
         ) : left.length === 0 ? (
-          <Finished bin={bin} binCount={binCount} onBack={() => router.back()} />
+          <Finished
+            bin={bin}
+            binCount={binCount}
+            onBack={() => router.back()}
+          />
         ) : cardH <= 0 ? null : (
           <View style={{ width: cardW, height: cardH }}>
             {left
@@ -174,15 +248,25 @@ export default function Swipe() {
             onPress={() => retrySave()}
             accessibilityRole="button"
             accessibilityHint="Saves your choices again"
-            style={[styles.banner, { backgroundColor: c.banner }]}>
-            <Text style={[styles.bannerText, { color: c.text }]} accessibilityLiveRegion="polite">
-              Couldn’t save your latest choices. Your iPhone may be full.{' '}
-              <Text style={{ fontWeight: '700', textDecorationLine: 'underline' }}>Try again</Text>
+            style={[styles.banner, { backgroundColor: c.banner }]}
+          >
+            <Text
+              style={[styles.bannerText, { color: c.text }]}
+              accessibilityLiveRegion="polite"
+            >
+              Couldn’t save your latest choices. Your iPhone may be full.{" "}
+              <Text
+                style={{ fontWeight: "700", textDecorationLine: "underline" }}
+              >
+                Try again
+              </Text>
             </Text>
           </Pressable>
         )}
         {newcomer && !capped && left.length > 0 && (
-          <Text style={[styles.free, { color: c.text }]}>← Swipe left to toss · Swipe right to keep →</Text>
+          <Text style={[styles.free, { color: c.text }]}>
+            ← Swipe left to toss · Swipe right to keep →
+          </Text>
         )}
         {!unlimited && !capped && left.length > 0 && (
           <Text style={[styles.free, { color: free <= 10 ? c.text : c.muted }]}>
@@ -195,7 +279,7 @@ export default function Swipe() {
             icon="xmark"
             color={c.toss}
             disabled={capped || left.length === 0}
-            onPress={() => press('toss')}
+            onPress={() => press("toss")}
           />
           <Round
             label="Undo"
@@ -219,7 +303,7 @@ export default function Swipe() {
             icon="checkmark"
             color={c.keep}
             disabled={capped || left.length === 0}
-            onPress={() => press('keep')}
+            onPress={() => press("keep")}
           />
         </View>
       </View>
@@ -237,7 +321,7 @@ function Round({
   onPress,
 }: {
   label: string;
-  icon: 'xmark' | 'checkmark' | 'arrow.uturn.backward' | 'clock';
+  icon: "xmark" | "checkmark" | "arrow.uturn.backward" | "clock";
   color: string;
   small?: boolean;
   disabled?: boolean;
@@ -248,40 +332,59 @@ function Round({
   const size = small ? 56 : 72;
   return (
     <View style={styles.roundWrap}>
-      <Pressable
-        onPress={onPress}
-        disabled={disabled}
-        accessibilityRole="button"
-        accessibilityLabel={label}
-        accessibilityHint={hint}
-        accessibilityState={{ disabled }}
-        hitSlop={8}
-        style={({ pressed }) => [
-          styles.round,
-          {
-            width: size,
-            height: size,
-            borderRadius: size / 2,
-            backgroundColor: c.card,
-            borderColor: color,
-            opacity: disabled ? 0.35 : pressed ? 0.6 : 1,
-            transform: [{ scale: pressed ? 0.94 : 1 }],
-          },
-        ]}>
-        <Icon name={icon} size={small ? 22 : 30} color={color} />
-      </Pressable>
-      <Text style={[styles.roundLabel, { color: disabled ? c.muted : c.text }]} importantForAccessibility="no" accessible={false}>
+      {/* Every button sits in a slot as tall as the big ones, so all four labels share one line. */}
+      <View style={styles.roundSlot}>
+        <Pressable
+          onPress={onPress}
+          disabled={disabled}
+          accessibilityRole="button"
+          accessibilityLabel={label}
+          accessibilityHint={hint}
+          accessibilityState={{ disabled }}
+          hitSlop={8}
+          style={({ pressed }) => [
+            styles.round,
+            {
+              width: size,
+              height: size,
+              borderRadius: size / 2,
+              backgroundColor: c.card,
+              borderColor: color,
+              opacity: disabled ? 0.35 : pressed ? 0.6 : 1,
+              transform: [{ scale: pressed ? 0.94 : 1 }],
+            },
+          ]}
+        >
+          <Icon name={icon} size={small ? 22 : 30} color={color} />
+        </Pressable>
+      </View>
+      <Text
+        style={[styles.roundLabel, { color: disabled ? c.muted : c.text }]}
+        importantForAccessibility="no"
+        accessible={false}
+      >
         {label}
       </Text>
     </View>
   );
 }
 
-function Limit({ price, bin, binCount }: { price: string | null; bin: number; binCount: string }) {
+function Limit({
+  price,
+  bin,
+  binCount,
+}: {
+  price: string | null;
+  bin: number;
+  binCount: string;
+}) {
   const c = useColors();
   const router = useRouter();
   return (
-    <ScrollView style={styles.panelScroll} contentContainerStyle={[styles.panel, { backgroundColor: c.card }]}>
+    <ScrollView
+      style={styles.panelScroll}
+      contentContainerStyle={[styles.panel, { backgroundColor: c.card }]}
+    >
       <Text style={[styles.big, { color: c.text }]} accessibilityRole="header">
         That’s today’s {FREE_PER_DAY} free swipes.
       </Text>
@@ -290,26 +393,44 @@ function Limit({ price, bin, binCount }: { price: string | null; bin: number; bi
           ? `${FREE_PER_DAY} more free swipes at midnight. Or get Unlimited for ${price}, once, and keep going now.`
           : `${FREE_PER_DAY} more free swipes at midnight. Or get Unlimited, a one-time purchase, and keep going now.`}
       </Text>
-      <Button label="Get Unlimited" onPress={() => router.push('/unlock')} style={{ marginTop: 20, alignSelf: 'stretch' }} />
+      <Button
+        label="Get Unlimited"
+        onPress={() => router.push("/unlock")}
+        style={{ marginTop: 20, alignSelf: "stretch" }}
+      />
       {bin > 0 && (
         <Button
           label="Review bin"
           kind="secondary"
-          onPress={() => router.push('/bin')}
-          style={{ marginTop: 10, alignSelf: 'stretch' }}
+          onPress={() => router.push("/bin")}
+          style={{ marginTop: 10, alignSelf: "stretch" }}
         />
       )}
     </ScrollView>
   );
 }
 
-function Finished({ bin, binCount, onBack }: { bin: number; binCount: string; onBack: () => void }) {
+function Finished({
+  bin,
+  binCount,
+  onBack,
+}: {
+  bin: number;
+  binCount: string;
+  onBack: () => void;
+}) {
   const c = useColors();
   const router = useRouter();
   return (
-    <ScrollView style={styles.panelScroll} contentContainerStyle={[styles.panel, { backgroundColor: c.card }]}>
+    <ScrollView
+      style={styles.panelScroll}
+      contentContainerStyle={[styles.panel, { backgroundColor: c.card }]}
+    >
       <Icon name="checkmark" size={40} color={c.keep} />
-      <Text style={[styles.big, { color: c.text, marginTop: 12 }]} accessibilityRole="header">
+      <Text
+        style={[styles.big, { color: c.text, marginTop: 12 }]}
+        accessibilityRole="header"
+      >
         All sorted
       </Text>
       {bin > 0 ? (
@@ -317,30 +438,66 @@ function Finished({ bin, binCount, onBack }: { bin: number; binCount: string; on
           <Text style={[styles.body, { color: c.muted }]}>
             {binCount} waiting in the bin. Nothing is deleted until you say so.
           </Text>
-          <Button label="Review bin" onPress={() => router.push('/bin')} style={{ marginTop: 20, alignSelf: 'stretch' }} />
-          <Button label="Back to my photos" kind="plain" onPress={onBack} style={{ marginTop: 6, alignSelf: 'stretch' }} />
+          <Button
+            label="Review bin"
+            onPress={() => router.push("/bin")}
+            style={{ marginTop: 20, alignSelf: "stretch" }}
+          />
+          <Button
+            label="Back to my photos"
+            kind="plain"
+            onPress={onBack}
+            style={{ marginTop: 6, alignSelf: "stretch" }}
+          />
         </>
       ) : (
-        <Button label="Back to my photos" kind="secondary" onPress={onBack} style={{ marginTop: 20, alignSelf: 'stretch' }} />
+        <Button
+          label="Back to my photos"
+          kind="secondary"
+          onPress={onBack}
+          style={{ marginTop: 20, alignSelf: "stretch" }}
+        />
       )}
     </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
-  center: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24 },
-  count: { textAlign: 'center', fontSize: 15, lineHeight: 20, fontVariant: ['tabular-nums'], marginTop: 4, marginBottom: 12 },
-  stage: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 16 },
+  center: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    padding: 24,
+  },
+  count: {
+    textAlign: "center",
+    fontSize: 15,
+    lineHeight: 20,
+    fontVariant: ["tabular-nums"],
+    marginTop: 4,
+    marginBottom: 12,
+  },
+  stage: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: 16,
+  },
   footer: { paddingHorizontal: 24, paddingTop: 16, gap: 12 },
-  free: { textAlign: 'center', fontSize: 14, lineHeight: 19 },
-  buttons: { flexDirection: 'row', justifyContent: 'space-evenly', alignItems: 'flex-start' },
-  roundWrap: { alignItems: 'center', gap: 6, minWidth: 72 },
+  free: { textAlign: "center", fontSize: 14, lineHeight: 19 },
+  buttons: {
+    flexDirection: "row",
+    justifyContent: "space-evenly",
+    alignItems: "flex-start",
+  },
+  roundWrap: { alignItems: "center", gap: 6, minWidth: 72 },
+  roundSlot: { height: 72, justifyContent: "center" },
   banner: { borderRadius: 14, padding: 12 },
-  bannerText: { fontSize: 15, lineHeight: 21, textAlign: 'center' },
-  round: { alignItems: 'center', justifyContent: 'center', borderWidth: 2 },
-  roundLabel: { fontSize: 14, lineHeight: 19, fontWeight: '600' },
-  panelScroll: { alignSelf: 'stretch', flexGrow: 0 },
-  panel: { borderRadius: 18, padding: 24, alignItems: 'center' },
-  big: { fontSize: 24, lineHeight: 30, fontWeight: '700', textAlign: 'center' },
-  body: { fontSize: 16, lineHeight: 22, textAlign: 'center', marginTop: 8 },
+  bannerText: { fontSize: 15, lineHeight: 21, textAlign: "center" },
+  round: { alignItems: "center", justifyContent: "center", borderWidth: 2 },
+  roundLabel: { fontSize: 14, lineHeight: 19, fontWeight: "600" },
+  panelScroll: { alignSelf: "stretch", flexGrow: 0 },
+  panel: { borderRadius: 18, padding: 24, alignItems: "center" },
+  big: { fontSize: 24, lineHeight: 30, fontWeight: "700", textAlign: "center" },
+  body: { fontSize: 16, lineHeight: 22, textAlign: "center", marginTop: 8 },
 });
