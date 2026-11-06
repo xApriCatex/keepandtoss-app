@@ -276,7 +276,7 @@ describe('saving', () => {
     const s = await fresh({ items: many(500) });
     mockWrites = 0;
     for (let i = 0; i < 500; i++) s.decide(`p${i}`, i % 2 ? 'keep' : 'toss', true);
-    await settle();
+    await s.retrySave();
     const saved = JSON.parse(mockFiles['marks.json']);
     expect(saved.kept.length + saved.tossed.length).toBe(500);
     expect(mockWrites).toBeLessThan(10);
