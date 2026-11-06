@@ -143,7 +143,7 @@ export default function Swipe() {
     if (!ready) return <View style={{ flex: 1, backgroundColor: c.bg }} />;
     return (
       <View
-        style={[styles.center, { backgroundColor: c.bg, paddingTop: headerH }]}
+        style={[styles.center, { backgroundColor: c.bg, paddingTop: headerH + 24 }]}
       >
         <Text style={[styles.big, { color: c.text }]}>
           These photos are gone.
@@ -162,7 +162,7 @@ export default function Swipe() {
   if (session.extra && !unlimited) {
     return (
       <View
-        style={[styles.center, { backgroundColor: c.bg, paddingTop: headerH }]}
+        style={[styles.center, { backgroundColor: c.bg, paddingTop: headerH + 24 }]}
       >
         {status === "checking" ? null : (
           <>
