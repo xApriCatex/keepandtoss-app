@@ -1,0 +1,59 @@
+// Small things remembered between launches: how Home shows the months, and the set last being sorted.
+import { useSyncExternalStore } from 'react';
+
+import { readText, writeText } from './storage';
+
+export type View = 'grid' | 'list';
+
+let view: View = 'grid';
+const listeners = new Set<() => void>();
+
+readText('view')
+  .then(v => {
+    if (v === 'grid' || v === 'list') setView(v, false);
+  })
+  .catch(() => {});
+
+export function setView(v: View, save = true) {
+  if (v === view) return;
+  view = v;
+  listeners.forEach(l => l());
+  if (save) writeText('view', v).catch(() => {});
+}
+
+export function useView(): View {
+  return useSyncExternalStore(
+    l => {
+      listeners.add(l);
+      return () => listeners.delete(l);
+    },
+    () => view,
+  );
+}
+
+// The set the person was last sorting, so Home can offer "Continue". Remembered between launches.
+let last: string | null = null;
+const lastListeners = new Set<() => void>();
+
+readText('last')
+  .then(v => {
+    if (v && last === null) setLast(v, false);
+  })
+  .catch(() => {});
+
+export function setLast(key: string, save = true) {
+  if (key === last) return;
+  last = key;
+  lastListeners.forEach(l => l());
+  if (save) writeText('last', key).catch(() => {});
+}
+
+export function useLast(): string | null {
+  return useSyncExternalStore(
+    l => {
+      lastListeners.add(l);
+      return () => lastListeners.delete(l);
+    },
+    () => last,
+  );
+}

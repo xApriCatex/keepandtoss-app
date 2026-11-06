@@ -1,0 +1,22 @@
+{
+  "cli": {
+    "version": ">= 25.0.0",
+    "appVersionSource": "remote"
+  },
+  "build": {
+    "production": {
+      "autoIncrement": true,
+      "credentialsSource": "local"
+    }
+  },
+  "submit": {
+    "production": {
+      "ios": {
+        "ascAppId": "6830361579",
+        "ascApiKeyPath": "../../dimroom/.secrets/AuthKey_6HCB2U8WD8.p8",
+        "ascApiKeyIssuerId": "a1a146ea-8a1f-4862-b4f1-ca86510c6917",
+        "ascApiKeyId": "6HCB2U8WD8"
+      }
+    }
+  }
+}

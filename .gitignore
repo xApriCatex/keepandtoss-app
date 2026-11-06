@@ -1,0 +1,9 @@
+node_modules/
+.secrets/
+*.p8
+*.jks
+*.mobileprovision
+*.p12
+.expo/
+dist/
+web-build/

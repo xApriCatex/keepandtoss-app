@@ -1,0 +1,75 @@
+// Header buttons. They live in the layout and subscribe to the store themselves, so screens never push header
+// options on every render (which loops the navigator). They navigate with router.push, not <Link asChild>, which
+// rejects array styles on web.
+import { useRouter } from 'expo-router';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
+
+import { countOf } from '@/lib/sessions';
+import { useStore } from '@/lib/store';
+import { setView, useView } from '@/lib/viewPref';
+
+import { Icon } from './Icon';
+import { useColors } from './theme';
+
+/** Home: switch between photo tiles and a list, then Settings. */
+export function HomeButtons() {
+  const c = useColors();
+  const view = useView();
+  const next = view === 'grid' ? 'list' : 'grid';
+  return (
+    <View style={styles.pair}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={next === 'list' ? 'Show as a list' : 'Show as photo tiles'}
+        hitSlop={10}
+        style={styles.gear}
+        onPress={() => setView(next)}>
+        <Icon name={next === 'list' ? 'list.bullet' : 'square.grid.2x2'} color={c.text} />
+      </Pressable>
+      <SettingsButton />
+    </View>
+  );
+}
+
+export function SettingsButton() {
+  const c = useColors();
+  const router = useRouter();
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel="Settings"
+      hitSlop={12}
+      style={styles.gear}
+      onPress={() => router.push('/settings')}>
+      <Icon name="gearshape" color={c.text} />
+    </Pressable>
+  );
+}
+
+export function BinChip() {
+  const c = useColors();
+  const router = useRouter();
+  const tossed = useStore(s => s.tossed);
+  const byId = useStore(s => s.byId);
+  const ids = tossed.filter(id => byId.has(id));
+  const bin = ids.length;
+  if (!bin) return null;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`Bin, ${countOf(ids, byId)}`}
+      hitSlop={10}
+      onPress={() => router.push('/bin')}
+      style={[styles.chip, { backgroundColor: c.card }]}>
+      <Icon name="trash" size={15} color={c.toss} />
+      <Text style={[styles.chipText, { color: c.text }]}>{bin.toLocaleString('en-US')}</Text>
+    </Pressable>
+  );
+}
+
+const styles = StyleSheet.create({
+  gear: { padding: 4 },
+  pair: { flexDirection: 'row', alignItems: 'center', gap: 14 },
+  chip: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 12, paddingVertical: 6, borderRadius: 16 },
+  chipText: { fontSize: 15, fontWeight: '600', fontVariant: ['tabular-nums'] },
+});

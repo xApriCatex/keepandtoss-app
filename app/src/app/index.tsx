@@ -1,0 +1,449 @@
+// Home: the sessions (months, plus the Unlimited extras), how far each has got, and the bin.
+import { useEffect, useRef, useState } from 'react';
+import { Image } from 'expo-image';
+import { useRouter } from 'expo-router';
+import { FlatList, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+
+import { chooseMore, imageUri } from '@/lib/library';
+import { useLast, useView } from '@/lib/viewPref';
+import { countOf, progress, type Item, type Session } from '@/lib/sessions';
+import { reload, retrySave, useSessions, useStore } from '@/lib/store';
+import { useUnlock } from '@/lib/unlock';
+import { Icon } from '@/ui/Icon';
+import { useColors } from '@/ui/theme';
+import { Welcome } from '@/ui/Welcome';
+
+type Row =
+  | { kind: 'head'; title: string; first: boolean }
+  | { kind: 'row'; t: Tile }
+  | { kind: 'pair'; tiles: Tile[] }
+  | { kind: 'quick'; tiles: Tile[] };
+
+const PAD = 16;
+const GAP = 12;
+
+export default function Home() {
+  const c = useColors();
+  const ready = useStore(s => s.ready);
+  const access = useStore(s => s.access);
+
+  if (!ready) return <View style={{ flex: 1, backgroundColor: c.bg }} />;
+  if (access !== 'all' && access !== 'limited') {
+    return <Welcome />;
+  }
+  return <Sessions limited={access === 'limited'} />;
+}
+
+function Sessions({ limited }: { limited: boolean }) {
+  const c = useColors();
+  const insets = useSafeAreaInsets();
+  const [barH, setBarH] = useState(0);
+  const sessions = useSessions();
+  const kept = useStore(s => s.kept);
+  const tossedSet = useStore(s => s.tossedSet);
+  const deleted = useStore(s => s.deleted);
+  const byId = useStore(s => s.byId);
+  const tossed = useStore(s => s.tossed);
+  const binList = tossed.filter(id => byId.has(id));
+  const bin = binList.length;
+  const binCount = countOf(binList, byId);
+  const loadFailed = useStore(s => s.loadFailed);
+  const saveFailed = useStore(s => s.saveFailed);
+  const lastKey = useLast();
+  const { unlimited } = useUnlock();
+  const router = useRouter();
+  const marks = { kept, tossed: tossedSet };
+
+  const chosen = useView();
+  const { width: screen, fontScale } = useWindowDimensions();
+  // At the accessibility text sizes two tiles side by side cannot fit their names: use the list.
+  const view = fontScale >= 1.35 ? 'list' : chosen;
+  const tileW = Math.floor((Math.min(screen, 700) - PAD * 2 - GAP) / 2);
+
+  // Quick sorts, then the months under their year.
+  const groups: { title: string; tiles: Tile[] }[] = [];
+  for (const s of sessions) {
+    const title = s.extra ? 'Quick sorts' : s.key === 'undated' ? 'No date' : s.key.slice(0, 4);
+    const name = s.key === 'undated' ? 'Photos with no date' : s.key === 'videos' ? 'Longest videos' : s.extra ? s.title : s.title.split(' ')[0];
+    let g = groups[groups.length - 1];
+    if (!g || g.title !== title) groups.push((g = { title, tiles: [] }));
+    g.tiles.push({ s, name, done: progress(s.ids, marks).done, locked: s.extra && !unlimited, cover: coverOf(s, byId) });
+  }
+  const rows: Row[] = [];
+  for (const g of groups) {
+    rows.push({ kind: 'head', title: g.title, first: rows.length === 0 });
+    // Quick sorts are tools, not albums: small cards, so the months stay the photo grid.
+    const step = g.title === 'Quick sorts' ? 'quick' : 'pair';
+    if (view === 'list') for (const t of g.tiles) rows.push({ kind: 'row', t });
+    else for (let i = 0; i < g.tiles.length; i += 2) rows.push({ kind: step, tiles: g.tiles.slice(i, i + 2) });
+  }
+
+  // Switching views keeps the session at the top of the screen in view.
+  const list = useRef<FlatList<Row>>(null);
+  const topKey = useRef<string | null>(null);
+  const shown = useRef(view);
+  const retries = useRef(0);
+  useEffect(() => {
+    if (shown.current === view) return;
+    shown.current = view;
+    retries.current = 0;
+    const key = topKey.current;
+    const index = key ? rows.findIndex(r => keysOf(r).includes(key)) : -1;
+    if (index <= 0) return;
+    // Rows above it settle their real heights only once drawn, so land again after they have.
+    const go = () => list.current?.scrollToIndex({ index, animated: false, viewPosition: 0 });
+    requestAnimationFrame(go);
+    // Not cleared on re-render: this effect runs after every render, which would cancel them at once.
+    setTimeout(go, 200);
+    setTimeout(go, 450);
+  });
+
+  // Where to pick up: the set last being sorted, if it is still unfinished.
+  const lastSession = sessions.find(s => s.key === lastKey && !s.extra);
+  const resume = lastSession && progress(lastSession.ids, marks);
+  const resumeLeft = resume && resume.done < resume.total ? resume.total - resume.done : 0;
+  const fresh = !resumeLeft && kept.size === 0 && tossed.length === 0 && deleted === 0;
+
+  const open = (s: Session) => {
+    if (s.extra && !unlimited) router.push({ pathname: '/unlock', params: { for: s.key } });
+    else router.push({ pathname: '/swipe/[key]', params: { key: s.key } });
+  };
+
+  return (
+    <View style={{ flex: 1, backgroundColor: c.bg }}>
+      <FlatList
+        contentInsetAdjustmentBehavior="automatic"
+        ref={list}
+        data={rows}
+        keyExtractor={r => `${r.kind}:${keysOf(r)[0]}`}
+        onViewableItemsChanged={({ viewableItems }) => {
+          const top = viewableItems.find(v => (v.item as Row).kind !== 'head');
+          if (top) topKey.current = keysOf(top.item as Row)[0];
+        }}
+        onScrollToIndexFailed={e => {
+          // The row is not laid out yet: jump near it, then land on it once it is.
+          list.current?.scrollToOffset({ offset: e.averageItemLength * e.index, animated: false });
+          if (retries.current++ < 8)
+            setTimeout(() => list.current?.scrollToIndex({ index: e.index, animated: false, viewPosition: 0 }), 120);
+        }}
+        contentContainerStyle={{ paddingHorizontal: PAD, width: '100%', maxWidth: 700 + PAD * 2, alignSelf: 'center', paddingBottom: bin ? barH + 16 : insets.bottom + 24 }}
+        ListHeaderComponent={
+          <View style={{ gap: 12, paddingTop: 4 }}>
+            {saveFailed && (
+              <Pressable
+                onPress={() => retrySave()}
+                accessibilityRole="button"
+                accessibilityHint="Saves your choices again"
+                style={[styles.banner, { backgroundColor: c.banner }]}>
+                <Text style={[styles.bannerText, { color: c.text }]} accessibilityLiveRegion="polite">
+                  Couldn’t save your latest choices. Your iPhone may be full.{' '}
+                  <Text style={{ fontWeight: '700', textDecorationLine: 'underline' }}>Try again</Text>
+                </Text>
+              </Pressable>
+            )}
+            {loadFailed && rows.length > 0 && (
+              <Pressable
+                onPress={() => reload()}
+                accessibilityRole="button"
+                accessibilityHint="Reads your photo library again"
+                style={[styles.banner, { backgroundColor: c.banner }]}>
+                <Text style={[styles.bannerText, { color: c.text }]} accessibilityLiveRegion="polite">
+                  Couldn’t refresh your photo library.{' '}
+                  <Text style={{ fontWeight: '700', textDecorationLine: 'underline' }}>Try again</Text>
+                </Text>
+              </Pressable>
+            )}
+            {limited && (
+              <Pressable
+                onPress={chooseMore}
+                accessibilityRole="button"
+                accessibilityHint="Opens Apple's photo picker"
+                style={[styles.banner, { backgroundColor: c.banner }]}>
+                <Text style={[styles.bannerText, { color: c.text }]}>
+                  You’ve shared only some photos with Keep & Toss.{' '}
+                  <Text style={{ fontWeight: '700', textDecorationLine: 'underline' }}>Choose more</Text>
+                </Text>
+              </Pressable>
+            )}
+            {lastSession && resumeLeft > 0 && (
+              <Pressable
+                onPress={() => open(lastSession)}
+                accessibilityRole="button"
+                accessibilityLabel={`Continue ${lastSession.title}, ${resumeLeft.toLocaleString('en-US')} left`}
+                style={({ pressed }) => [styles.resume, { backgroundColor: c.primary, opacity: pressed ? 0.8 : 1 }]}>
+                <View style={{ flex: 1, gap: 2 }}>
+                  <Text style={[styles.resumeTitle, { color: c.onPrimary }]}>Continue {lastSession.title}</Text>
+                  <Text style={[styles.resumeSub, { color: c.onPrimary }]}>{resumeLeft.toLocaleString('en-US')} left</Text>
+                </View>
+                <Icon name="chevron.right" size={15} color={c.onPrimary} />
+              </Pressable>
+            )}
+            {fresh && rows.length > 0 && (
+              <Text style={[styles.total, { color: c.text }]}>Pick a month below to start sorting.</Text>
+            )}
+            {deleted > 0 && (
+              <Text style={[styles.total, { color: c.muted }]}>
+                {deleted.toLocaleString('en-US')} {deleted === 1 ? 'item' : 'items'} moved to Recently Deleted so far
+              </Text>
+            )}
+          </View>
+        }
+        ListEmptyComponent={
+          loadFailed ? (
+            <View style={{ alignItems: 'center' }}>
+              <Text style={[styles.empty, { color: c.muted }]}>Couldn’t read your photo library.</Text>
+              <Pressable
+                onPress={() => reload()}
+                accessibilityRole="button"
+                hitSlop={8}
+                style={({ pressed }) => [styles.retry, { borderColor: c.line, opacity: pressed ? 0.6 : 1 }]}>
+                <Text style={[styles.rowTitle, { color: c.text }]}>Try again</Text>
+              </Pressable>
+            </View>
+          ) : (
+            <View style={styles.emptyBox}>
+              <Icon name="photo.on.rectangle" size={44} color={c.muted} />
+              <Text style={[styles.emptyTitle, { color: c.text }]}>{limited ? 'No photos shared yet' : 'Nothing to sort'}</Text>
+              <Text style={[styles.emptySub, { color: c.muted }]}>
+                {limited ? 'Tap "Choose more" above to pick some.' : 'Photos and videos you take will show up here.'}
+              </Text>
+            </View>
+          )
+        }
+        renderItem={({ item: r }) =>
+          r.kind === 'head' ? (
+            <Text style={[styles.head, { color: c.text, marginTop: r.first ? 12 : view === 'grid' ? 6 : 26 }]} accessibilityRole="header">
+              {r.title}
+            </Text>
+          ) : r.kind === 'row' ? (
+            <SessionRow t={r.t} byId={byId} onPress={() => open(r.t.s)} />
+          ) : r.kind === 'quick' ? (
+            <View style={styles.pair}>
+              {r.tiles.map(t => (
+                <QuickCard key={t.s.key} t={t} byId={byId} width={tileW} onPress={() => open(t.s)} />
+              ))}
+            </View>
+          ) : (
+            <View style={styles.pair}>
+              {r.tiles.map(t => (
+                <SessionTile key={t.s.key} t={t} byId={byId} width={tileW} onPress={() => open(t.s)} />
+              ))}
+            </View>
+          )
+        }
+      />
+      {bin > 0 && (
+        <View
+          onLayout={e => setBarH(e.nativeEvent.layout.height)}
+          style={[styles.binBar, { paddingBottom: insets.bottom + 12, backgroundColor: c.bg, borderTopColor: c.line }]}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`Bin, ${binCount}. Review and delete`}
+            onPress={() => router.push('/bin')}
+            style={({ pressed }) => [styles.binButton, { backgroundColor: c.primary, opacity: pressed ? 0.8 : 1 }]}>
+            <Text style={[styles.binText, { color: c.onPrimary }]}>Review bin · {binCount}</Text>
+          </Pressable>
+        </View>
+      )}
+    </View>
+  );
+}
+
+/** The session keys a row shows, to find it again after switching views. */
+function keysOf(r: Row): string[] {
+  return r.kind === 'head' ? [`h${r.title}`] : r.kind === 'row' ? [r.t.s.key] : r.tiles.map(t => t.s.key);
+}
+
+type Tile = { s: Session; name: string; done: number; locked: boolean; cover: string | undefined };
+
+/** A photo that stands for the session: from the middle of the month, not a screenshot if there is a choice. */
+function coverOf(s: Session, byId: ReadonlyMap<string, Item>): string | undefined {
+  if (s.extra) return s.ids[0];
+  const mid = Math.floor(s.ids.length / 2);
+  for (let i = 0; i < s.ids.length; i++) {
+    const id = s.ids[(mid + i) % s.ids.length];
+    if (!byId.get(id)?.screenshot) return id;
+  }
+  return s.ids[0];
+}
+
+/** "27 photos", "20 videos", or "68 items" when a session mixes both (the long form does not fit a tile). */
+function shortCount(ids: readonly string[], byId: ReadonlyMap<string, Item>): string {
+  const long = countOf(ids, byId);
+  if (!long.includes(' and ')) return long;
+  const n = ids.filter(id => byId.has(id)).length;
+  return `${n.toLocaleString('en-US')} ${n === 1 ? 'item' : 'items'}`;
+}
+
+/** How far a session has got, said as the work left ("44 left"), which a percentage does not tell you. */
+function subOf(t: Tile, byId: ReadonlyMap<string, Item>) {
+  const total = t.s.ids.length;
+  const count = shortCount(t.s.ids, byId);
+  if (t.done >= total) return { text: `${count}, sorted`, count, left: null, finished: true, pct: 100 };
+  const pct = Math.floor((t.done / total) * 100);
+  const left = t.done ? `${(total - t.done).toLocaleString('en-US')} left` : null;
+  return { text: left ? `${count}, ${left}` : count, count, left, finished: false, pct };
+}
+
+/** The count, then "Sorted" in green or the number left. */
+function SubText({ sub }: { sub: ReturnType<typeof subOf> }) {
+  const c = useColors();
+  if (sub.finished)
+    return (
+      <>
+        {sub.count} · <Text style={{ color: c.keep, fontWeight: '600' }}>Sorted</Text>
+      </>
+    );
+  return <>{sub.left ? `${sub.count} · ${sub.left}` : sub.count}</>;
+}
+
+/** A thin progress line, drawn only once a session is started and not yet finished. */
+function Progress({ sub, started }: { sub: ReturnType<typeof subOf>; started: boolean }) {
+  const c = useColors();
+  if (sub.finished || !started) return null;
+  return (
+    <View style={[styles.track, { backgroundColor: c.line }]}>
+      <View style={[styles.fill, { backgroundColor: c.keep, width: `${Math.max(2, sub.pct)}%` }]} />
+    </View>
+  );
+}
+
+function Cover({ id, size, radius: r }: { id: string | undefined; size: number; radius: number }) {
+  const c = useColors();
+  return (
+    <View style={{ width: size, height: size, borderRadius: r, overflow: 'hidden', backgroundColor: c.photoBg }}>
+      {id && (
+        <Image
+          source={{ uri: imageUri(id) }}
+          recyclingKey={id}
+          contentFit="cover"
+          cachePolicy="memory-disk"
+          transition={150}
+          style={StyleSheet.absoluteFill}
+          accessible={false}
+        />
+      )}
+    </View>
+  );
+}
+
+function SessionTile({ t, byId, width, onPress }: { t: Tile; byId: ReadonlyMap<string, Item>; width: number; onPress: () => void }) {
+  const c = useColors();
+  const sub = subOf(t, byId);
+  return (
+    <Pressable
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={`${t.s.title}, ${sub.text}${t.locked ? ', needs Unlimited' : ''}`}
+      style={({ pressed }) => ({ width, opacity: pressed ? 0.75 : 1 })}>
+      <View>
+        <Cover id={t.cover} size={width} radius={12} />
+        {(sub.finished || t.locked) && (
+          <View style={[styles.badge, { backgroundColor: sub.finished ? c.keep : 'rgba(0,0,0,0.55)' }]}>
+            <Icon name={sub.finished ? 'checkmark' : 'lock.fill'} size={13} color="#FFFFFF" />
+          </View>
+        )}
+      </View>
+      <View style={styles.tileProgress}>
+        <Progress sub={sub} started={t.done > 0} />
+      </View>
+      <Text style={[styles.tileTitle, { color: c.text }]} numberOfLines={1}>
+        {t.name}
+      </Text>
+      <Text style={[styles.tileSub, { color: sub.finished ? c.keep : c.muted }, sub.finished && styles.sorted]} numberOfLines={2}>
+        {sub.finished ? 'Sorted' : (sub.left ?? sub.count)}
+      </Text>
+    </Pressable>
+  );
+}
+
+/** Quick sorts in the grid view: a small card with a thumbnail, so they read as tools beside the month albums. */
+function QuickCard({ t, byId, width, onPress }: { t: Tile; byId: ReadonlyMap<string, Item>; width: number; onPress: () => void }) {
+  const c = useColors();
+  const sub = subOf(t, byId);
+  return (
+    <Pressable
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={`${t.s.title}, ${sub.text}${t.locked ? ', needs Unlimited' : ''}`}
+      style={({ pressed }) => [styles.quick, { width, backgroundColor: c.card, opacity: pressed ? 0.7 : 1 }]}>
+      <Cover id={t.cover} size={44} radius={8} />
+      <View style={{ flex: 1, gap: 2 }}>
+        <Text style={[styles.quickTitle, { color: c.text }]} numberOfLines={2}>
+          {t.name}
+        </Text>
+        <Text style={[styles.quickSub, { color: sub.finished ? c.keep : c.muted }, sub.finished && styles.sorted]} numberOfLines={1}>
+          {sub.finished ? 'Sorted' : (sub.left ?? sub.count)}
+        </Text>
+        <Progress sub={sub} started={t.done > 0} />
+      </View>
+      {t.locked && <Icon name="lock.fill" size={13} color={c.muted} />}
+    </Pressable>
+  );
+}
+
+function SessionRow({ t, byId, onPress }: { t: Tile; byId: ReadonlyMap<string, Item>; onPress: () => void }) {
+  const c = useColors();
+  const sub = subOf(t, byId);
+  return (
+    <Pressable
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={`${t.s.title}, ${sub.text}${t.locked ? ', needs Unlimited' : ''}`}
+      style={({ pressed }) => [styles.row, { opacity: pressed ? 0.6 : 1 }]}>
+      <View>
+        <Cover id={t.cover} size={60} radius={10} />
+        {sub.finished && (
+          <View style={[styles.miniBadge, { backgroundColor: c.keep, borderColor: c.bg }]}>
+            <Icon name="checkmark" size={10} color="#FFFFFF" />
+          </View>
+        )}
+      </View>
+      <View style={[styles.rowBody, { borderBottomColor: c.line }]}>
+        <View style={{ flex: 1, gap: 3 }}>
+          <Text style={[styles.rowTitle, { color: c.text }]}>{t.name}</Text>
+          <Text style={[styles.rowSub, { color: c.muted }]}>
+            <SubText sub={sub} />
+          </Text>
+          <Progress sub={sub} started={t.done > 0} />
+        </View>
+        <Icon name={t.locked ? 'lock.fill' : 'chevron.right'} size={t.locked ? 15 : 13} color={c.muted} />
+      </View>
+    </Pressable>
+  );
+}
+
+const styles = StyleSheet.create({
+  banner: { borderRadius: 14, padding: 14 },
+  bannerText: { fontSize: 15, lineHeight: 21 },
+  total: { fontSize: 15 },
+  resume: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 64, paddingHorizontal: 16, paddingVertical: 12, borderRadius: 14 },
+  resumeTitle: { fontSize: 17, fontWeight: '600' },
+  resumeSub: { fontSize: 15, opacity: 0.85 },
+  head: { fontSize: 20, fontWeight: '600', letterSpacing: 0.2, marginBottom: 12 },
+  pair: { flexDirection: 'row', gap: GAP, marginBottom: 18 },
+  tileTitle: { fontSize: 16, fontWeight: '600', marginTop: 6 },
+  tileSub: { fontSize: 14, marginTop: 1 },
+  sorted: { fontWeight: '600' },
+  badge: { position: 'absolute', top: 8, right: 8, width: 26, height: 26, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
+  tileProgress: { height: 9, justifyContent: 'flex-end' },
+  quick: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 80, padding: 12, borderRadius: 14 },
+  quickTitle: { fontSize: 15, fontWeight: '600' },
+  quickSub: { fontSize: 13 },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 14, minHeight: 76 },
+  rowBody: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 12, alignSelf: 'stretch', paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth },
+  miniBadge: { position: 'absolute', right: -4, bottom: -4, width: 20, height: 20, borderRadius: 10, borderWidth: 2, alignItems: 'center', justifyContent: 'center' },
+  rowTitle: { fontSize: 17, fontWeight: '600' },
+  rowSub: { fontSize: 15 },
+  track: { height: 3, borderRadius: 1.5, overflow: 'hidden', marginTop: 3 },
+  fill: { height: 3, borderRadius: 1.5 },
+  empty: { fontSize: 16, textAlign: 'center', marginTop: 48, lineHeight: 22 },
+  emptyBox: { alignItems: 'center', marginTop: 120, paddingHorizontal: 24, gap: 8 },
+  emptyTitle: { fontSize: 20, fontWeight: '600', marginTop: 8, textAlign: 'center' },
+  emptySub: { fontSize: 15, lineHeight: 21, textAlign: 'center' },
+  retry: { marginTop: 16, minHeight: 48, paddingHorizontal: 20, borderRadius: 14, borderWidth: StyleSheet.hairlineWidth, justifyContent: 'center' },
+  binBar: { position: 'absolute', left: 0, right: 0, bottom: 0, paddingHorizontal: 16, paddingTop: 12, borderTopWidth: StyleSheet.hairlineWidth },
+  binButton: { minHeight: 54, borderRadius: 14, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 16 },
+  binText: { fontSize: 17, fontWeight: '600' },
+});
