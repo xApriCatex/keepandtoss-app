@@ -286,7 +286,8 @@ describe('saving', () => {
     const s = await fresh({ items: many(4) });
     s.decide('p0', 'keep', true);
     s.decide('p1', 'toss', true);
-    await settle();
+    // Wait for the save itself, not a fixed time: Windows timers are ~15 ms, so two writes can outlast 30 ms.
+    await s.retrySave();
     const files = { ...mockFiles };
     const t = await fresh({ items: many(4) }, files);
     expect([...t.getState().kept]).toEqual(['p0']);
