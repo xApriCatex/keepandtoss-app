@@ -2,7 +2,7 @@
 // options on every render (which loops the navigator). They navigate with router.push, not <Link asChild>, which
 // rejects array styles on web.
 import { useRouter } from 'expo-router';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { countOf } from '@/lib/sessions';
 import { useStore } from '@/lib/store';
@@ -60,12 +60,15 @@ export function BinChip() {
       accessibilityLabel={`Bin, ${countOf(ids, byId)}`}
       hitSlop={10}
       onPress={() => router.push('/bin')}
-      style={[styles.chip, { backgroundColor: c.card }]}>
+      style={[styles.chip, { backgroundColor: GLASS ? 'transparent' : c.card }]}>
       <Icon name="trash" size={15} color={c.toss} />
       <Text style={[styles.chipText, { color: c.text }]}>{bin.toLocaleString('en-US')}</Text>
     </Pressable>
   );
 }
+
+/** iOS 26 puts header buttons in its own glass bubble; a second background inside it looks doubled. */
+const GLASS = Platform.OS === 'ios' && parseInt(String(Platform.Version), 10) >= 26;
 
 const styles = StyleSheet.create({
   gear: { padding: 4 },

@@ -1,6 +1,7 @@
 // The swiping screen: one set (a month, or a quick sort), top three cards, Toss / Undo / Later / Keep underneath.
 // no-header-inset: its scroll views are the cap and finished panels inside the deck, below the header.
 import { useLocalSearchParams, useRouter } from "expo-router";
+import { useHeaderHeight } from "expo-router/react-navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Pressable,
@@ -11,7 +12,6 @@ import {
   View,
 } from "react-native";
 import {
-  SafeAreaView,
   useSafeAreaInsets,
 } from "react-native-safe-area-context";
 
@@ -40,6 +40,9 @@ const HINT_UNTIL = 10;
 export default function Swipe() {
   const c = useColors();
   const insets = useSafeAreaInsets();
+  // The header is see-through and drawn over this screen (headerTransparent, set in _layout), as on iOS 26 anyway;
+  // its height includes the status bar, so padding by it keeps everything below the title.
+  const headerH = useHeaderHeight();
   const router = useRouter();
   const { width } = useWindowDimensions();
   const { key } = useLocalSearchParams<{ key: string }>();
@@ -139,9 +142,8 @@ export default function Swipe() {
     // Opened by a link before the library has loaded: wait quietly instead of saying the photos are gone.
     if (!ready) return <View style={{ flex: 1, backgroundColor: c.bg }} />;
     return (
-      <SafeAreaView
-        edges={["top"]}
-        style={[styles.center, { backgroundColor: c.bg }]}
+      <View
+        style={[styles.center, { backgroundColor: c.bg, paddingTop: headerH }]}
       >
         <Text style={[styles.big, { color: c.text }]}>
           These photos are gone.
@@ -152,16 +154,15 @@ export default function Swipe() {
           onPress={() => router.back()}
           style={{ marginTop: 20 }}
         />
-      </SafeAreaView>
+      </View>
     );
   }
 
   // Quick sorts are part of Unlimited, however the screen was reached (a link can open it directly).
   if (session.extra && !unlimited) {
     return (
-      <SafeAreaView
-        edges={["top"]}
-        style={[styles.center, { backgroundColor: c.bg }]}
+      <View
+        style={[styles.center, { backgroundColor: c.bg, paddingTop: headerH }]}
       >
         {status === "checking" ? null : (
           <>
@@ -186,16 +187,15 @@ export default function Swipe() {
             />
           </>
         )}
-      </SafeAreaView>
+      </View>
     );
   }
 
   return (
-    // edges top: on iOS 26 the screen runs under the see-through header; this keeps the count below it.
-    <SafeAreaView
-      edges={["top"]}
+    <View
       style={{
         flex: 1,
+        paddingTop: headerH,
         backgroundColor: c.bg,
         paddingBottom: insets.bottom + 8,
       }}
@@ -307,7 +307,7 @@ export default function Swipe() {
           />
         </View>
       </View>
-    </SafeAreaView>
+    </View>
   );
 }
 

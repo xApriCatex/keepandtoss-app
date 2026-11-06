@@ -17,6 +17,9 @@ export default function Layout() {
   const c = useColors();
   const ready = useStore(s => s.ready);
   const granted = useStore(s => s.access === 'all' || s.access === 'limited');
+  // A yes/no, so the swipe header's options change only when the bin empties or fills. With no button at all the
+  // header shows nothing; a button that renders null still leaves an empty glass circle on iOS 26.
+  const hasBin = useStore(s => s.tossed.some(id => s.byId.has(id)));
 
   useEffect(() => {
     init();
@@ -43,7 +46,8 @@ export default function Layout() {
             name="swipe/[key]"
             options={({ route }) => ({
               title: titleOf((route.params as { key?: string } | undefined)?.key),
-              headerRight: () => <BinChip />,
+              headerTransparent: true,
+              headerRight: hasBin ? () => <BinChip /> : undefined,
             })}
           />
           <Stack.Screen name="bin" options={{ title: 'Bin' }} />
