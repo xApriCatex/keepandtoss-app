@@ -387,7 +387,7 @@ function SessionTile({ t, byId, width, onPress }: { t: Tile; byId: ReadonlyMap<s
       <View style={styles.tileProgress}>
         <Progress sub={sub} started={t.done > 0} />
       </View>
-      <Text style={[styles.tileTitle, { color: c.text }]} numberOfLines={1}>
+      <Text style={[styles.tileTitle, { color: c.text }]} numberOfLines={2}>
         {t.name}
       </Text>
       <Text style={[styles.tileSub, { color: sub.finished ? c.keep : c.muted }, sub.finished && styles.sorted]} numberOfLines={2}>
