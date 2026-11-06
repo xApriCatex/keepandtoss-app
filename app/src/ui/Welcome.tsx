@@ -1,7 +1,7 @@
-// First launch: what the app does, in four lines, then Apple's photo access question.
+// First launch: what the app does, in three lines, then Apple's photo access question.
 import { useState } from 'react';
 import * as WebBrowser from 'expo-web-browser';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Image, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { openSettings } from '@/lib/library';
@@ -26,16 +26,16 @@ export function Welcome() {
   };
 
   const lines: [string, string][] = [
-    ['Swipe right to keep.', 'Swipe left to toss. Changed your mind? Undo.'],
-    ['Nothing is deleted until you say so.', 'Look over the bin, then delete in one go. They wait in Recently Deleted, usually for 30 days.'],
-    ['Your photos are never uploaded.', 'Sorting happens on your iPhone. No account, no ads, no tracking.'],
-    [`${FREE_PER_DAY} free swipes every day.`, 'Deleting is always free. Unlimited swiping is one purchase, never a subscription.'],
+    ['Swipe right to keep, left to toss.', 'Changed your mind? Undo.'],
+    ['Nothing is deleted until you say so.', 'Look over the bin, then delete in one go.'],
+    ['Private. No subscription.', `Your photos never leave your iPhone. ${FREE_PER_DAY} free swipes a day; unlimited is one purchase.`],
   ];
 
   return (
     <ScrollView
       style={{ backgroundColor: c.bg }}
       contentContainerStyle={[styles.wrap, { paddingTop: insets.top + 24, paddingBottom: insets.bottom + 24 }]}>
+      <Image source={require('../../assets/images/icon.png')} style={styles.icon} accessibilityIgnoresInvertColors />
       <Text style={[styles.title, { color: c.text }]} accessibilityRole="header">
         Clear out your camera roll, one photo at a time.
       </Text>
@@ -70,6 +70,7 @@ export function Welcome() {
 
 const styles = StyleSheet.create({
   wrap: { flexGrow: 1, padding: 24, paddingTop: 24, justifyContent: 'center' },
+  icon: { width: 76, height: 76, borderRadius: 17, marginBottom: 24 },
   title: { fontSize: 30, fontWeight: '700', lineHeight: 36, marginBottom: 32 },
   lines: { gap: 22, marginBottom: 40 },
   line: { gap: 4 },

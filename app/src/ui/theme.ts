@@ -10,7 +10,7 @@ const light = {
   line: '#DEDBD4',
   keep: '#1E7F47',
   toss: '#C8382E',
-  primary: '#191919',
+  primary: '#01401E', // the icon's bottle green: ties the app to the store page
   onPrimary: '#FFFFFF',
   banner: '#FFF4D6',
 };
@@ -24,8 +24,8 @@ const dark: typeof light = {
   line: '#2C2C2C',
   keep: '#45C07A',
   toss: '#F2675C',
-  primary: '#F1F1EF',
-  onPrimary: '#111111',
+  primary: '#FDF2E1', // the icon's cream
+  onPrimary: '#01401E',
   banner: '#2E2817',
 };
 
