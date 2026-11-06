@@ -6,7 +6,7 @@ import { FlatList, Pressable, StyleSheet, Text, useWindowDimensions, View } from
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { chooseMore, imageUri } from '@/lib/library';
-import { useLast, useView } from '@/lib/viewPref';
+import { setShowSorted, useLast, useShowSorted, useView } from '@/lib/viewPref';
 import { countOf, progress, type Item, type Session } from '@/lib/sessions';
 import { reload, retrySave, useSessions, useStore } from '@/lib/store';
 import { useUnlock } from '@/lib/unlock';
@@ -18,7 +18,8 @@ type Row =
   | { kind: 'head'; title: string; first: boolean }
   | { kind: 'row'; t: Tile }
   | { kind: 'pair'; tiles: Tile[] }
-  | { kind: 'quick'; tiles: Tile[] };
+  | { kind: 'quick'; tiles: Tile[] }
+  | { kind: 'fold'; count: number; open: boolean };
 
 const PAD = 16;
 const GAP = 12;
@@ -56,28 +57,48 @@ function Sessions({ limited }: { limited: boolean }) {
   const marks = { kept, tossed: tossedSet };
 
   const chosen = useView();
+  const showSorted = useShowSorted();
   const { width: screen, fontScale } = useWindowDimensions();
   // At the accessibility text sizes two tiles side by side cannot fit their names: use the list.
   const view = fontScale >= 1.35 ? 'list' : chosen;
   const tileW = Math.floor((Math.min(screen, 700) - PAD * 2 - GAP) / 2);
 
-  // Quick sorts, then the months under their year.
+  // Quick sorts, then the months under their year. A finished set leaves its place and waits, folded, in "Sorted"
+  // at the bottom; it is worked out from the marks, so a month that gains new photos comes back up by itself.
   const groups: { title: string; tiles: Tile[] }[] = [];
+  const sorted: Tile[] = [];
   for (const s of sessions) {
     const title = s.extra ? 'Quick sorts' : s.key === 'undated' ? 'No date' : s.key.slice(0, 4);
     const name = s.key === 'undated' ? 'Photos with no date' : s.key === 'videos' ? 'Longest videos' : s.extra ? s.title : s.title.split(' ')[0];
+    const done = progress(s.ids, marks).done;
+    const tile = { s, name, done, locked: s.extra && !unlimited, cover: coverOf(s, byId) };
+    if (s.ids.length > 0 && done >= s.ids.length) {
+      // Out of its year, so the month needs its year to be told apart.
+      sorted.push({ ...tile, name: s.extra || s.key === 'undated' ? name : s.title });
+      continue;
+    }
     let g = groups[groups.length - 1];
     if (!g || g.title !== title) groups.push((g = { title, tiles: [] }));
-    g.tiles.push({ s, name, done: progress(s.ids, marks).done, locked: s.extra && !unlimited, cover: coverOf(s, byId) });
+    g.tiles.push(tile);
   }
   const rows: Row[] = [];
+  const add = (tiles: Tile[], step: 'quick' | 'pair') => {
+    if (view === 'list') for (const t of tiles) rows.push({ kind: 'row', t });
+    else for (let i = 0; i < tiles.length; i += 2) rows.push({ kind: step, tiles: tiles.slice(i, i + 2) });
+  };
   for (const g of groups) {
     rows.push({ kind: 'head', title: g.title, first: rows.length === 0 });
     // Quick sorts are tools, not albums: small cards, so the months stay the photo grid.
-    const step = g.title === 'Quick sorts' ? 'quick' : 'pair';
-    if (view === 'list') for (const t of g.tiles) rows.push({ kind: 'row', t });
-    else for (let i = 0; i < g.tiles.length; i += 2) rows.push({ kind: step, tiles: g.tiles.slice(i, i + 2) });
+    add(g.tiles, g.title === 'Quick sorts' ? 'quick' : 'pair');
   }
+  if (sorted.length) {
+    rows.push({ kind: 'fold', count: sorted.length, open: showSorted });
+    if (showSorted) {
+      add(sorted.filter(t => t.s.extra), 'quick');
+      add(sorted.filter(t => !t.s.extra), 'pair');
+    }
+  }
+  const allSorted = sorted.length > 0 && groups.length === 0;
 
   // Switching views keeps the session at the top of the screen in view.
   const list = useRef<FlatList<Row>>(null);
@@ -179,6 +200,9 @@ function Sessions({ limited }: { limited: boolean }) {
                 <Icon name="chevron.right" size={15} color={c.onPrimary} />
               </Pressable>
             )}
+            {allSorted && (
+              <Text style={[styles.total, { color: c.text }]}>Everything is sorted. New photos will show up here.</Text>
+            )}
             {fresh && rows.length > 0 && (
               <Text style={[styles.total, { color: c.text }]}>Pick a month below to start sorting.</Text>
             )}
@@ -216,6 +240,21 @@ function Sessions({ limited }: { limited: boolean }) {
             <Text style={[styles.head, { color: c.text, marginTop: r.first ? 12 : view === 'grid' ? 6 : 26 }]} accessibilityRole="header">
               {r.title}
             </Text>
+          ) : r.kind === 'fold' ? (
+            <Pressable
+              onPress={() => setShowSorted(!r.open)}
+              accessibilityRole="button"
+              accessibilityState={{ expanded: r.open }}
+              accessibilityLabel={`Sorted, ${r.count} ${r.count === 1 ? 'set' : 'sets'}`}
+              accessibilityHint={r.open ? 'Hides the sets you have finished' : 'Shows the sets you have finished'}
+              style={({ pressed }) => [styles.fold, { borderColor: c.line, opacity: pressed ? 0.6 : 1, marginTop: 12 }]}>
+              <Icon name="checkmark.circle.fill" size={20} color={c.keep} />
+              <Text style={[styles.foldTitle, { color: c.text }]}>
+                Sorted <Text style={{ color: c.muted, fontWeight: '400' }}>· {r.count.toLocaleString('en-US')}</Text>
+              </Text>
+              <Text style={[styles.foldAction, { color: c.muted }]}>{r.open ? 'Hide' : 'Show'}</Text>
+              <Icon name={r.open ? 'chevron.up' : 'chevron.down'} size={13} color={c.muted} />
+            </Pressable>
           ) : r.kind === 'row' ? (
             <SessionRow t={r.t} byId={byId} onPress={() => open(r.t.s)} />
           ) : r.kind === 'quick' ? (
@@ -252,7 +291,7 @@ function Sessions({ limited }: { limited: boolean }) {
 
 /** The session keys a row shows, to find it again after switching views. */
 function keysOf(r: Row): string[] {
-  return r.kind === 'head' ? [`h${r.title}`] : r.kind === 'row' ? [r.t.s.key] : r.tiles.map(t => t.s.key);
+  return r.kind === 'head' ? [`h${r.title}`] : r.kind === 'fold' ? ['fold'] : r.kind === 'row' ? [r.t.s.key] : r.tiles.map(t => t.s.key);
 }
 
 type Tile = { s: Session; name: string; done: number; locked: boolean; cover: string | undefined };
@@ -446,4 +485,7 @@ const styles = StyleSheet.create({
   binBar: { position: 'absolute', left: 0, right: 0, bottom: 0, paddingHorizontal: 16, paddingTop: 12, borderTopWidth: StyleSheet.hairlineWidth },
   binButton: { minHeight: 54, borderRadius: 14, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 16 },
   binText: { fontSize: 17, fontWeight: '600' },
+  fold: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 52, paddingVertical: 10, borderTopWidth: StyleSheet.hairlineWidth, marginBottom: 12 },
+  foldTitle: { flex: 1, fontSize: 17, fontWeight: '600' },
+  foldAction: { fontSize: 15 },
 });

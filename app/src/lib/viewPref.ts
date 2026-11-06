@@ -57,3 +57,30 @@ export function useLast(): string | null {
     () => last,
   );
 }
+
+// Whether Home's folded "Sorted" section is open. Closed by default, remembered between launches.
+let showSorted = false;
+const sortedListeners = new Set<() => void>();
+
+readText('showSorted')
+  .then(v => {
+    if (v === '1') setShowSorted(true, false);
+  })
+  .catch(() => {});
+
+export function setShowSorted(v: boolean, save = true) {
+  if (v === showSorted) return;
+  showSorted = v;
+  sortedListeners.forEach(l => l());
+  if (save) writeText('showSorted', v ? '1' : '0').catch(() => {});
+}
+
+export function useShowSorted(): boolean {
+  return useSyncExternalStore(
+    l => {
+      sortedListeners.add(l);
+      return () => sortedListeners.delete(l);
+    },
+    () => showSorted,
+  );
+}

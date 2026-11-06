@@ -16,6 +16,8 @@ const FALLBACK: Record<string, string> = {
   'checkmark.circle.fill': '✓',
   'photo.on.rectangle': '🖼',
   clock: '◷',
+  'chevron.up': '⌃',
+  'chevron.down': '⌄',
 };
 
 export function Icon({ name, size = 22, color }: { name: SFSymbol; size?: number; color: string }) {
