@@ -40,7 +40,20 @@ export async function loadItems(): Promise<Item[]> {
   return items;
 }
 
+// ?demo=store: a lively, camera-roll-like set (pets, food, friends, trips; screenshots and videos get
+// desk-and-screen shots) for the App Store screenshots. Picsum photos are Unsplash-licensed.
+const STORE_IDS = [237, 292, 64, 1040, 1025, 429, 65, 655, 659, 431, 399, 828, 837, 1080, 646, 830, 40, 835,
+  823, 1069, 433, 102, 838, 164, 1074, 63, 839, 211, 582, 674, 836, 419, 1011, 437, 1027, 777, 778, 815, 1001, 390, 407];
+const STORE_JUNK = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 366, 455];
+const storeDemo = params.get('demo') === 'store';
+
 export function imageUri(id: string): string {
+  if (storeDemo) {
+    const i = Number(id.slice(1));
+    const it = items.find(x => x.id === id);
+    const pic = it && (it.screenshot || it.video) ? STORE_JUNK[i % STORE_JUNK.length] : STORE_IDS[i % STORE_IDS.length];
+    return `https://picsum.photos/id/${pic}/750/1000`;
+  }
   return `https://picsum.photos/seed/ks${id}/750/1000`;
 }
 
