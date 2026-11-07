@@ -1,0 +1,10 @@
+{
+  "name": "smart-clear",
+  "version": "1.1.0",
+  "description": "On-device photo scoring for Keep & Toss Smart Clear",
+  "license": "UNLICENSED",
+  "author": "Keep & Toss",
+  "homepage": "https://keepandtoss.app",
+  "main": "index.ts",
+  "private": true
+}
