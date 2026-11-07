@@ -69,7 +69,7 @@ export function parseScored(rows: unknown[] | undefined): Scored[] {
       video: bool(o.video),
       duration: num(o.duration),
       fav: bool(o.fav),
-      edited: bool(o.edited),
+      edited: typeof o.edited === 'boolean' ? o.edited : undefined,
       burst: typeof o.burst === 'string' ? o.burst : undefined,
       burstPick: typeof o.burst === 'string' ? bool(o.burstPick) : undefined,
       hidden: bool(o.hidden),

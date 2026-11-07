@@ -116,38 +116,44 @@ export function best(members: readonly Scored[]): { id: string; reason: Reason }
 }
 
 /** Keepers: every protected photo (picked burst frame, favourite, edited, already kept), else the best one. */
-export function keepersOf(members: readonly Scored[], kept: ReadonlySet<string>): { keepers: string[]; reason: Reason } {
+export function keepersOf(
+  members: readonly Scored[],
+  kept: ReadonlySet<string>,
+): { keepers: string[]; reason: Reason; why: Record<string, Reason> } {
   const order: [Reason, (s: Scored) => boolean][] = [
     ['picked', s => !!s.burstPick],
     ['favourite', s => s.fav],
-    ['edited', s => s.edited],
+    ['edited', s => s.edited === true],
     ['kept', s => kept.has(s.id)],
   ];
   const keepers: string[] = [];
-  let reason: Reason | null = null;
+  const why: Record<string, Reason> = {};
   for (const [r, test] of order) {
     for (const s of members) {
-      if (test(s) && !keepers.includes(s.id)) {
+      if (test(s) && !(s.id in why)) {
         keepers.push(s.id);
-        reason ??= r;
+        why[s.id] = r;
       }
     }
   }
-  if (reason) return { keepers, reason };
+  if (keepers.length) return { keepers, reason: why[keepers[0]], why };
   const b = best(members);
-  return { keepers: [b.id], reason: b.reason };
+  return { keepers: [b.id], reason: b.reason, why: { [b.id]: b.reason } };
 }
 
-/** Never offered for the bin, whatever pile. */
+/** Never offered for the bin, whatever pile: favourites, edited photos, picked burst frames, photos already kept. */
 export function isProtected(s: Scored, marks: MarksLike): boolean {
-  return s.fav || marks.kept.has(s.id);
+  return s.fav || s.edited === true || s.burstPick === true || marks.kept.has(s.id);
 }
 
 function makeGroup(kind: GroupKind, members: Scored[], marks: MarksLike): Group | null {
   if (members.length < 2) return null;
   members.sort((a, b) => a.time - b.time || (a.id < b.id ? -1 : 1));
-  const { keepers, reason } = keepersOf(members, marks.kept);
-  const bin = members.filter(s => !keepers.includes(s.id) && !isProtected(s, marks)).map(s => s.id);
+  const { keepers, reason, why } = keepersOf(members, marks.kept);
+  // A photo whose edit status is not read yet is never pre-ticked: it may be an edited one.
+  const bin = members
+    .filter(s => !keepers.includes(s.id) && !isProtected(s, marks) && s.edited !== undefined)
+    .map(s => s.id);
   if (!bin.length) return null;
   const byId = new Map(members.map(s => [s.id, s]));
   return {
@@ -156,6 +162,7 @@ function makeGroup(kind: GroupKind, members: Scored[], marks: MarksLike): Group 
     ids: members.map(s => s.id),
     keepers,
     reason,
+    why,
     bin,
     bytes: bin.reduce((t, id) => t + estimate(byId.get(id)!), 0),
   };

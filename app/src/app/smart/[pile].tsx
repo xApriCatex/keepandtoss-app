@@ -2,8 +2,8 @@
 // tap a photo to change it, press and hold to see it big. One button decides the whole set; Undo takes it back.
 import { Image } from 'expo-image';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { useMemo, useState } from 'react';
-import { Modal, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { useEffect, useMemo, useState } from 'react';
+import { AccessibilityInfo, Modal, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { imageUri } from '@/lib/library';
@@ -28,7 +28,9 @@ export default function SetReview() {
   const c = useColors();
   const insets = useSafeAreaInsets();
   const router = useRouter();
-  const { width } = useWindowDimensions();
+  const { width, fontScale } = useWindowDimensions();
+  // At the largest text sizes the buttons stack and scroll with the photos instead of covering them.
+  const bigText = fontScale >= 1.6;
   // The grid's own width, so a scrollbar or a wider screen never pushes a tile onto its own row.
   const [gridW, setGridW] = useState(0);
   const { pile } = useLocalSearchParams<{ pile: string }>();
@@ -57,6 +59,18 @@ export default function SetReview() {
   const handled = history.length;
   const left = groups.length - groups.filter(g => skipped.has(g.key)).length;
 
+  // iOS ignores live regions, so VoiceOver is told in words when the set changes or the free decisions run out.
+  const currentKey = current?.key;
+  useEffect(() => {
+    if (currentKey) AccessibilityInfo.announceForAccessibility(`Set ${handled + 1} of ${handled + left}`);
+  }, [currentKey, handled, left]);
+  useEffect(() => {
+    if (short)
+      AccessibilityInfo.announceForAccessibility(
+        `This set needs ${short.need} free decisions; you have ${short.left} left today.`,
+      );
+  }, [short]);
+
   if (!kind) {
     return (
       <Center title="Nothing here" body="This pile isn’t there any more." onBack={() => router.back()} />
@@ -64,11 +78,13 @@ export default function SetReview() {
   }
   const info = PILE_INFO[kind];
 
-  const binOf = (g: Group) => picks.get(g.key) ?? new Set(g.bin);
   const locked = (id: string) => {
     const s = byScore.get(id);
     return !!s?.fav || kept.has(id);
   };
+  // A saved choice is re-checked every time: a photo that became a favourite or was kept since is never binned.
+  const binOf = (g: Group): ReadonlySet<string> =>
+    new Set([...(picks.get(g.key) ?? g.bin)].filter(id => g.ids.includes(id) && !locked(id)));
 
   const flip = (g: Group, id: string) => {
     if (locked(id)) {
@@ -151,40 +167,11 @@ export default function SetReview() {
   const label =
     bin.size === 0 ? `Keep all ${current.ids.length}` : `Bin ${bin.size}, keep ${keepN}`;
 
-  return (
-    <View style={{ flex: 1, backgroundColor: c.bg }}>
-      <ScrollView
-        contentInsetAdjustmentBehavior="automatic"
-        contentContainerStyle={{ padding: PAD, paddingBottom: barH + 16, gap: 12 }}>
-        <View style={styles.head}>
-          <Text style={[styles.pos, { color: c.muted }]} accessibilityLiveRegion="polite">
-            Set {handled + 1} of {handled + left}
-            {groups.length > left ? ` · ${groups.length - left} skipped` : ''}
-          </Text>
-          <Text style={[styles.note, { color: c.muted }]}>
-            Tap a photo to change it. Press and hold to see it big.
-          </Text>
-        </View>
-        <View style={[styles.grid, { gap: GAP }]} onLayout={e => setGridW(e.nativeEvent.layout.width)}>
-          {current.ids.map(id => (
-            <Tile
-              key={id}
-              id={id}
-              size={size}
-              s={byScore.get(id)}
-              binned={bin.has(id)}
-              lockedWhy={byScore.get(id)?.fav ? 'Favourite' : locked(id) ? 'You kept it' : null}
-              reason={current.keepers.includes(id) ? REASON_TEXT[current.reason] : null}
-              onPress={() => flip(current, id)}
-              onLong={() => setLook(id)}
-            />
-          ))}
-        </View>
-      </ScrollView>
-
+  const grow = bigText ? undefined : { flex: 1 };
+  const footer = (
       <View
-        onLayout={e => setBarH(e.nativeEvent.layout.height)}
-        style={[styles.bar, { paddingBottom: insets.bottom + 12, backgroundColor: c.bg, borderTopColor: c.line }]}>
+        onLayout={e => setBarH(bigText ? 0 : e.nativeEvent.layout.height)}
+        style={[bigText ? styles.barFlow : styles.bar, { paddingBottom: insets.bottom + 12, backgroundColor: c.bg, borderTopColor: c.line }]}>
         {short && (
           <View style={[styles.banner, { backgroundColor: c.banner }]} accessibilityLiveRegion="polite">
             <Text style={[styles.bannerText, { color: c.text }]}>
@@ -205,13 +192,13 @@ export default function SetReview() {
           hint={bin.size ? `Moves ${photos(bin.size)} to the bin, about ${aboutBytes(binBytes).replace(/^about /, '')}` : undefined}
           onPress={() => commit(current, bin)}
         />
-        <View style={styles.row}>
-          <Button label="Skip" kind="secondary" onPress={() => skip(current)} style={{ flex: 1 }} />
+        <View style={[styles.row, bigText && styles.stack]}>
+          <Button label="Skip" kind="secondary" onPress={() => skip(current)} style={grow} />
           {bin.size > 0 && (
-            <Button label="Keep all" kind="secondary" onPress={() => commit(current, new Set())} style={{ flex: 1 }} />
+            <Button label="Keep all" kind="secondary" onPress={() => commit(current, new Set())} style={grow} />
           )}
           {history.length > 0 && (
-            <Button label="Undo" kind="secondary" onPress={undo} style={{ flex: 1 }} />
+            <Button label="Undo" kind="secondary" onPress={undo} style={grow} />
           )}
         </View>
         <Text style={[styles.free, { color: c.muted }]}>
@@ -219,6 +206,41 @@ export default function SetReview() {
           {free === null ? 'Unlimited' : `${free} free ${free === 1 ? 'decision' : 'decisions'} left today`}
         </Text>
       </View>
+  );
+
+  return (
+    <View style={{ flex: 1, backgroundColor: c.bg }}>
+      <ScrollView
+        contentInsetAdjustmentBehavior="automatic"
+        contentContainerStyle={{ padding: PAD, paddingBottom: bigText ? 0 : barH + 16, gap: 12 }}>
+        <View style={styles.head}>
+          <Text style={[styles.pos, { color: c.muted }]} accessibilityLiveRegion="polite">
+            Set {handled + 1} of {handled + left}
+            {groups.length > left ? ` · ${groups.length - left} skipped` : ''}
+          </Text>
+          <Text style={[styles.note, { color: c.muted }]}>
+            Tap a photo to change it. Press and hold to see it big.
+          </Text>
+        </View>
+        <View style={[styles.grid, { gap: GAP }]} onLayout={e => setGridW(e.nativeEvent.layout.width)}>
+          {current.ids.map(id => (
+            <Tile
+              key={id}
+              id={id}
+              size={size}
+              s={byScore.get(id)}
+              binned={bin.has(id)}
+              lockedWhy={byScore.get(id)?.fav ? 'Favourite' : locked(id) ? 'You kept it' : null}
+              reason={current.why[id] ? REASON_TEXT[current.why[id]] : null}
+              onPress={() => flip(current, id)}
+              onLong={() => setLook(id)}
+            />
+          ))}
+        </View>
+        {bigText && footer}
+      </ScrollView>
+
+      {!bigText && footer}
 
       <Modal visible={!!look} animationType="fade" onRequestClose={() => setLook(null)} presentationStyle="overFullScreen" transparent>
         <View style={[styles.look, { backgroundColor: c.bg, paddingTop: insets.top + 12, paddingBottom: insets.bottom + 12 }]}>
@@ -304,13 +326,13 @@ function Tile({
       />
       <View style={[styles.mark, { backgroundColor: binned ? c.toss : c.keep }]}>
         <Icon name={binned ? 'trash' : 'checkmark'} size={14} color="#FFFFFF" />
-        <Text style={styles.markText} maxFontSizeMultiplier={1.3}>
+        <Text style={styles.markText} maxFontSizeMultiplier={2}>
           {binned ? 'Bin' : 'Keep'}
         </Text>
       </View>
       {(reason || lockedWhy) && (
         <View style={styles.chip}>
-          <Text style={styles.chipText} maxFontSizeMultiplier={1.3} numberOfLines={1}>
+          <Text style={styles.chipText} maxFontSizeMultiplier={2} numberOfLines={2}>
             {lockedWhy ?? reason}
           </Text>
         </View>
@@ -375,6 +397,8 @@ const styles = StyleSheet.create({
     borderTopWidth: StyleSheet.hairlineWidth,
   },
   row: { flexDirection: 'row', gap: 10 },
+  stack: { flexDirection: 'column' },
+  barFlow: { marginHorizontal: -PAD, paddingHorizontal: 16, paddingTop: 12, gap: 10, borderTopWidth: StyleSheet.hairlineWidth },
   banner: { borderRadius: 14, padding: 14 },
   bannerText: { fontSize: 15, lineHeight: 21 },
   free: { fontSize: 14, lineHeight: 19, textAlign: 'center', fontVariant: ['tabular-nums'] },

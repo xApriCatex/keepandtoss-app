@@ -15,7 +15,7 @@ export const PILE_INFO: Record<PileKind, { title: string; blurb: string; icon: S
   copies: { title: 'Copies', blurb: 'The same picture saved more than once.', icon: 'plus.square.on.square' },
   bursts: { title: 'Bursts', blurb: 'The spare frames of each burst. The frame you picked is kept.', icon: 'square.stack.3d.down.right' },
   blurry: { title: 'Blurry photos', blurb: 'Out of focus or shaken. Portrait mode photos are left out.', icon: 'camera.metering.unknown' },
-  dark: { title: 'Dark photos', blurb: 'Taken by accident in a pocket or with the lens covered.', icon: 'moon' },
+  dark: { title: 'Dark photos', blurb: 'Very dark photos. Check for any you want to keep.', icon: 'moon' },
   screenshots: { title: 'Screenshots', blurb: 'Every screenshot, oldest first.', icon: 'iphone' },
   recordings: { title: 'Screen recordings', blurb: 'Biggest first.', icon: 'record.circle' },
   bigVideos: { title: 'Big videos', blurb: 'Videos over 100 MB, biggest first.', icon: 'film' },

@@ -398,7 +398,8 @@ final class SmartScanner {
       return nil
     }
     var e = Entry(mod: m.mod, rev: REV)
-    e.caps = capsLevel()
+    var printOK = false
+    var aesOK = false
     e.edited = PHAssetResource.assetResources(for: m.asset).contains { $0.type == .adjustmentData }
     e.sharp = sharpness(g.buf, g.w, g.h)
     let (mean, peak) = brightness(g.buf)
@@ -414,16 +415,25 @@ final class SmartScanner {
       if (try? handler.perform([req])) != nil, let o = req.results?.first,
         o.elementType == .float, o.elementCount == PRINT_FLOATS, o.data.count == PRINT_BYTES
       {
-        if let slot = appendPrint(o.data) { e.slot = slot }
+        if let slot = appendPrint(o.data) {
+          e.slot = slot
+          printOK = true
+        }
         obs = o
+      } else if let o = req.results?.first {
+        // A print in a shape this build cannot store will come back the same way every time: not worth retrying.
+        printOK = !(o.elementType == .float && o.elementCount == PRINT_FLOATS && o.data.count == PRINT_BYTES)
       }
     }
     if #available(iOS 18.0, *) {
       if let a = aesthetics(cg), a.0.isFinite {
         e.aes = (Double(a.0) * 10000).rounded() / 10000
         e.utility = a.1
+        aesOK = true
       }
     }
+    // The cache records only what really got measured, so a failed print or score is tried again next scan.
+    e.caps = printsSupported() && !printOK ? 0 : aestheticsSupported() && !aesOK ? 1 : capsLevel()
     // JSON cannot hold NaN or infinity: an unmeasurable value is left out, never written as a number.
     if let v = e.sharp, !v.isFinite { e.sharp = nil }
     if let v = e.luma, !v.isFinite { e.luma = nil }
@@ -742,8 +752,8 @@ final class SmartScanner {
         "id": m.id, "time": m.time, "w": m.w, "h": m.h, "video": m.video, "duration": m.duration,
         "fav": m.fav, "screenshot": m.screenshot, "screenRec": m.screenRec, "depth": m.depth,
         "live": m.live, "slomo": m.slomo, "hidden": m.hidden, "cloud": cloud.contains(m.id),
-        "edited": false,
       ]
+      // "edited" is sent only once it has been read; until then JS treats the photo as not safe to suggest.
       if let b = m.burst {
         s["burst"] = b
         s["burstPick"] = m.burstPick

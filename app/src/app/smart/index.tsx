@@ -128,7 +128,7 @@ export default function SmartClear() {
         )}
         {report?.pairsTruncated === true && (
           <Text style={[styles.footText, { color: c.muted }]}>
-            There were too many look-alike photos to list every set. Clear some and the next scan finds the rest.
+            There were too many look-alike photos to compare them all, so some sets may be missing from this list.
           </Text>
         )}
         <Text style={[styles.footText, { color: c.muted }]}>

@@ -12,8 +12,8 @@ export type Scored = {
   /** Seconds; videos only, else 0. */
   duration: number;
   fav: boolean;
-  /** Edited in Photos (has adjustments). */
-  edited: boolean;
+  /** Edited in Photos (has adjustments). Undefined until the scanner has read it: treated as not safe to suggest. */
+  edited?: boolean;
   /** Burst this frame belongs to. */
   burst?: string;
   /** The frame the person (or iOS) picked from the burst. */
@@ -62,7 +62,10 @@ export type Group = {
   ids: string[];
   /** Photos suggested to keep (every protected one, or the single best). */
   keepers: string[];
+  /** The first keeper's reason (kept for the summary). */
   reason: Reason;
+  /** Why each keeper is kept. */
+  why: Record<string, Reason>;
   /** Pre-ticked for the bin: every member that is not a keeper. */
   bin: string[];
   /** Estimated bytes of `bin`. */
