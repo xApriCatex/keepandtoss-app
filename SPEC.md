@@ -13,7 +13,8 @@ your mind). No ads, no account, nothing leaves the phone.
    confirm; photos never leave your iPhone) and one button "Allow photo access". Denied: a line and an
    "Open Settings" button.
 2. **Home**: list of sessions with progress bars. Months, newest first ("October 2026 · 312 · 40%").
-   Above them, Unlimited extras: "Screenshots", "Videos" (locked rows show a small lock, open the unlock sheet).
+   Above them, the quick sorts "Screenshots" and "Videos" (free for everyone, as shipped in 1.0; only the daily swipe
+   limit is paid).
    A bin bar at the bottom when the bin has photos: "Bin · 23 · Review". Limited access banner: "Keep & Toss
    sees only the photos you picked · Choose more". Gear opens Settings. Header line: total moved to
    Recently Deleted.
@@ -26,8 +27,7 @@ your mind). No ads, no account, nothing leaves the phone.
    "Delete 23 photos" → iOS confirm → moved to Recently Deleted. A line explains Recently Deleted.
 5. **Settings**: Unlimited (status or Unlock), Restore purchase, Choose which photos (limited access only),
    Help, Privacy, Start over (forgets kept/tossed marks; deletes nothing), version.
-6. **Unlock** (sheet): "Unlimited — $4.99 once, not a subscription". Unlimited swipes, Screenshots and Videos
-   sessions. Buy, Restore, Not now.
+6. **Unlock** (sheet): "Unlimited — $4.99 once, not a subscription". Unlimited swipes. Buy, Restore, Not now.
 
 ## Rules
 - Free: 100 decisions a day (keep or toss; undo gives one back). Deleting is always free. Day = local date.
