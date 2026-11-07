@@ -44,7 +44,6 @@ export function demoSnapshot(items: readonly Item[]): Snapshot {
     ...(it.video ? {} : { sharp: 40 + r() * 160, luma: 0.3 + r() * 0.3, peak: 0.85 + r() * 0.1, aes: r() * 0.6 - 0.1, hash: hex(r) }),
   });
   const rows = items.map(base);
-  const byId = new Map(rows.map(o => [o.id as string, o]));
   const photos = rows.filter(o => !o.video && !o.screenshot);
   const pairs: [string, string, number][] = [];
   const used = new Set<string>();
@@ -126,4 +125,3 @@ export function demoSnapshot(items: readonly Item[]): Snapshot {
 export function rowsById(s: Snapshot) {
   return new Map((s.scored as Record<string, unknown>[]).map(o => [o.id as string, o]));
 }
-void 0;

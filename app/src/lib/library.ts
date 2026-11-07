@@ -1,5 +1,6 @@
 // Browser preview only: a made-up library so the screens can be clicked through on the PC.
 import type { Item } from './sessions';
+import { demoLooks } from './smartclear/demo';
 
 export type Access = 'undetermined' | 'denied' | 'limited' | 'all';
 
@@ -48,6 +49,17 @@ const STORE_JUNK = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 366, 455];
 const storeDemo = params.get('demo') === 'store';
 
 export function imageUri(id: string): string {
+  // Smart Clear's preview scan draws a set's photos alike, and blurry or dark ones blurred.
+  const look = demoLooks.get(id);
+  if (look) {
+    const q = [look.blur ? `blur=${look.blur}` : '', look.grey ? 'grayscale' : ''].filter(Boolean).join('&');
+    const uri = look.as === id ? plainUri(id) : imageUri(look.as);
+    return q ? `${uri}?${q}` : uri;
+  }
+  return plainUri(id);
+}
+
+function plainUri(id: string): string {
   if (storeDemo) {
     const i = Number(id.slice(1));
     const it = items.find(x => x.id === id);

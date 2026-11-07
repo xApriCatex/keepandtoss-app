@@ -1,0 +1,168 @@
+/// <reference types="jest" />
+// The app side of the scanner: bad JSON is dropped not crashed on, hidden burst frames reach the store, the web
+// preview's scan fills every pile, and a scan cut off by the app going to the background starts again on return.
+import type { Item } from '../sessions';
+
+const mockItems: Item[] = Array.from({ length: 260 }, (_, i) => {
+  const video = i % 13 === 5;
+  return {
+    id: `p${i}`,
+    time: new Date(2026, 9, 28).getTime() - Math.floor(i * 0.45) * 86_400_000 - (i % 7) * 3_600_000,
+    video,
+    duration: video ? 8 + ((i * 37) % 300) : null,
+    screenshot: !video && i % 9 === 2,
+  };
+});
+const mockFiles: Record<string, string> = {};
+jest.mock('../library', () => ({
+  checkAccess: async () => 'all',
+  askAccess: async () => 'all',
+  loadItems: async () => mockItems,
+  deleteItems: async () => 'deleted',
+  onLibraryChange: () => () => {},
+}));
+jest.mock('../storage', () => ({
+  readText: async (n: string) => mockFiles[n] ?? null,
+  writeText: async (n: string, t: string) => {
+    mockFiles[n] = t;
+  },
+  readSecret: async () => null,
+  writeSecret: async () => {},
+}));
+
+type Listener = (p: { phase: string; done: number; total: number; finished: boolean }) => void;
+type MockNative = {
+  on: boolean;
+  listeners: Listener[];
+  snapshot: Record<string, unknown>;
+  nextStatus: string;
+  scans: number;
+  scan: (force: boolean) => Promise<string>;
+  cancel: () => Promise<void>;
+  load: () => Promise<Record<string, unknown>>;
+  addListener: (e: string, cb: Listener) => { remove: () => void };
+};
+const mockNative: MockNative = {
+  on: false,
+  listeners: [] as Listener[],
+  snapshot: {} as Record<string, unknown>,
+  nextStatus: 'done',
+  scans: 0,
+  scan: jest.fn(async (_force: boolean): Promise<string> => {
+    mockNative.scans++;
+    mockNative.listeners.forEach((l: Listener) => l({ phase: 'compare', done: 5, total: 10, finished: false }));
+    return mockNative.nextStatus;
+  }),
+  cancel: jest.fn(async () => {}),
+  load: jest.fn(async () => mockNative.snapshot),
+  addListener: (_e: string, cb: Listener) => {
+    mockNative.listeners.push(cb);
+    return { remove: () => (mockNative.listeners = mockNative.listeners.filter((l: Listener) => l !== cb)) };
+  },
+};
+jest.mock('../../../modules/smart-clear', () => ({
+  get SmartClear() {
+    return mockNative.on ? mockNative : null;
+  },
+}));
+let mockAppState: { current: string; cb: ((s: string) => void) | null } = { current: 'active', cb: null };
+jest.mock('react-native', () => ({
+  AppState: {
+    get currentState() {
+      return mockAppState.current;
+    },
+    addEventListener: (_: string, cb: (s: string) => void) => {
+      mockAppState.cb = cb;
+      return { remove: () => {} };
+    },
+  },
+}));
+
+/* eslint-disable import/first -- the mocks above must be registered first */
+import * as store from '../store';
+import * as scanner from '../smartclear/scanner';
+import { buildPiles } from '../smartclear/piles';
+
+beforeAll(async () => {
+  jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+  await store.init();
+});
+
+it('drops malformed rows and pairs instead of crashing', () => {
+  const s = scanner.parseScored([
+    null,
+    { id: 3 },
+    { id: 'a', time: 'x', w: NaN, video: 'yes', sharp: Infinity, burstPick: true },
+    { id: 'b', time: 5, w: 10, h: 20, video: false, burst: 'B', burstPick: true, hidden: true, sharp: 12.5, hash: 'ff' },
+  ]);
+  expect(s.map(x => x.id)).toEqual(['a', 'b']);
+  expect(s[0]).toMatchObject({ time: 0, w: 0, video: false, sharp: undefined, burstPick: undefined });
+  expect(s[1]).toMatchObject({ time: 5, burst: 'B', burstPick: true, hidden: true, sharp: 12.5, hash: 'ff' });
+  expect(
+    scanner.parsePairs([['a', 'b', 0.1], ['a', 'b'], ['a', 2, 0.1], ['a', 'b', NaN], 'x', ['c', 'd', 0.2]]),
+  ).toEqual([
+    ['a', 'b', 0.1],
+    ['c', 'd', 0.2],
+  ]);
+});
+
+it('the web preview scan fills every kind of pile and hands hidden burst frames to the store', async () => {
+  const done = scanner.scan();
+  await jest.advanceTimersByTimeAsync(10_000);
+  expect(await done).toBe('done');
+  const s = scanner.getScan();
+  expect(s.status).toBe('done');
+  const r = buildPiles(s.scored, s.pairs, { kept: new Set(), tossed: new Set() });
+  const kinds = r.piles.map(p => p.kind).sort();
+  expect(kinds).toEqual(['bigVideos', 'blurry', 'bursts', 'copies', 'dark', 'recordings', 'screenshots', 'similar']);
+  // Hidden frames are markable, binnable photos, never in the month sessions.
+  const hidden = s.scored.filter(x => x.hidden);
+  expect(hidden.length).toBe(15);
+  const st = store.getState();
+  expect(hidden.every(h => st.byId.has(h.id) && st.hidden.has(h.id))).toBe(true);
+  expect(st.items.some(i => i.id.includes('-b'))).toBe(false);
+  // Every burst pile set keeps its picked frame.
+  const bursts = r.piles.find(p => p.kind === 'bursts')!;
+  for (const g of bursts.groups) expect(g.keepers.some(id => !id.includes('-b'))).toBe(true);
+});
+
+it('a scan cancelled by going to the background starts again on return; a second call joins the running one', async () => {
+  mockNative.on = true;
+  mockNative.snapshot = {
+    scored: [
+      { id: 'p0', time: 1, video: false },
+      { id: 'h1', time: 2, video: false, hidden: true, burst: 'B' },
+    ],
+    pairs: [['p0', 'h1', 0.1]],
+    report: { photos: 1 },
+  };
+  mockNative.nextStatus = 'cancelled';
+  mockAppState.current = 'background';
+  const a = scanner.scan();
+  const b = scanner.scan();
+  expect(a).toBe(b);
+  expect(await a).toBe('cancelled');
+  expect(mockNative.scans).toBe(1);
+  expect(scanner.getScan().status).toBe('cancelled');
+  expect(store.getState().hidden.has('h1')).toBe(true);
+  // The demo's hidden frames are gone from the store: the native list replaced them.
+  expect(store.getState().hidden.size).toBe(1);
+
+  mockNative.nextStatus = 'done';
+  mockAppState.current = 'active';
+  mockAppState.cb!('active');
+  await jest.advanceTimersByTimeAsync(10_000);
+  expect(mockNative.scans).toBe(2);
+  expect(scanner.getScan().status).toBe('done');
+  expect(scanner.getScan().pairs).toEqual([['p0', 'h1', 0.1]]);
+
+  // A cancel the person asked for is not restarted.
+  mockNative.nextStatus = 'cancelled';
+  mockAppState.current = 'background';
+  const c = scanner.scan();
+  scanner.cancel();
+  await c;
+  mockAppState.cb!('active');
+  await jest.advanceTimersByTimeAsync(10_000);
+  expect(mockNative.scans).toBe(3);
+});

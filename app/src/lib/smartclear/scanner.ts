@@ -119,6 +119,8 @@ function apply(snap: Snapshot) {
 // ---- running a scan ----
 
 let resumeOnReturn = false;
+/** The person pressed Stop: never start again by itself. */
+let stopped = false;
 let watching = false;
 function watchApp() {
   if (watching) return;
@@ -138,6 +140,7 @@ let running: Promise<ScanState['status']> | null = null;
 export function scan(force = false): Promise<ScanState['status']> {
   if (running) return running;
   watchApp();
+  stopped = false;
   set({ status: 'scanning', phase: 'metadata', done: 0, total: 0 });
   running = (SmartClear ? nativeScan(force) : demoScan()).finally(() => {
     running = null;
@@ -155,7 +158,7 @@ async function nativeScan(force: boolean): Promise<ScanState['status']> {
   try {
     const status = await native.scan(force);
     apply(await native.load());
-    if (status === 'cancelled' && AppState.currentState !== 'active') resumeOnReturn = true;
+    if (status === 'cancelled' && !stopped && AppState.currentState !== 'active') resumeOnReturn = true;
     set({ status, phase: null, finishedAt: status === 'done' ? Date.now() : state.finishedAt });
     return status;
   } catch {
@@ -169,6 +172,7 @@ async function nativeScan(force: boolean): Promise<ScanState['status']> {
 /** Stops a running scan. What it measured so far is kept and used next time. */
 export function cancel() {
   resumeOnReturn = false;
+  stopped = true;
   if (SmartClear) SmartClear.cancel().catch(() => {});
   else demoCancelled = true;
 }
