@@ -174,3 +174,26 @@ it('a double tap buys and restores once', async () => {
   expect(mockCalls.restore).toBe(1);
   expect(a).toBe(b);
 });
+
+it('a slow "not owned" answer that arrives after a successful Restore does not lock the user out', async () => {
+  let answerFirst!: (v: boolean) => void;
+  let calls = 0;
+  const u = load(
+    {
+      owned: () => {
+        calls++;
+        // The first check (on launch) hangs and later says "not owned"; the Restore check says "owned".
+        return calls === 1 ? new Promise<boolean>(r => (answerFirst = r)) : Promise.resolve(true);
+      },
+    },
+    null,
+  );
+  const launch = u.startUnlock();
+  await new Promise(r => setTimeout(r, 0));
+  expect(await u.restore()).toBe('restored');
+  expect(u.isUnlimited()).toBe(true);
+  answerFirst(false);
+  await launch;
+  expect(u.isUnlimited()).toBe(true);
+  expect(mockSecrets.unlimited).toBe('1');
+});

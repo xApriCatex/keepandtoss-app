@@ -45,7 +45,6 @@ export function isUnlimited() {
 }
 
 function grant() {
-  changes++;
   set({ status: 'owned', busy: false, error: null });
   writeSecret(CACHE_KEY, '1');
 }
@@ -75,7 +74,6 @@ export async function refresh() {
   if (yes) grant();
   else if (yes === false && state.status === 'owned') {
     // A refund or revoked family share removes it from the list: only then do we lock again.
-    changes++;
     set({ status: 'free' });
     writeSecret(CACHE_KEY, '0');
   } else if (state.status === 'checking') set({ status: 'free' });
@@ -93,6 +91,7 @@ function listen(kit: typeof IAP) {
   });
   kit.purchaseUpdatedListener(async p => {
     if (p.productId !== SKU) return;
+    changes++;
     grant();
     try {
       await kit.finishTransaction({ purchase: p, isConsumable: false });
