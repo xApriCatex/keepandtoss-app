@@ -173,6 +173,27 @@ describe('buildPiles', () => {
     expect(pile(r, 'similar')!.groups[0].keepers).toEqual(['g']);
     expect(offered.has('f')).toBe(true);
   });
+  it('never offers an edited photo or a picked burst frame in a swipe pile', () => {
+    const s = [
+      shot('a', { edited: true, luma: 0.01, peak: 0.1 }),
+      shot('b', { burstPick: true, burst: 'X', luma: 0.01, peak: 0.1 }),
+      shot('c', { edited: true, sharp: 1 }),
+      shot('d', { luma: 0.01, peak: 0.1 }),
+    ];
+    const offered = new Set(buildPiles(s, [], none).piles.flatMap(p => p.ids));
+    expect([...offered]).toEqual(['d']);
+  });
+  it('never pre-ticks a photo whose edit status is not read yet', () => {
+    const s = [shot('a', { burst: 'B', burstPick: true }), shot('b', { burst: 'B', edited: undefined }), shot('c', { burst: 'B' })];
+    const g = pile(buildPiles(s, [], none), 'bursts')!.groups[0];
+    expect(g.bin).toEqual(['c']);
+    expect(pile(buildPiles(s.slice(0, 2), [], none), 'bursts')).toBeUndefined();
+  });
+  it('gives each keeper its own reason', () => {
+    const s = [shot('a', { burst: 'B', burstPick: true }), shot('b', { burst: 'B', edited: true }), shot('c', { burst: 'B' })];
+    const g = pile(buildPiles(s, [], none), 'bursts')!.groups[0];
+    expect(g.why).toEqual({ a: 'picked', b: 'edited' });
+  });
   it('leaves out photos already in the bin, and sets with nothing left to bin', () => {
     expect(buildPiles([shot('a'), shot('b', { time: T0 + MIN })], [['a', 'b', 0.1]], { kept: new Set(), tossed: new Set(['a']) }).piles).toEqual([]);
     expect(buildPiles([shot('a', { fav: true }), shot('b', { fav: true })], [['a', 'b', 0.1]], none).piles).toEqual([]);
