@@ -25,6 +25,8 @@ export type Scored = {
   live: boolean;
   /** Slow motion (high frame rate) video. */
   slomo: boolean;
+  /** A burst frame the photo list leaves out (not the picked one). */
+  hidden?: boolean;
   /** No copy on the phone (iCloud "Optimise Storage"): not downloaded, so not checked. */
   cloud: boolean;
   /** Variance of the Laplacian in the sharpest of 9 tiles, 8-bit grey 360 px thumbnail. Higher = sharper. */

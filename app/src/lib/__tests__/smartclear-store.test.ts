@@ -105,3 +105,24 @@ it('a set bigger than what is left marks nothing and says need and left', () => 
   expect(r).toEqual({ charged: null, ids: entries.map(e => e.id) });
   expect(store.freeLeft()).toBe(left);
 });
+
+it('hidden burst frames can be marked, binned and deleted, never appear in sessions, and survive a reload', async () => {
+  const frame = (id: string): Item => ({ id, time: mockItems[5].time, video: false, duration: null, screenshot: false });
+  store.setHidden([frame('b1'), frame('b2')]);
+  expect(store.getState().byId.has('b1')).toBe(true);
+  expect(store.getState().items.some(i => i.id === 'b1')).toBe(false);
+  expect(store.decideMany([{ id: 'b1', kind: 'toss' }, { id: 'b2', kind: 'keep' }], true)).toBeTruthy();
+  await store.reload();
+  expect(store.getState().tossedSet.has('b1')).toBe(true);
+  expect(store.binIds()).toContain('b1');
+  expect(JSON.parse(mockFiles['hidden.json']).map((i: Item) => i.id)).toEqual(['b1', 'b2']);
+  // The scanner no longer reports b2 (deleted in Photos): its mark goes.
+  store.setHidden([frame('b1')]);
+  expect(store.getState().kept.has('b2')).toBe(false);
+  const before = store.binIds().length;
+  mockLib.allow = true;
+  const n = await store.emptyBin();
+  expect(n).toBe(before);
+  expect(store.getState().hidden.has('b1')).toBe(false);
+  expect(store.getState().byId.has('b1')).toBe(false);
+});

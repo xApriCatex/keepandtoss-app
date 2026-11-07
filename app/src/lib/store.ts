@@ -11,7 +11,11 @@ export type State = {
   ready: boolean;
   access: lib.Access | null;
   items: readonly Item[];
+  /** Every photo the app can sort or bin: `items` plus `hidden`. */
   byId: ReadonlyMap<string, Item>;
+  /** Burst frames the photo list leaves out (iOS shows only the picked frame). The Smart Clear scanner finds them, so a
+   *  burst's spare frames can be binned; they never appear in the month sessions. */
+  hidden: ReadonlyMap<string, Item>;
   kept: ReadonlySet<string>;
   /** Oldest first. */
   tossed: readonly string[];
@@ -29,6 +33,14 @@ export type State = {
 };
 
 const MARKS_FILE = 'marks.json';
+const HIDDEN_FILE = 'hidden.json';
+
+/** The photos the app can see: the photo list, plus the hidden burst frames it does not already hold. */
+function indexOf(items: readonly Item[], hidden: ReadonlyMap<string, Item>): Map<string, Item> {
+  const m = new Map(hidden);
+  for (const i of items) m.set(i.id, i);
+  return m;
+}
 const QUOTA_KEY = 'quota';
 
 let state: State = {
@@ -36,6 +48,7 @@ let state: State = {
   access: null,
   items: [],
   byId: new Map(),
+  hidden: new Map(),
   kept: new Set(),
   tossed: [],
   tossedSet: new Set(),
@@ -125,6 +138,11 @@ export async function init() {
       });
     }
   } catch {}
+  try {
+    const raw = await readText(HIDDEN_FILE);
+    const list = raw ? JSON.parse(raw) : null;
+    if (Array.isArray(list)) set({ hidden: new Map(list.filter(validItem).map((i: Item) => [i.id, i])) });
+  } catch {}
   set({ quota: quota.parse(await readSecret(QUOTA_KEY)) });
   AppState.addEventListener('change', s => {
     if (s !== 'active') flush();
@@ -160,7 +178,7 @@ async function refreshAccess() {
   if (access !== state.access) {
     // Access taken away in Settings: forget what we could see, so no stale photo stays on screen or can be sorted.
     if (access === 'all' || access === 'limited') set({ access });
-    else set({ access, items: [], byId: new Map() });
+    else set({ access, items: [], byId: new Map(), hidden: new Map() });
     if (access === 'all' || access === 'limited') reload();
   }
 }
@@ -190,7 +208,7 @@ export function reload(): Promise<void> {
           again = state.access === 'all' || state.access === 'limited';
           continue;
         }
-        const byId = new Map(items.map(i => [i.id, i]));
+        const byId = indexOf(items, state.hidden);
         const next: Partial<State> = { items, byId };
         // With full access, a mark for a photo that no longer exists can go. With limited access the
         // photo may just be hidden from us, so the mark stays.
@@ -340,15 +358,49 @@ export async function emptyBin(): Promise<number | 'cancelled' | 'failed'> {
   }
   const gone = new Set(ids);
   const items = state.items.filter(i => !gone.has(i.id));
+  const hidden = new Map([...state.hidden].filter(([id]) => !gone.has(id)));
+  const hiddenChanged = hidden.size !== state.hidden.size;
   set({
     deleting: false,
     deleted: state.deleted + ids.length,
     tossed: state.tossed.filter(id => !gone.has(id)),
     items,
-    byId: new Map(items.map(i => [i.id, i])),
+    hidden,
+    byId: indexOf(items, hidden),
   });
   flush();
+  if (hiddenChanged) saveHidden();
   return ids.length;
+}
+
+function validItem(i: unknown): i is Item {
+  const o = i as Item;
+  return !!o && typeof o.id === 'string' && typeof o.time === 'number' && typeof o.video === 'boolean';
+}
+
+function saveHidden() {
+  writeText(HIDDEN_FILE, JSON.stringify([...state.hidden.values()])).catch(() => {});
+}
+
+/** The scanner's full list of burst frames the photo list leaves out. Replaces the last list: a frame no longer in it
+ *  is gone from the phone, so its mark goes too (full access only, as in `reload`). */
+export function setHidden(list: readonly Item[]) {
+  const hidden = new Map(list.filter(validItem).map(i => [i.id, i]));
+  const same = hidden.size === state.hidden.size && [...hidden.keys()].every(id => state.hidden.has(id));
+  if (same) return;
+  const byId = indexOf(state.items, hidden);
+  const next: Partial<State> = { hidden, byId };
+  if (state.access === 'all') {
+    const dropped = [...state.hidden.keys()].filter(id => !byId.has(id));
+    if (dropped.length) {
+      const d = new Set(dropped);
+      next.kept = new Set([...state.kept].filter(id => !d.has(id)));
+      next.tossed = state.tossed.filter(id => !d.has(id));
+    }
+  }
+  set(next);
+  saveHidden();
+  if (next.kept) save();
 }
 
 /** Forgets every keep/toss mark. Deletes nothing. */
