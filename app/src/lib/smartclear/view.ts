@@ -12,13 +12,13 @@ export const SMART_PREFIX = 'smart-';
 
 export const PILE_INFO: Record<PileKind, { title: string; blurb: string; icon: SFSymbol }> = {
   similar: { title: 'Similar shots', blurb: 'Photos taken moments apart. Keep the best of each set.', icon: 'square.stack' },
-  copies: { title: 'Copies', blurb: 'The same picture saved more than once.', icon: 'plus.square.on.square' },
+  copies: { title: 'Copies', blurb: 'Likely copies of the same picture.', icon: 'plus.square.on.square' },
   bursts: { title: 'Bursts', blurb: 'The spare frames of each burst. The frame you picked is kept.', icon: 'square.stack.3d.down.right' },
   blurry: { title: 'Blurry photos', blurb: 'Out of focus or shaken. Portrait mode photos are left out.', icon: 'camera.metering.unknown' },
   dark: { title: 'Dark photos', blurb: 'Very dark photos. Check for any you want to keep.', icon: 'moon' },
-  screenshots: { title: 'Screenshots', blurb: 'Every screenshot, oldest first.', icon: 'iphone' },
+  screenshots: { title: 'Screenshots', blurb: 'Screenshots to sort, oldest first.', icon: 'iphone' },
   recordings: { title: 'Screen recordings', blurb: 'Biggest first.', icon: 'record.circle' },
-  bigVideos: { title: 'Big videos', blurb: 'Videos over 100 MB, biggest first.', icon: 'film' },
+  bigVideos: { title: 'Big videos', blurb: 'Videos of about 100 MB or more, biggest first.', icon: 'film' },
 };
 
 export const REASON_TEXT: Record<Reason, string> = {

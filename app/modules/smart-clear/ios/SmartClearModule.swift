@@ -112,6 +112,8 @@ private struct Meta {
   let depth: Bool
   let live: Bool
   let slomo: Bool
+  /// Videos only (stills read it when measured): an edited video is never suggested for the bin.
+  let videoEdited: Bool?
 }
 
 private final class Box<T>: @unchecked Sendable {
@@ -376,7 +378,9 @@ final class SmartScanner {
           screenRec: s.contains(.videoScreenRecording),
           depth: s.contains(.photoDepthEffect),
           live: s.contains(.photoLive),
-          slomo: s.contains(.videoHighFrameRate)
+          slomo: s.contains(.videoHighFrameRate),
+          videoEdited: video
+            ? PHAssetResource.assetResources(for: a).contains { $0.type == .adjustmentData } : nil
         ))
     }
     return out
@@ -758,6 +762,7 @@ final class SmartScanner {
         s["burst"] = b
         s["burstPick"] = m.burstPick
       }
+      if m.video, let v = m.videoEdited { s["edited"] = v }
       if let e = entries[m.id], isCurrent(e, m) {
         if let v = e.sharp { s["sharp"] = v }
         if let v = e.luma { s["luma"] = v }

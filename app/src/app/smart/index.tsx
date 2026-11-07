@@ -63,7 +63,7 @@ export default function SmartClear() {
             </View>
             <Text style={[styles.note, { color: c.muted }]}>
               Piles appear below as they are found. The first scan of a big library can take a few minutes; later ones
-              only look at new photos.
+              check new or changed photos.
             </Text>
             <Button label="Stop" kind="secondary" onPress={cancel} style={{ marginTop: 14 }} />
           </>
@@ -100,7 +100,7 @@ export default function SmartClear() {
             <Text style={[styles.topSub, { color: c.muted }]}>
               {results.count
                 ? `${cap(aboutBytes(results.bytes))} you could free up. Nothing is deleted until you empty the bin.`
-                : 'No similar shots, copies, blurry or dark photos were found. New photos are checked next time.'}
+                : 'No suggestions from the photos checked. New or changed photos are checked next time.'}
             </Text>
           </>
         )}
@@ -126,13 +126,13 @@ export default function SmartClear() {
             {results.cloud === 1 ? 'it wasn’t' : 'they weren’t'} checked.
           </Text>
         )}
-        {report?.pairsTruncated === true && (
+        {(report?.pairsTruncated === true || report?.copySearchCapped === true) && (
           <Text style={[styles.footText, { color: c.muted }]}>
             There were too many look-alike photos to compare them all, so some sets may be missing from this list.
           </Text>
         )}
         <Text style={[styles.footText, { color: c.muted }]}>
-          Sizes are estimates. Your favourites are never suggested. Everything is checked on your iPhone; nothing is
+          Sizes are estimates. Favourites, edited photos and burst picks are never suggested. Everything is checked on your iPhone; nothing is
           uploaded.
         </Text>
         {showReport && report && (

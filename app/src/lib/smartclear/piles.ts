@@ -141,18 +141,18 @@ export function keepersOf(
   return { keepers: [b.id], reason: b.reason, why: { [b.id]: b.reason } };
 }
 
-/** Never offered for the bin, whatever pile: favourites, edited photos, picked burst frames, photos already kept. */
+/** Never offered for the bin, whatever pile: favourites, edited photos, picked burst frames, photos already kept,
+ *  and anything whose edit status has not been read yet (it may be an edited one). */
 export function isProtected(s: Scored, marks: MarksLike): boolean {
-  return s.fav || s.edited === true || s.burstPick === true || marks.kept.has(s.id);
+  return s.fav || s.edited !== false || s.burstPick === true || marks.kept.has(s.id);
 }
 
 function makeGroup(kind: GroupKind, members: Scored[], marks: MarksLike): Group | null {
   if (members.length < 2) return null;
   members.sort((a, b) => a.time - b.time || (a.id < b.id ? -1 : 1));
   const { keepers, reason, why } = keepersOf(members, marks.kept);
-  // A photo whose edit status is not read yet is never pre-ticked: it may be an edited one.
   const bin = members
-    .filter(s => !keepers.includes(s.id) && !isProtected(s, marks) && s.edited !== undefined)
+    .filter(s => !keepers.includes(s.id) && !isProtected(s, marks))
     .map(s => s.id);
   if (!bin.length) return null;
   const byId = new Map(members.map(s => [s.id, s]));

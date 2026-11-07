@@ -8,12 +8,13 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { imageUri } from '@/lib/library';
 import { formatDate, formatDuration, photos } from '@/lib/sessions';
+import { isProtected } from '@/lib/smartclear/piles';
 import { useScan } from '@/lib/smartclear/scanner';
 import { aboutBytes, estimate } from '@/lib/smartclear/size';
 import type { Group, GroupKind, Scored } from '@/lib/smartclear/types';
 import { PILE_INFO, REASON_TEXT, useResults } from '@/lib/smartclear/view';
 import { left as quotaLeft } from '@/lib/quota';
-import { dayDate, decideMany, unmarkMany, useStore, type SetCommit } from '@/lib/store';
+import { dayDate, decideMany, retrySave, unmarkMany, useStore, type SetCommit } from '@/lib/store';
 import { useUnlock } from '@/lib/unlock';
 import { Button } from '@/ui/Button';
 import { Icon } from '@/ui/Icon';
@@ -23,6 +24,7 @@ import { haptic, useColors } from '@/ui/theme';
 const GAP = 6;
 const PAD = 16;
 const GROUP_KINDS: readonly GroupKind[] = ['similar', 'copies', 'bursts'];
+const NONE: ReadonlySet<string> = new Set();
 
 export default function SetReview() {
   const c = useColors();
@@ -43,6 +45,7 @@ export default function SetReview() {
   const access = useStore(s => s.access);
   // Kept on an earlier visit: never suggested for the bin, and can't be ticked here.
   const kept = useStore(s => s.kept);
+  const saveFailed = useStore(s => s.saveFailed);
   const results = useResults(!!kind);
   const scored = useScan(s => s.scored);
   const byScore = useMemo(() => new Map(scored.map(s => [s.id, s])), [scored]);
@@ -70,6 +73,9 @@ export default function SetReview() {
         `This set needs ${short.need} free decisions; you have ${short.left} left today.`,
       );
   }, [short]);
+  useEffect(() => {
+    if (saveFailed) AccessibilityInfo.announceForAccessibility('Couldn’t save your latest choices. Your iPhone may be full.');
+  }, [saveFailed]);
 
   if (!kind) {
     return (
@@ -78,9 +84,20 @@ export default function SetReview() {
   }
   const info = PILE_INFO[kind];
 
+  // The same rule as the piles: favourites, edited photos, burst picks, kept photos, and any photo whose edit
+  // status was not read can never be ticked, here or in the big view.
   const locked = (id: string) => {
     const s = byScore.get(id);
-    return !!s?.fav || kept.has(id);
+    return !s || isProtected(s, { kept, tossed: NONE });
+  };
+  const lockedWhy = (id: string): string | null => {
+    const s = byScore.get(id);
+    if (!locked(id)) return null;
+    if (s?.fav) return REASON_TEXT.favourite;
+    if (s?.edited === true) return REASON_TEXT.edited;
+    if (s?.burstPick) return REASON_TEXT.picked;
+    if (kept.has(id)) return REASON_TEXT.kept;
+    return 'Always kept';
   };
   // A saved choice is re-checked every time: a photo that became a favourite or was kept since is never binned.
   const binOf = (g: Group): ReadonlySet<string> =>
@@ -99,7 +116,9 @@ export default function SetReview() {
     setShort(null);
   };
 
-  const commit = (g: Group, bin: ReadonlySet<string>) => {
+  const commit = (g: Group, chosen: ReadonlySet<string>) => {
+    // Checked again at the moment of binning, whatever the screen showed.
+    const bin = new Set([...chosen].filter(id => g.ids.includes(id) && !locked(id)));
     const entries = g.ids.map(id => ({ id, kind: bin.has(id) ? ('toss' as const) : ('keep' as const) }));
     const r = decideMany(entries, unlimited);
     if (r === false) return;
@@ -172,6 +191,18 @@ export default function SetReview() {
       <View
         onLayout={e => setBarH(bigText ? 0 : e.nativeEvent.layout.height)}
         style={[bigText ? styles.barFlow : styles.bar, { paddingBottom: insets.bottom + 12, backgroundColor: c.bg, borderTopColor: c.line }]}>
+        {saveFailed && (
+          <Pressable
+            onPress={() => retrySave()}
+            accessibilityRole="button"
+            accessibilityHint="Saves your choices again"
+            style={[styles.banner, { backgroundColor: c.banner }]}>
+            <Text style={[styles.bannerText, { color: c.text }]} accessibilityLiveRegion="polite">
+              Couldn’t save your latest choices. Your iPhone may be full.{' '}
+              <Text style={{ fontWeight: '700', textDecorationLine: 'underline' }}>Try again</Text>
+            </Text>
+          </Pressable>
+        )}
         {short && (
           <View style={[styles.banner, { backgroundColor: c.banner }]} accessibilityLiveRegion="polite">
             <Text style={[styles.bannerText, { color: c.text }]}>
@@ -230,7 +261,7 @@ export default function SetReview() {
               size={size}
               s={byScore.get(id)}
               binned={bin.has(id)}
-              lockedWhy={byScore.get(id)?.fav ? 'Favourite' : locked(id) ? 'You kept it' : null}
+              lockedWhy={lockedWhy(id)}
               reason={current.why[id] ? REASON_TEXT[current.why[id]] : null}
               onPress={() => flip(current, id)}
               onLong={() => setLook(id)}
