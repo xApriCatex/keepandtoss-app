@@ -26,6 +26,7 @@ async function boot(files: Record<string, string>): Promise<Store> {
   Object.assign(mockFiles, files);
   let store!: Store;
   jest.isolateModules(() => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
     store = require('../store');
   });
   await store.init();
