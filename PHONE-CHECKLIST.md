@@ -55,6 +55,34 @@ TestFlight purchases are free sandbox purchases.
 - [ ] Buy it (sandbox sign-in if asked): the daily limit is gone, in swiping and in Smart Clear.
 - [ ] Delete the app, reinstall from TestFlight, Settings > Restore purchase: Unlimited comes back.
 
+## What the PC preview cannot show (from the persona run, tools/kt-personas.js)
+The preview fakes the photo library, the delete prompt and the store. These are the same walks on the real thing.
+- [ ] Real library: the month counts on Home match the Photos app (pick one month and count), and iCloud-only, shared
+      album and hidden photos are not offered for sorting.
+- [ ] Delete confirmation: the iOS sheet names the right number of items. Press Don't Allow: the bin still shows the
+      same number and "Delete N" works again straight after. Allow: Recently Deleted holds exactly those photos and no
+      kept one.
+- [ ] Delete with Airplane Mode on and iCloud Photos on: either it deletes or it says "Nothing was deleted"; the
+      Delete button never stays spinning.
+- [ ] Settings > Start over: iOS asks first; after it, every month is back to unsorted and no photo was deleted
+      (Recently Deleted unchanged).
+- [ ] Purchase sheet (sandbox): Cancel on Apple's sheet leaves you free with no error message; buying turns the
+      sheet to "Thank you"; force-quit and reopen in Airplane Mode: still Unlimited.
+- [ ] Restore with a sandbox account that never bought: "No earlier purchase found for this Apple Account."; in
+      Airplane Mode: "Couldn't check with the App Store", never "No earlier purchase".
+- [ ] Ask to Buy or a slow purchase (sandbox "Interrupted purchase" setting): the buy button does not stay spinning
+      for ever, and a later approval unlocks without restarting.
+- [ ] Free limit across midnight: with the cap showing, leave the app open past midnight (or set the clock forward):
+      the swiping comes back by itself with 100. Set the clock back: no extra free swipes.
+- [ ] Kill the app mid-month (swipe it away), reopen: "Continue <month>" with the right number left, the bin intact.
+- [ ] Haptics: a tick when a dragged card passes the keep/toss line and on each Keep/Toss, a tap on Later, a "done"
+      buzz when a month is finished, after a delete and after buying. Phone set to no vibration: none at all.
+- [ ] VoiceOver: on a card the actions Keep, Toss, Undo and Later are offered; the counter ("6 of 62") and the free
+      count are read after each decision; the capped panel is read when it appears.
+- [ ] Dynamic Type at the largest Accessibility size on a small phone (SE or mini): Home switches to the list, the
+      four swipe buttons and their labels stay on screen with a card still visible, and the bin's Delete button is
+      not covered.
+
 ## Now and then
 - [ ] Limited access: Settings app > Keep & Toss > Photos > "Limited Access", pick a few. The app shows only those and
       offers to choose more.

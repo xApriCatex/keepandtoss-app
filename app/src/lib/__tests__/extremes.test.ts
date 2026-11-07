@@ -56,7 +56,6 @@ const photo = (id: string, time = new Date(2026, 9, 5).getTime(), extra: Partial
   ...extra,
 });
 const many = (n: number) => Array.from({ length: n }, (_, i) => photo(`p${i}`, new Date(2026, 9, 1 + (i % 28)).getTime()));
-const settle = () => new Promise(r => setTimeout(r, 30));
 
 /** A brand-new store module, as after a cold start. */
 async function fresh(setup: Partial<Lib> = {}, files: Record<string, string> = {}) {
