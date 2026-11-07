@@ -30,9 +30,31 @@ export type State = {
   loadFailed: boolean;
   /** The last save of the marks failed (a full phone, say). Kept and retried on the next change or return. */
   saveFailed: boolean;
+  /** The saved choices could not be read (damaged, or written by a newer version). The file was kept aside as
+   *  marks.unreadable.json and sorting starts fresh; Home says so until it is dismissed. */
+  marksUnreadable: boolean;
 };
 
 const MARKS_FILE = 'marks.json';
+const UNREADABLE_FILE = 'marks.unreadable.json';
+const MARKS_VERSION = 1;
+
+/** The saved choices, or null when the file is damaged, cut off, not ours, or from a newer version. */
+export function parseMarks(raw: string): Pick<State, 'kept' | 'tossed' | 'deleted'> | null {
+  let m: unknown;
+  try {
+    m = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!m || typeof m !== 'object' || Array.isArray(m)) return null;
+  const o = m as { v?: unknown; kept?: unknown; tossed?: unknown; deleted?: unknown };
+  if (o.v !== undefined && o.v !== MARKS_VERSION) return null;
+  const ids = (a: unknown): a is string[] => Array.isArray(a) && a.every(x => typeof x === 'string');
+  if (!ids(o.kept) || !ids(o.tossed)) return null;
+  if (o.deleted !== undefined && !(typeof o.deleted === 'number' && Number.isFinite(o.deleted) && o.deleted >= 0)) return null;
+  return { kept: new Set(o.kept), tossed: o.tossed, deleted: (o.deleted as number | undefined) ?? 0 };
+}
 const HIDDEN_FILE = 'hidden.json';
 
 /** The photos the app can see: the photo list, plus the hidden burst frames it does not already hold. */
@@ -58,6 +80,7 @@ let state: State = {
   today: quota.dayOf(new Date()),
   loadFailed: false,
   saveFailed: false,
+  marksUnreadable: false,
 };
 const listeners = new Set<() => void>();
 
@@ -116,6 +139,9 @@ function save() {
   })();
 }
 /** Try again to save the marks (after a failed save). */
+export function dismissUnreadable() {
+  set({ marksUnreadable: false });
+}
 export function retrySave() {
   save();
   return writing;
@@ -127,17 +153,25 @@ let started = false;
 export async function init() {
   if (started) return;
   started = true;
-  try {
-    const raw = await readText(MARKS_FILE);
-    if (raw) {
-      const m = JSON.parse(raw);
-      set({
-        kept: new Set(Array.isArray(m.kept) ? m.kept : []),
-        tossed: Array.isArray(m.tossed) ? m.tossed : [],
-        deleted: Number.isFinite(m.deleted) ? m.deleted : 0,
-      });
+  // Checked whole before anything changes. The main file first, then the copy a save leaves aside on the phone.
+  let unreadable: string | null = null;
+  for (const name of [MARKS_FILE, `${MARKS_FILE}.old`]) {
+    const raw = await readText(name).catch(() => null);
+    if (!raw) continue;
+    const m = parseMarks(raw);
+    if (m) {
+      set(m);
+      unreadable = null;
+      break;
     }
-  } catch {}
+    unreadable ??= raw;
+  }
+  if (unreadable !== null) {
+    // Keep the bytes before any save can overwrite them. If even this write fails, the phone is full, so the
+    // saves fail too and the original file stays as it was.
+    await writeText(UNREADABLE_FILE, unreadable).catch(() => {});
+    set({ marksUnreadable: true });
+  }
   try {
     const raw = await readText(HIDDEN_FILE);
     const list = raw ? JSON.parse(raw) : null;
