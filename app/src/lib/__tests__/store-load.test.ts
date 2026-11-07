@@ -4,6 +4,8 @@
 // skipped with a notice and the rest still load.
 const mockFiles: Record<string, string> = {};
 const mockBroken = new Set<string>();
+// What Photos says right now, which may differ from the scan.
+const mockPhotos = { fav: new Set<string>(), hidden: new Set<string>(), fails: false };
 jest.mock('../library', () => ({
   checkAccess: async () => 'all',
   askAccess: async () => 'all',
@@ -11,6 +13,11 @@ jest.mock('../library', () => ({
     ['a', 'b', 'c', 'z'].map(id => ({ id, time: 1_700_000_000_000, video: false, duration: null, screenshot: false })),
   deleteItems: async () => 'deleted',
   onLibraryChange: () => () => {},
+  isFavorite: async (id: string) => {
+    if (mockPhotos.fails) throw new Error('Photos busy');
+    return mockPhotos.fav.has(id);
+  },
+  stillListed: async (items: { id: string }[]) => new Set(items.map(i => i.id).filter(id => !mockPhotos.hidden.has(id))),
 }));
 jest.mock('../storage', () => ({
   readText: async (n: string) => {
@@ -31,6 +38,7 @@ type Store = typeof import('../store');
 async function boot(files: Record<string, string>): Promise<Store> {
   for (const k of Object.keys(mockFiles)) delete mockFiles[k];
   mockBroken.clear();
+  Object.assign(mockPhotos, { fav: new Set(), hidden: new Set(), fails: false });
   Object.assign(mockFiles, files);
   let store!: Store;
   jest.isolateModules(() => {
@@ -151,4 +159,30 @@ it('the daily count is charged only once the choice it paid for is saved', async
   await s.retrySave();
   expect(JSON.parse(mockFiles['marks.json']).tossed).toEqual(['c', 'z']);
   expect(JSON.parse(mockFiles['secret:quota'])).toEqual(s.getState().quota);
+});
+
+it('Smart Clear: a photo made a favourite or hidden in Photos after the scan is kept, not binned', async () => {
+  const s = await boot({});
+  mockPhotos.fav.add('a');
+  mockPhotos.hidden.add('b');
+  const r = await s.commitSet(
+    [
+      { id: 'a', kind: 'toss' },
+      { id: 'b', kind: 'toss' },
+      { id: 'c', kind: 'toss' },
+      { id: 'z', kind: 'keep' },
+    ],
+    true,
+  );
+  expect(r).toMatchObject({ ids: ['a', 'b', 'c', 'z'] });
+  expect(s.getState().tossed).toEqual(['c']);
+  expect([...s.getState().kept].sort()).toEqual(['a', 'b', 'z']);
+});
+
+it('Smart Clear: when Photos cannot be asked, nothing is decided', async () => {
+  const s = await boot({});
+  mockPhotos.fails = true;
+  expect(await s.commitSet([{ id: 'c', kind: 'toss' }], true)).toBe('unchecked');
+  expect(s.getState().tossed).toEqual([]);
+  expect(s.getState().kept.size).toBe(0);
 });

@@ -2,7 +2,7 @@
 // tap a photo to change it, press and hold to see it big. One button decides the whole set; Undo takes it back.
 import { Image } from 'expo-image';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { AccessibilityInfo, Modal, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -14,7 +14,7 @@ import { aboutBytes, estimate } from '@/lib/smartclear/size';
 import type { Group, GroupKind, Scored } from '@/lib/smartclear/types';
 import { PILE_INFO, REASON_TEXT, useResults } from '@/lib/smartclear/view';
 import { left as quotaLeft } from '@/lib/quota';
-import { dayDate, decideMany, retrySave, unmarkMany, useStore, type SetCommit } from '@/lib/store';
+import { commitSet, dayDate, getState, retrySave, unmarkMany, useStore, type SetCommit } from '@/lib/store';
 import { useUnlock } from '@/lib/unlock';
 import { Button } from '@/ui/Button';
 import { Icon } from '@/ui/Icon';
@@ -55,6 +55,8 @@ export default function SetReview() {
   const [picks, setPicks] = useState<ReadonlyMap<string, ReadonlySet<string>>>(new Map());
   const [history, setHistory] = useState<{ key: string; commit: SetCommit; binned: number }[]>([]);
   const [short, setShort] = useState<{ need: number; left: number } | null>(null);
+  const [unchecked, setUnchecked] = useState(false);
+  const committing = useRef(false);
   const [look, setLook] = useState<string | null>(null);
   const [barH, setBarH] = useState(180);
 
@@ -116,14 +118,28 @@ export default function SetReview() {
     setShort(null);
   };
 
-  const commit = (g: Group, chosen: ReadonlySet<string>) => {
-    // A second tap before the next set shows decides nothing twice.
-    if (history.some(h => h.key === g.key)) return;
-    // Checked again at the moment of binning, whatever the screen showed.
+  const commit = async (g: Group, chosen: ReadonlySet<string>) => {
+    // A second tap before the next set shows (or while Photos is being asked) decides nothing twice.
+    if (committing.current || history.some(h => h.key === g.key)) return;
+    // Checked again at the moment of binning, whatever the screen showed: against the scan here, and against
+    // Photos itself in commitSet (a photo made a favourite or hidden since the scan is kept).
     const bin = new Set([...chosen].filter(id => g.ids.includes(id) && !locked(id)));
     const entries = g.ids.map(id => ({ id, kind: bin.has(id) ? ('toss' as const) : ('keep' as const) }));
-    const r = decideMany(entries, unlimited);
+    committing.current = true;
+    let r: Awaited<ReturnType<typeof commitSet>>;
+    try {
+      r = await commitSet(entries, unlimited);
+    } finally {
+      committing.current = false;
+    }
     if (r === false) return;
+    if (r === 'unchecked') {
+      haptic.no();
+      setUnchecked(true);
+      AccessibilityInfo.announceForAccessibility('Couldn’t check these photos in Photos. Nothing was moved. Try again.');
+      return;
+    }
+    setUnchecked(false);
     if ('need' in r) {
       haptic.no();
       setShort(r);
@@ -131,7 +147,9 @@ export default function SetReview() {
     }
     haptic.decide();
     setShort(null);
-    setHistory([...history, { key: g.key, commit: r, binned: bin.size }]);
+    const binned = r.ids.filter(id => getState().tossedSet.has(id)).length;
+    const commitRes = r;
+    setHistory(h => [...h, { key: g.key, commit: commitRes, binned }]);
   };
 
   const undo = () => {
@@ -204,6 +222,13 @@ export default function SetReview() {
               <Text style={{ fontWeight: '700', textDecorationLine: 'underline' }}>Try again</Text>
             </Text>
           </Pressable>
+        )}
+        {unchecked && (
+          <View style={[styles.banner, { backgroundColor: c.banner }]} accessibilityLiveRegion="polite">
+            <Text style={[styles.bannerText, { color: c.text }]}>
+              Couldn’t check these photos in Photos, so nothing was moved. Try again.
+            </Text>
+          </View>
         )}
         {short && (
           <View style={[styles.banner, { backgroundColor: c.banner }]} accessibilityLiveRegion="polite">
