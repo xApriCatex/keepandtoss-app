@@ -54,9 +54,8 @@ export default function Swipe() {
   const [frozen, setFrozen] = useState<readonly string[] | null>(null);
   const smart = useResults(!!smartKind && frozen === null);
   const live = smartKind ? (smart.piles.find((p) => p.kind === smartKind)?.ids ?? null) : null;
-  useEffect(() => {
-    if (frozen === null && live) setFrozen(live);
-  }, [frozen, live]);
+  // Set during render (React's "adjust state when a prop changes" pattern), so the first frame already has it.
+  if (frozen === null && live) setFrozen(live);
   const smartIds = frozen ?? live;
   const session = useMemo<Session | undefined>(
     () =>
