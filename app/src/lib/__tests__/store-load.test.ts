@@ -21,8 +21,10 @@ jest.mock('../storage', () => ({
     if (mockBroken.has(`write:${n}`)) throw new Error('disk full');
     mockFiles[n] = t;
   },
-  readSecret: async () => null,
-  writeSecret: async () => {},
+  readSecret: async (k: string) => mockFiles[`secret:${k}`] ?? null,
+  writeSecret: async (k: string, v: string) => {
+    mockFiles[`secret:${k}`] = v;
+  },
 }));
 
 type Store = typeof import('../store');
@@ -135,4 +137,18 @@ it('a damaged file that cannot be kept aside is not overwritten either', async (
   s.decide('z', 'keep', true);
   await s.retrySave();
   expect(mockFiles['marks.json']).toBe('{"v":1,"kept":');
+});
+
+it('the daily count is charged only once the choice it paid for is saved', async () => {
+  const s = await boot({ 'marks.json': good });
+  mockBroken.add('write:marks.json');
+  expect(s.decide('z', 'toss', false)).not.toBe(false);
+  await new Promise(r => setTimeout(r, 0));
+  expect(s.getState().saveFailed).toBe(true);
+  // The app could be closed now: the choice is not on disk, so the charge must not be either.
+  expect(mockFiles['secret:quota']).toBeUndefined();
+  mockBroken.delete('write:marks.json');
+  await s.retrySave();
+  expect(JSON.parse(mockFiles['marks.json']).tossed).toEqual(['c', 'z']);
+  expect(JSON.parse(mockFiles['secret:quota'])).toEqual(s.getState().quota);
 });
