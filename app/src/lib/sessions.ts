@@ -87,10 +87,12 @@ export function formatDuration(seconds: number | null): string {
   return h ? `${h}:${String(m % 60).padStart(2, '0')}:${ss}` : `${m}:${ss}`;
 }
 
+const dateFmt = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+
 export function formatDate(time: number): string {
   if (!time) return 'No date';
-  const d = new Date(time);
-  return `${d.getDate()} ${MONTHS[d.getMonth()].slice(0, 3)} ${d.getFullYear()}`;
+  // The phone's own date order: "Oct 13, 2026" in the US, "13 Oct 2026" in the UK (rule 41o).
+  return dateFmt.format(new Date(time));
 }
 
 /** "1 photo", "23 photos" */
