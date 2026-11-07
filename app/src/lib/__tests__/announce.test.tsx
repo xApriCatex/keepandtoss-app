@@ -12,6 +12,7 @@ afterEach(() => jest.restoreAllMocks());
 describe('useAnnounce', () => {
   it('speaks a notice once when it appears, even with Home and the swipe screen both showing it, and again after it comes back', async () => {
     const say = jest.spyOn(AccessibilityInfo, 'announceForAccessibility').mockImplementation(() => {});
+    say.mockClear();
     const home = await renderHook(({ on }: { on: boolean }) => useAnnounce('t-save', on && 'Couldn’t save'), { initialProps: { on: false } });
     const swipe = await renderHook(({ on }: { on: boolean }) => useAnnounce('t-save', on && 'Couldn’t save'), { initialProps: { on: false } });
     expect(say).not.toHaveBeenCalled();
@@ -26,6 +27,7 @@ describe('useAnnounce', () => {
   it('stays quiet on Android, where the live region already speaks', async () => {
     jest.replaceProperty(Platform, 'OS', 'android');
     const say = jest.spyOn(AccessibilityInfo, 'announceForAccessibility').mockImplementation(() => {});
+    say.mockClear();
     await renderHook(() => useAnnounce('t-android', 'Nothing was deleted.'));
     expect(say).not.toHaveBeenCalled();
   });
