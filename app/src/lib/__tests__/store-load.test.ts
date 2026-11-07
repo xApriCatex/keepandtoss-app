@@ -3,6 +3,7 @@
 // or newer-version file is refused with a message and kept aside, never silently overwritten; one bad entry is
 // skipped with a notice and the rest still load.
 const mockFiles: Record<string, string> = {};
+const mockBroken = new Set<string>();
 jest.mock('../library', () => ({
   checkAccess: async () => 'all',
   askAccess: async () => 'all',
@@ -12,8 +13,12 @@ jest.mock('../library', () => ({
   onLibraryChange: () => () => {},
 }));
 jest.mock('../storage', () => ({
-  readText: async (n: string) => mockFiles[n] ?? null,
+  readText: async (n: string) => {
+    if (mockBroken.has(n)) throw new Error('read failed');
+    return mockFiles[n] ?? null;
+  },
   writeText: async (n: string, t: string) => {
+    if (mockBroken.has(`write:${n}`)) throw new Error('disk full');
     mockFiles[n] = t;
   },
   readSecret: async () => null,
@@ -23,6 +28,7 @@ jest.mock('../storage', () => ({
 type Store = typeof import('../store');
 async function boot(files: Record<string, string>): Promise<Store> {
   for (const k of Object.keys(mockFiles)) delete mockFiles[k];
+  mockBroken.clear();
   Object.assign(mockFiles, files);
   let store!: Store;
   jest.isolateModules(() => {
@@ -86,4 +92,47 @@ it('parseMarks checks every field', async () => {
   expect(s.parseMarks('null')).toBeNull();
   expect(s.parseMarks(JSON.stringify({ kept: [], tossed: [] }))).toEqual({ marks: { kept: new Set(), tossed: [], deleted: 0 }, dropped: 0 });
   expect(s.parseMarks(JSON.stringify({ v: 1, kept: [], tossed: [], deleted: -3 }))!.dropped).toBe(1);
+});
+
+it('a file that is there but cannot be read stops saving: nothing on disk is overwritten', async () => {
+  mockBroken.add('marks.json');
+  for (const k of Object.keys(mockFiles)) delete mockFiles[k];
+  mockFiles['marks.json'] = good;
+  let s!: Store;
+  jest.isolateModules(() => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    s = require('../store');
+  });
+  await s.init();
+  expect(s.getState().marksLocked).toBe(true);
+  s.decide('z', 'toss', true);
+  await s.retrySave();
+  await new Promise(r => setTimeout(r, 0));
+  expect(mockFiles['marks.json']).toBe(good);
+  // Once the file can be read again, the earlier choices and the new one are both kept.
+  mockBroken.delete('marks.json');
+  await s.retrySave();
+  const st = s.getState();
+  expect(st.marksLocked).toBe(false);
+  expect([...st.kept]).toEqual(['a', 'b']);
+  expect(st.tossed).toEqual(['c', 'z']);
+  expect(st.deleted).toBe(4);
+  expect(JSON.parse(mockFiles['marks.json'])).toEqual({ v: 1, kept: ['a', 'b'], tossed: ['c', 'z'], deleted: 4 });
+});
+
+it('a damaged file that cannot be kept aside is not overwritten either', async () => {
+  for (const k of Object.keys(mockFiles)) delete mockFiles[k];
+  mockBroken.clear();
+  mockBroken.add('write:marks.unreadable.json');
+  mockFiles['marks.json'] = '{"v":1,"kept":';
+  let s!: Store;
+  jest.isolateModules(() => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    s = require('../store');
+  });
+  await s.init();
+  expect(s.getState().marksLocked).toBe(true);
+  s.decide('z', 'keep', true);
+  await s.retrySave();
+  expect(mockFiles['marks.json']).toBe('{"v":1,"kept":');
 });

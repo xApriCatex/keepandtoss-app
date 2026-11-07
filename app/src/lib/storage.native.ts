@@ -2,13 +2,13 @@
 import { File, Paths } from 'expo-file-system';
 import * as SecureStore from 'expo-secure-store';
 
+/** The main file, or the previous copy if the app was stopped between the two steps of a save. Null only when
+ *  neither file is there; a file that is there but cannot be read throws, so the caller never mistakes it for
+ *  "nothing saved" and overwrites it. */
 export async function readText(name: string): Promise<string | null> {
-  // The main file, or the previous copy if the app was stopped between the two steps of a save.
   for (const n of [name, `${name}.old`]) {
-    try {
-      const f = new File(Paths.document, n);
-      if (f.exists) return await f.text();
-    } catch {}
+    const f = new File(Paths.document, n);
+    if (f.exists) return await f.text();
   }
   return null;
 }

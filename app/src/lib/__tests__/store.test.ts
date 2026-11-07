@@ -139,3 +139,18 @@ it('a failed save is shown, kept, and saved on the next try', async () => {
   expect(store.getState().saveFailed).toBe(false);
   expect(JSON.parse(mockFiles['marks.json']).kept).toContain('p110');
 });
+
+it('the daily count is charged only once the choice it paid for is saved', async () => {
+  const before = mockFiles['secret:quota'] ?? null;
+  const id = store.getState().items.find(i => !store.getState().kept.has(i.id) && !store.getState().tossedSet.has(i.id))!.id;
+  mockLib.diskFull = true;
+  expect(store.decide(id, 'toss', false)).not.toBe(false);
+  await new Promise(r => setTimeout(r, 0));
+  expect(store.getState().saveFailed).toBe(true);
+  // The app could be closed now: the choice is not on disk, so the charge must not be either.
+  expect(mockFiles['secret:quota'] ?? null).toBe(before);
+  mockLib.diskFull = false;
+  await store.retrySave();
+  expect(JSON.parse(mockFiles['marks.json']).tossed).toContain(id);
+  expect(JSON.parse(mockFiles['secret:quota'])).toEqual(store.getState().quota);
+});

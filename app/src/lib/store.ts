@@ -34,6 +34,10 @@ export type State = {
    *  starts fresh. 'repaired': a few damaged entries were skipped and the rest loaded. Either way the file was kept
    *  aside as marks.unreadable.json, and Home says so until it is dismissed. */
   marksNotice: 'unreadable' | 'repaired' | null;
+  /** The saved choices are there but could not be read (the phone still locked after a restart, say), or their
+   *  damaged bytes could not be kept aside. Saving stays off so nothing on disk is overwritten; choices made
+   *  meanwhile are kept in memory and merged in when a later read works (on return to the app, or Try again). */
+  marksLocked: boolean;
 };
 
 const MARKS_FILE = 'marks.json';
@@ -97,6 +101,7 @@ let state: State = {
   loadFailed: false,
   saveFailed: false,
   marksNotice: null,
+  marksLocked: false,
 };
 const listeners = new Set<() => void>();
 
@@ -135,16 +140,24 @@ export function useSessions(): Session[] {
 // ---- saving marks: written straight away after every change, one write at a time (a newer state replaces any
 // waiting one), so killing the app loses at most the change being written. The file write itself is atomic.
 // A failed write is not dropped: the screen says so, and the next change, a return to the app or Try again saves again.
+// The daily count is written to the keychain only after the marks it paid for are on disk: a failed save never
+// leaves a charge for a decision the app has forgotten.
 let writing: Promise<void> | null = null;
 let pending = false;
+let storedQuota: string | null = null;
 function save() {
   pending = true;
-  if (writing) return;
+  if (writing || state.marksLocked) return;
   writing = (async () => {
-    while (pending) {
+    while (pending && !state.marksLocked) {
       pending = false;
+      const q = state.quota ? JSON.stringify(state.quota) : null;
       try {
         await writeText(MARKS_FILE, JSON.stringify({ v: 1, kept: [...state.kept], tossed: state.tossed, deleted: state.deleted }));
+        if (q !== null && q !== storedQuota) {
+          storedQuota = q;
+          await writeSecret(QUOTA_KEY, q);
+        }
         if (state.saveFailed && !pending) set({ saveFailed: false });
       } catch {
         if (!state.saveFailed) set({ saveFailed: true });
@@ -158,26 +171,33 @@ function save() {
 export function dismissMarksNotice() {
   set({ marksNotice: null });
 }
-export function retrySave() {
+export async function retrySave() {
+  if (state.marksLocked) await loadMarks();
   save();
   return writing;
 }
 const flush = save;
 
 // ---- start-up ----
-let started = false;
-export async function init() {
-  if (started) return;
-  started = true;
-  // Checked whole before anything changes. The main file first, then the copy a save leaves aside on the phone.
+/** Reads the saved choices, checked whole before anything changes: the main file first, then the copy a save leaves
+ *  aside on the phone. A file that is there but cannot be read is not "no saved choices": saving stays off
+ *  (marksLocked) until a read works, and choices made meanwhile are merged in (the newer choice wins). */
+async function loadMarks(): Promise<boolean> {
   let unreadable: string | null = null;
   let notice: State['marksNotice'] = null;
+  let found: ReturnType<typeof parseMarks> = null;
   for (const name of [MARKS_FILE, `${MARKS_FILE}.old`]) {
-    const raw = await readText(name).catch(() => null);
+    let raw: string | null;
+    try {
+      raw = await readText(name);
+    } catch {
+      if (!state.marksLocked) set({ marksLocked: true });
+      return false;
+    }
     if (!raw) continue;
     const m = parseMarks(raw);
     if (m) {
-      set(m.marks);
+      found = m;
       if (m.dropped) {
         unreadable = raw;
         notice = 'repaired';
@@ -188,21 +208,47 @@ export async function init() {
     notice = 'unreadable';
   }
   if (unreadable !== null) {
-    // Keep the bytes before any save can overwrite them. If even this write fails, the phone is full, so the
-    // saves fail too and the original file stays as it was.
-    await writeText(UNREADABLE_FILE, unreadable).catch(() => {});
-    set({ marksNotice: notice });
+    // Keep the damaged bytes before any save can overwrite them; if that copy cannot be written, saving stays off.
+    try {
+      await writeText(UNREADABLE_FILE, unreadable);
+    } catch {
+      if (!state.marksLocked) set({ marksLocked: true });
+      return false;
+    }
   }
+  if (found) {
+    const f = found.marks;
+    const memKept = state.kept;
+    const memTossed = new Set(state.tossed);
+    const kept = new Set([...f.kept].filter(id => !memTossed.has(id)));
+    for (const id of memKept) kept.add(id);
+    const tossed = [...f.tossed.filter(id => !memKept.has(id) && !memTossed.has(id)), ...state.tossed];
+    set({ kept, tossed, deleted: f.deleted + state.deleted });
+  }
+  const wasLocked = state.marksLocked;
+  set({ marksLocked: false, ...(notice ? { marksNotice: notice } : {}) });
+  if (wasLocked) save();
+  return true;
+}
+
+let started = false;
+export async function init() {
+  if (started) return;
+  started = true;
+  await loadMarks();
   try {
     const raw = await readText(HIDDEN_FILE);
     const list = raw ? JSON.parse(raw) : null;
     if (Array.isArray(list)) set({ hidden: new Map(list.filter(validItem).map((i: Item) => [i.id, i])) });
   } catch {}
-  set({ quota: quota.parse(await readSecret(QUOTA_KEY)) });
+  const storedRaw = await readSecret(QUOTA_KEY);
+  set({ quota: quota.parse(storedRaw) });
+  storedQuota = state.quota ? JSON.stringify(state.quota) : null;
   AppState.addEventListener('change', s => {
     if (s !== 'active') flush();
     else {
-      if (state.saveFailed) save();
+      if (state.marksLocked) loadMarks();
+      else if (state.saveFailed) save();
       tick();
       refreshAccess();
     }
@@ -307,7 +353,6 @@ export function decide(id: string, kind: 'keep' | 'toss', unlimited: boolean): f
     const q = quota.spend(state.quota, new Date());
     charged = q.day;
     set({ quota: q });
-    writeSecret(QUOTA_KEY, JSON.stringify(q));
   }
   if (kind === 'keep') set({ kept: new Set(state.kept).add(id) });
   else set({ tossed: [...state.tossed, id] });
@@ -325,7 +370,6 @@ export function unmark(id: string, charged: string | null) {
   if (charged && charged === quota.dayOf(new Date())) {
     const q = quota.refund(state.quota, new Date());
     set({ quota: q });
-    writeSecret(QUOTA_KEY, JSON.stringify(q));
   }
   save();
 }
@@ -357,7 +401,6 @@ export function decideMany(
     const q = quota.spendN(state.quota, new Date(), fresh.length);
     charged = q.day;
     set({ quota: q });
-    writeSecret(QUOTA_KEY, JSON.stringify(q));
   }
   const kept = new Set(state.kept);
   const toss: string[] = [];
@@ -382,7 +425,6 @@ export function unmarkMany(commit: SetCommit) {
   if (commit.charged && commit.charged === quota.dayOf(new Date())) {
     const q = quota.refundN(state.quota, new Date(), ids.length);
     set({ quota: q });
-    writeSecret(QUOTA_KEY, JSON.stringify(q));
   }
   save();
 }
