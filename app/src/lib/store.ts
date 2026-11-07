@@ -413,6 +413,30 @@ export function decideMany(
   return { charged, ids: fresh.map(e => e.id) };
 }
 
+/** Smart Clear's commit: the photos chosen for the bin are checked against Photos right now, since the scan may be
+ *  old. One made a favourite, hidden or deleted in Photos since is kept instead (a deleted one is skipped). When
+ *  Photos cannot be asked, nothing is decided and the reply says so. */
+export async function commitSet(
+  entries: readonly SetEntry[],
+  unlimited: boolean,
+): Promise<ReturnType<typeof decideMany> | 'unchecked'> {
+  const toss = [...new Set(entries.filter(e => e.kind === 'toss').map(e => e.id))];
+  let ok: Set<string>;
+  try {
+    const listed = toss.map(id => state.byId.get(id)).filter((i): i is Item => !!i && !state.hidden.has(i.id));
+    const [favs, shown] = await Promise.all([Promise.all(toss.map(id => lib.isFavorite(id))), lib.stillListed(listed)]);
+    // Burst frames are not in the photo list (iOS lists only the burst's pick), so only the favourite check applies.
+    const inList = new Set(listed.map(i => i.id));
+    ok = new Set(toss.filter((id, n) => !favs[n] && (!inList.has(id) || shown.has(id))));
+  } catch {
+    return 'unchecked';
+  }
+  return decideMany(
+    entries.map(e => (e.kind === 'toss' && !ok.has(e.id) ? { id: e.id, kind: 'keep' as const } : e)),
+    unlimited,
+  );
+}
+
 /** Undo of a set: its photos go back, and what was charged today is given back. Photos already deleted from the
  *  phone stay deleted (and are not refunded). */
 export function unmarkMany(commit: SetCommit) {

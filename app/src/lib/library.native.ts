@@ -53,6 +53,24 @@ export function imageUri(id: string): string {
   return id.startsWith('ph://') ? id : `ph://${id}`;
 }
 
+/** Whether the photo is a favourite right now: it may have been made one in Photos since the last scan. */
+export async function isFavorite(id: string): Promise<boolean> {
+  return new Asset(imageUri(id)).getFavorite();
+}
+
+/** Of these photos from the photo list, the ones iOS still lists. A photo hidden or deleted in Photos since is
+ *  missing: this is the photo list's own query (hidden photos left out), narrowed to the photos' time span. */
+export async function stillListed(items: readonly Item[]): Promise<Set<string>> {
+  if (!items.length) return new Set();
+  const times = items.map(i => i.time);
+  const rows = await new Query()
+    .within(AssetField.MEDIA_TYPE, [MediaType.IMAGE, MediaType.VIDEO])
+    .gte(AssetField.CREATION_TIME, Math.min(...times) - 1)
+    .lte(AssetField.CREATION_TIME, Math.max(...times) + 1)
+    .exeForMetadata();
+  return new Set(rows.map(r => r.id));
+}
+
 export type DeleteResult = 'deleted' | 'cancelled' | 'failed';
 
 /** iOS shows its own "Allow Keep & Toss to delete N photos?" question. 'cancelled' when the person says no there,

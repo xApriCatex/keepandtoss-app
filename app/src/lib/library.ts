@@ -69,6 +69,14 @@ function plainUri(id: string): string {
   return `https://picsum.photos/seed/ks${id}/750/1000`;
 }
 
+// The preview's made-up library never changes behind the app's back.
+export async function isFavorite(_id: string): Promise<boolean> {
+  return false;
+}
+export async function stillListed(list: readonly Item[]): Promise<Set<string>> {
+  return new Set(list.map(i => i.id));
+}
+
 export type DeleteResult = 'deleted' | 'cancelled' | 'failed';
 
 export async function deleteItems(ids: string[]): Promise<DeleteResult> {
