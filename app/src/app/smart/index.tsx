@@ -52,6 +52,7 @@ export default function SmartClear() {
             <Text style={[styles.topTitle, { color: c.text }]} accessibilityRole="header">
               Looking through your photos
             </Text>
+            {/* no-announce: a running progress count, which spoken aloud would cut in every second; VoiceOver reads it on focus */}
             <Text style={[styles.topSub, { color: c.muted }]} accessibilityLiveRegion="polite">
               {phase ? PHASE_TEXT[phase] : 'Starting'}
               {total > 0 ? ` · ${n(done)} of ${n(total)}` : ''}

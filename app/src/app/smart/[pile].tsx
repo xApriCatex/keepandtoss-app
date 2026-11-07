@@ -18,6 +18,7 @@ import { commitSet, dayDate, getState, retrySave, unmarkMany, useStore, type Set
 import { useUnlock } from '@/lib/unlock';
 import { Button } from '@/ui/Button';
 import { Icon } from '@/ui/Icon';
+import { useAnnounce } from '@/ui/announce';
 import { LookPhoto } from '@/ui/LookPhoto';
 import { haptic, useColors } from '@/ui/theme';
 
@@ -75,9 +76,7 @@ export default function SetReview() {
         `This set needs ${short.need} free decisions; you have ${short.left} left today.`,
       );
   }, [short]);
-  useEffect(() => {
-    if (saveFailed) AccessibilityInfo.announceForAccessibility('Couldn’t save your latest choices. Your iPhone may be full.');
-  }, [saveFailed]);
+  useAnnounce('save', saveFailed && "Couldn’t save your latest choices. Your iPhone may be full.");
 
   if (!kind) {
     return (

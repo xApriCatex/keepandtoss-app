@@ -7,6 +7,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { homeSections, type HomeTile } from '@/lib/home';
 import { chooseMore, imageUri } from '@/lib/library';
+import { useAnnounce } from '@/ui/announce';
 import { setShowSorted, useLast, useShowSorted, useView } from '@/lib/viewPref';
 import { countOf, progress, type Item, type Session } from '@/lib/sessions';
 import { dismissMarksNotice, reload, retrySave, useSessions, useStore } from '@/lib/store';
@@ -57,6 +58,8 @@ function Sessions({ limited }: { limited: boolean }) {
   const marksNotice = useStore(s => s.marksNotice);
   const marksLocked = useStore(s => s.marksLocked);
   const lastKey = useLast();
+  useAnnounce('save', saveFailed && "Couldn’t save your latest choices. Your iPhone may be full.");
+  useAnnounce('library', loadFailed && "Couldn’t refresh your photo library.");
   const scanStatus = useScan(x => x.status);
   const smart = useResults(scanStatus === 'done' || scanStatus === 'cancelled');
   const router = useRouter();

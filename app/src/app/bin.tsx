@@ -2,7 +2,7 @@
 // (iOS asks first).
 import { Image } from 'expo-image';
 import { useRouter } from 'expo-router';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import { FlatList, Modal, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -11,6 +11,7 @@ import { countOf, formatDate, formatDuration, type Item } from '@/lib/sessions';
 import { askIfDue, noteEmptied } from '@/lib/review';
 import { emptyBin, rescue, useStore } from '@/lib/store';
 import { Button } from '@/ui/Button';
+import { useAnnounce } from '@/ui/announce';
 import { LookPhoto } from '@/ui/LookPhoto';
 import { haptic, useColors } from '@/ui/theme';
 
@@ -31,6 +32,8 @@ export default function Bin() {
   const [failed, setFailed] = useState(false);
   const [look, setLook] = useState<string | null>(null);
   const [barH, setBarH] = useState(120);
+  // Its own channel each time the screen opens, so a second failure on a later visit is spoken again.
+  useAnnounce(`bin${useId()}`, failed ? 'Nothing was deleted. Tap Delete to try again.' : done && `${done} moved to Recently Deleted`);
   const size = Math.floor((width - GAP * (COLS - 1)) / COLS);
   // Newest decision first, so what you just tossed is at the top.
   const ids = useMemo(() => tossed.filter(id => byId.has(id)), [tossed, byId]);

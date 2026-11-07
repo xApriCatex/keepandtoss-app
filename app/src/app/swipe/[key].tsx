@@ -28,6 +28,7 @@ import {
   useStore,
 } from "@/lib/store";
 import { setLast } from "@/lib/viewPref";
+import { useAnnounce } from "@/ui/announce";
 import { useUnlock } from "@/lib/unlock";
 import { Button } from "@/ui/Button";
 import { Icon } from "@/ui/Icon";
@@ -75,6 +76,7 @@ export default function Swipe() {
   const ready = useStore((s) => s.ready);
   const deleted = useStore((s) => s.deleted);
   const saveFailed = useStore((s) => s.saveFailed);
+  useAnnounce("save", saveFailed && "Couldn’t save your latest choices. Your iPhone may be full.");
   const { unlimited, price } = useUnlock();
   const top = useRef<CardHandle>(null);
   const [history, setHistory] = useState<
