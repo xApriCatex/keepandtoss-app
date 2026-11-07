@@ -8,14 +8,14 @@ export type MarksLike = { kept: ReadonlySet<string>; tossed: ReadonlySet<string>
 
 const pairKey = (a: string, b: string) => (a < b ? `${a}|${b}` : `${b}|${a}`);
 
+const HEX16 = /^[0-9a-f]{16}$/i;
+
 /** Bits that differ between two 16-hex-digit hashes; Infinity when either is missing or malformed. */
 export function hashBits(a?: string, b?: string): number {
-  if (!a || !b || a.length !== 16 || b.length !== 16) return Infinity;
+  if (!a || !b || !HEX16.test(a) || !HEX16.test(b)) return Infinity;
   let n = 0;
   for (let i = 0; i < 16; i += 4) {
-    const x = parseInt(a.slice(i, i + 4), 16) ^ parseInt(b.slice(i, i + 4), 16);
-    if (Number.isNaN(x)) return Infinity;
-    let v = x;
+    let v = parseInt(a.slice(i, i + 4), 16) ^ parseInt(b.slice(i, i + 4), 16);
     while (v) {
       n += v & 1;
       v >>>= 1;
