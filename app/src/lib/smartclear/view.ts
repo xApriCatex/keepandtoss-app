@@ -37,7 +37,8 @@ export const pileKey = (kind: PileKind) => `${SMART_PREFIX}${kind}`;
 export function kindOf(key: string | undefined): PileKind | null {
   if (!key?.startsWith(SMART_PREFIX)) return null;
   const k = key.slice(SMART_PREFIX.length) as PileKind;
-  return k in PILE_INFO ? k : null;
+  // Own keys only: "smart-constructor" or "smart-toString" must not count as piles.
+  return Object.prototype.hasOwnProperty.call(PILE_INFO, k) ? k : null;
 }
 
 /** The piles from the latest scan, minus whatever is already in the bin; rebuilt when either changes. */

@@ -1,0 +1,135 @@
+/// <reference types="jest" />
+// Who gets Unlimited when the App Store is slow, offline or says no: a buyer is never locked out by a failed check,
+// and a free user never gets Unlimited from one.
+type Owned = boolean | 'throw' | (() => Promise<boolean>);
+const mockKit = {
+  connect: true as boolean | 'throw',
+  owned: false as Owned,
+  onPurchase: null as null | ((p: { productId: string }) => void),
+  buyThrows: null as null | { code: string; message: string },
+};
+const mockSecrets: Record<string, string> = {};
+const SKU = 'app.keepandtoss.unlimited';
+
+jest.mock('expo-iap', () => ({
+  initConnection: async () => {
+    if (mockKit.connect === 'throw') throw new Error('offline');
+    return mockKit.connect;
+  },
+  restorePurchases: async () => {},
+  getAvailablePurchases: async () => {
+    const o = mockKit.owned;
+    if (o === 'throw') throw new Error('StoreKit busy');
+    const yes = typeof o === 'function' ? await o() : o;
+    return yes ? [{ productId: 'app.keepandtoss.unlimited' }] : [];
+  },
+  fetchProducts: async () => [{ id: 'app.keepandtoss.unlimited', displayPrice: '$4.99' }],
+  requestPurchase: async () => {
+    if (mockKit.buyThrows) throw mockKit.buyThrows;
+  },
+  finishTransaction: async () => {},
+  purchaseUpdatedListener: (f: (p: { productId: string }) => void) => {
+    mockKit.onPurchase = f;
+    return { remove() {} };
+  },
+  purchaseErrorListener: () => ({ remove() {} }),
+  ErrorCode: { UserCancelled: 'user-cancelled' },
+}));
+jest.mock('../storage', () => ({
+  readSecret: async (k: string) => mockSecrets[k] ?? null,
+  writeSecret: async (k: string, v: string) => {
+    mockSecrets[k] = v;
+  },
+}));
+
+type Unlock = typeof import('../unlock.native');
+function load(setup: Partial<typeof mockKit>, cache: string | null): Unlock {
+  Object.assign(mockKit, { connect: true, owned: false, onPurchase: null, buyThrows: null }, setup);
+  for (const k of Object.keys(mockSecrets)) delete mockSecrets[k];
+  if (cache !== null) mockSecrets.unlimited = cache;
+  let m!: Unlock;
+  jest.isolateModules(() => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    m = require('../unlock.native');
+  });
+  return m;
+}
+
+it.each([
+  ['offline', { connect: 'throw' as const }],
+  ['StoreKit cannot answer', { owned: 'throw' as const }],
+  ['the connection says no', { connect: false }],
+])('a buyer stays Unlimited when the check fails (%s)', async (_, setup) => {
+  const u = load(setup, '1');
+  await u.startUnlock();
+  expect(u.isUnlimited()).toBe(true);
+  expect(mockSecrets.unlimited).toBe('1');
+});
+
+it('a refund (StoreKit says not owned) locks again and remembers that', async () => {
+  const u = load({ owned: false }, '1');
+  await u.startUnlock();
+  expect(u.isUnlimited()).toBe(false);
+  expect(mockSecrets.unlimited).toBe('0');
+});
+
+it.each([
+  ['offline', { connect: 'throw' as const }],
+  ['StoreKit cannot answer', { owned: 'throw' as const }],
+  ['not owned', { owned: false }],
+])('a free user is never given Unlimited by a failed check (%s), and the screen leaves "checking"', async (_, setup) => {
+  const u = load(setup, null);
+  await u.startUnlock();
+  expect(u.isUnlimited()).toBe(false);
+  expect(mockSecrets.unlimited).toBeUndefined();
+});
+
+it('an old "0" in the cache never blocks someone StoreKit says owns it', async () => {
+  const u = load({ owned: true }, '0');
+  await u.startUnlock();
+  expect(u.isUnlimited()).toBe(true);
+  expect(mockSecrets.unlimited).toBe('1');
+});
+
+it('a purchase that fails or is cancelled gives nothing', async () => {
+  const u = load({ buyThrows: { code: 'user-cancelled', message: 'cancelled' } }, null);
+  await u.startUnlock();
+  await u.buy();
+  expect(u.isUnlimited()).toBe(false);
+  mockKit.buyThrows = { code: 'network', message: 'Payment failed' };
+  await u.buy();
+  expect(u.isUnlimited()).toBe(false);
+  expect(mockSecrets.unlimited).toBeUndefined();
+});
+
+it('a check that started before a purchase does not undo it', async () => {
+  let answer!: (v: boolean) => void;
+  const u = load({ owned: () => new Promise<boolean>(r => (answer = r)) }, null);
+  const starting = u.startUnlock();
+  await new Promise(r => setTimeout(r, 0));
+  mockKit.onPurchase?.({ productId: SKU });
+  expect(u.isUnlimited()).toBe(true);
+  answer(false); // the stale "not owned" from before the purchase
+  await starting;
+  expect(u.isUnlimited()).toBe(true);
+  expect(mockSecrets.unlimited).toBe('1');
+});
+
+it('another app\'s purchase event does not unlock this one', async () => {
+  const u = load({}, null);
+  await u.startUnlock();
+  mockKit.onPurchase?.({ productId: 'something.else' });
+  expect(u.isUnlimited()).toBe(false);
+});
+
+it('Restore: owned is restored; not owned says "none"; offline says "failed", never "none"', async () => {
+  let u = load({ owned: true }, null);
+  expect(await u.restore()).toBe('restored');
+  expect(u.isUnlimited()).toBe(true);
+  u = load({ owned: false }, null);
+  expect(await u.restore()).toBe('none');
+  u = load({ connect: 'throw' }, null);
+  expect(await u.restore()).toBe('failed');
+  u = load({ owned: 'throw' }, null);
+  expect(await u.restore()).toBe('failed');
+});

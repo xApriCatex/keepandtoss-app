@@ -351,7 +351,8 @@ export async function emptyBin(): Promise<number | 'cancelled' | 'failed'> {
   const ids = binIds();
   if (!ids.length || state.deleting) return 0;
   set({ deleting: true });
-  const r = await lib.deleteItems(ids);
+  // A delete that throws instead of answering counts as failed: the bin must never stay stuck on "deleting".
+  const r = await lib.deleteItems(ids).catch(() => 'failed' as const);
   if (r !== 'deleted') {
     set({ deleting: false });
     return r;

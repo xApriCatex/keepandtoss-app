@@ -5,6 +5,7 @@ import { useRouter } from 'expo-router';
 import { FlatList, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { homeSections, type HomeTile } from '@/lib/home';
 import { chooseMore, imageUri } from '@/lib/library';
 import { setShowSorted, useLast, useShowSorted, useView } from '@/lib/viewPref';
 import { countOf, progress, type Item, type Session } from '@/lib/sessions';
@@ -68,22 +69,10 @@ function Sessions({ limited }: { limited: boolean }) {
 
   // Quick sorts, then the months under their year. A finished set leaves its place and waits, folded, in "Sorted"
   // at the bottom; it is worked out from the marks, so a month that gains new photos comes back up by itself.
-  const groups: { title: string; tiles: Tile[] }[] = [];
-  const sorted: Tile[] = [];
-  for (const s of sessions) {
-    const title = s.extra ? 'Quick sorts' : s.key === 'undated' ? 'No date' : s.key.slice(0, 4);
-    const name = s.key === 'undated' ? 'Photos with no date' : s.key === 'videos' ? 'Longest videos' : s.extra ? s.title : s.title.split(' ')[0];
-    const done = progress(s.ids, marks).done;
-    const tile = { s, name, done, cover: coverOf(s, byId) };
-    if (s.ids.length > 0 && done >= s.ids.length) {
-      // Out of its year, so the month needs its year to be told apart.
-      sorted.push({ ...tile, name: s.extra || s.key === 'undated' ? name : s.title });
-      continue;
-    }
-    let g = groups[groups.length - 1];
-    if (!g || g.title !== title) groups.push((g = { title, tiles: [] }));
-    g.tiles.push(tile);
-  }
+  const sections = homeSections(sessions, marks);
+  const withCover = (t: HomeTile): Tile => ({ ...t, cover: coverOf(t.s, byId) });
+  const groups = sections.groups.map(g => ({ title: g.title, tiles: g.tiles.map(withCover) }));
+  const sorted = sections.sorted.map(withCover);
   const rows: Row[] = [];
   const add = (tiles: Tile[], step: 'quick' | 'pair') => {
     if (view === 'list') for (const t of tiles) rows.push({ kind: 'row', t });
