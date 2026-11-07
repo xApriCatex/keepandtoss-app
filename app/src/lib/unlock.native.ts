@@ -9,6 +9,10 @@ import { SKU, type RestoreResult, type UnlockState } from './unlock-common';
 
 export { PRIVACY, SITE, SKU, type RestoreResult, type UnlockState } from './unlock-common';
 
+// Bumped on every change of entitlement (a purchase, a restore, a revoke), so an ownership check that started
+// earlier cannot undo a newer answer: a slow "not owned" arriving after a Restore must not lock the user out.
+let changes = 0;
+
 let iap: typeof IAP | null = null;
 try {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -41,6 +45,7 @@ export function isUnlimited() {
 }
 
 function grant() {
+  changes++;
   set({ status: 'owned', busy: false, error: null });
   writeSecret(CACHE_KEY, '1');
 }
@@ -58,20 +63,19 @@ async function owns(): Promise<boolean | null> {
   }
 }
 
-// Bumped on every purchase event, so an ownership check that started earlier cannot undo a fresh purchase.
-let purchases = 0;
 
 export async function refresh() {
-  const seen = purchases;
+  const seen = changes;
   if (!(await connect())) {
     if (state.status === 'checking') set({ status: 'free' });
     return;
   }
   const yes = await owns();
-  if (seen !== purchases) return;
+  if (seen !== changes) return;
   if (yes) grant();
   else if (yes === false && state.status === 'owned') {
     // A refund or revoked family share removes it from the list: only then do we lock again.
+    changes++;
     set({ status: 'free' });
     writeSecret(CACHE_KEY, '0');
   } else if (state.status === 'checking') set({ status: 'free' });
@@ -89,7 +93,6 @@ function listen(kit: typeof IAP) {
   });
   kit.purchaseUpdatedListener(async p => {
     if (p.productId !== SKU) return;
-    purchases++;
     grant();
     try {
       await kit.finishTransaction({ purchase: p, isConsumable: false });
