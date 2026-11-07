@@ -169,30 +169,17 @@ let started = false;
 export async function init() {
   if (started) return;
   started = true;
-  // Checked whole before anything changes. The main file first, then the copy a save leaves aside on the phone.
-  let unreadable: string | null = null;
-  let notice: State['marksNotice'] = null;
-  for (const name of [MARKS_FILE, `${MARKS_FILE}.old`]) {
-    const raw = await readText(name).catch(() => null);
-    if (!raw) continue;
-    const m = parseMarks(raw);
-    if (m) {
-      set(m.marks);
-      if (m.dropped) {
-        unreadable = raw;
-        notice = 'repaired';
-      } else unreadable = null;
-      break;
+  try {
+    const raw = await readText(MARKS_FILE);
+    if (raw) {
+      const m = JSON.parse(raw);
+      set({
+        kept: new Set(Array.isArray(m.kept) ? m.kept : []),
+        tossed: Array.isArray(m.tossed) ? m.tossed : [],
+        deleted: Number.isFinite(m.deleted) ? m.deleted : 0,
+      });
     }
-    unreadable ??= raw;
-    notice = 'unreadable';
-  }
-  if (unreadable !== null) {
-    // Keep the bytes before any save can overwrite them. If even this write fails, the phone is full, so the
-    // saves fail too and the original file stays as it was.
-    await writeText(UNREADABLE_FILE, unreadable).catch(() => {});
-    set({ marksNotice: notice });
-  }
+  } catch {}
   try {
     const raw = await readText(HIDDEN_FILE);
     const list = raw ? JSON.parse(raw) : null;

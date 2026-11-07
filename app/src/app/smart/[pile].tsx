@@ -336,7 +336,6 @@ function Tile({
       onPress={onPress}
       onLongPress={onLong}
       accessibilityRole="button"
-      accessibilityState={{ selected: binned }}
       accessibilityLabel={`${describe(s)}, ${state}${reason ? `, suggested: ${reason}` : ''}${lockedWhy ? `, ${lockedWhy}` : ''}`}
       accessibilityHint={lockedWhy ? 'Always kept' : binned ? 'Keeps it instead' : 'Ticks it for the bin'}
       accessibilityActions={[{ name: 'longpress', label: 'See it big' }]}

@@ -20,9 +20,7 @@ export function HomeButtons() {
     <View style={styles.pair}>
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel="List view"
-        accessibilityState={{ selected: view === 'list' }}
-        accessibilityHint={next === 'list' ? 'Shows your sets as a list' : 'Shows your sets as photo tiles'}
+        accessibilityLabel={next === 'list' ? 'Show as a list' : 'Show as photo tiles'}
         hitSlop={10}
         style={styles.gear}
         onPress={() => setView(next)}>
