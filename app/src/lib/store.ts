@@ -30,17 +30,19 @@ export type State = {
   loadFailed: boolean;
   /** The last save of the marks failed (a full phone, say). Kept and retried on the next change or return. */
   saveFailed: boolean;
-  /** The saved choices could not be read (damaged, or written by a newer version). The file was kept aside as
-   *  marks.unreadable.json and sorting starts fresh; Home says so until it is dismissed. */
-  marksUnreadable: boolean;
+  /** 'unreadable': the saved choices could not be read (damaged, cut off, or from a newer version), so sorting
+   *  starts fresh. 'repaired': a few damaged entries were skipped and the rest loaded. Either way the file was kept
+   *  aside as marks.unreadable.json, and Home says so until it is dismissed. */
+  marksNotice: 'unreadable' | 'repaired' | null;
 };
 
 const MARKS_FILE = 'marks.json';
 const UNREADABLE_FILE = 'marks.unreadable.json';
 const MARKS_VERSION = 1;
 
-/** The saved choices, or null when the file is damaged, cut off, not ours, or from a newer version. */
-export function parseMarks(raw: string): Pick<State, 'kept' | 'tossed' | 'deleted'> | null {
+/** The saved choices, or null when the file is damaged, cut off, not ours, or from a newer version. A bad entry
+ *  inside an otherwise good file is skipped and counted in `dropped`, never a reason to lose the rest. */
+export function parseMarks(raw: string): { marks: Pick<State, 'kept' | 'tossed' | 'deleted'>; dropped: number } | null {
   let m: unknown;
   try {
     m = JSON.parse(raw);
@@ -50,10 +52,24 @@ export function parseMarks(raw: string): Pick<State, 'kept' | 'tossed' | 'delete
   if (!m || typeof m !== 'object' || Array.isArray(m)) return null;
   const o = m as { v?: unknown; kept?: unknown; tossed?: unknown; deleted?: unknown };
   if (o.v !== undefined && o.v !== MARKS_VERSION) return null;
-  const ids = (a: unknown): a is string[] => Array.isArray(a) && a.every(x => typeof x === 'string');
-  if (!ids(o.kept) || !ids(o.tossed)) return null;
-  if (o.deleted !== undefined && !(typeof o.deleted === 'number' && Number.isFinite(o.deleted) && o.deleted >= 0)) return null;
-  return { kept: new Set(o.kept), tossed: o.tossed, deleted: (o.deleted as number | undefined) ?? 0 };
+  if (!Array.isArray(o.kept) || !Array.isArray(o.tossed)) return null;
+  let dropped = 0;
+  const ids = (a: unknown[]) => {
+    const good = [...new Set(a.filter((x): x is string => typeof x === 'string' && x.length > 0))];
+    dropped += a.length - good.length;
+    return good;
+  };
+  const kept = new Set(ids(o.kept));
+  // A photo is in one place only: if it shows up as both kept and tossed, keeping it is the safe reading.
+  const tossed = ids(o.tossed).filter(id => {
+    if (!kept.has(id)) return true;
+    dropped++;
+    return false;
+  });
+  let deleted = 0;
+  if (typeof o.deleted === 'number' && Number.isFinite(o.deleted) && o.deleted >= 0) deleted = Math.floor(o.deleted);
+  else if (o.deleted !== undefined) dropped++;
+  return { marks: { kept, tossed, deleted }, dropped };
 }
 const HIDDEN_FILE = 'hidden.json';
 
@@ -80,7 +96,7 @@ let state: State = {
   today: quota.dayOf(new Date()),
   loadFailed: false,
   saveFailed: false,
-  marksUnreadable: false,
+  marksNotice: null,
 };
 const listeners = new Set<() => void>();
 
@@ -139,8 +155,8 @@ function save() {
   })();
 }
 /** Try again to save the marks (after a failed save). */
-export function dismissUnreadable() {
-  set({ marksUnreadable: false });
+export function dismissMarksNotice() {
+  set({ marksNotice: null });
 }
 export function retrySave() {
   save();
@@ -155,22 +171,27 @@ export async function init() {
   started = true;
   // Checked whole before anything changes. The main file first, then the copy a save leaves aside on the phone.
   let unreadable: string | null = null;
+  let notice: State['marksNotice'] = null;
   for (const name of [MARKS_FILE, `${MARKS_FILE}.old`]) {
     const raw = await readText(name).catch(() => null);
     if (!raw) continue;
     const m = parseMarks(raw);
     if (m) {
-      set(m);
-      unreadable = null;
+      set(m.marks);
+      if (m.dropped) {
+        unreadable = raw;
+        notice = 'repaired';
+      } else unreadable = null;
       break;
     }
     unreadable ??= raw;
+    notice = 'unreadable';
   }
   if (unreadable !== null) {
     // Keep the bytes before any save can overwrite them. If even this write fails, the phone is full, so the
     // saves fail too and the original file stays as it was.
     await writeText(UNREADABLE_FILE, unreadable).catch(() => {});
-    set({ marksUnreadable: true });
+    set({ marksNotice: notice });
   }
   try {
     const raw = await readText(HIDDEN_FILE);

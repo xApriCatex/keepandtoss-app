@@ -9,7 +9,7 @@ import { homeSections, type HomeTile } from '@/lib/home';
 import { chooseMore, imageUri } from '@/lib/library';
 import { setShowSorted, useLast, useShowSorted, useView } from '@/lib/viewPref';
 import { countOf, progress, type Item, type Session } from '@/lib/sessions';
-import { reload, retrySave, useSessions, useStore } from '@/lib/store';
+import { dismissMarksNotice, reload, retrySave, useSessions, useStore } from '@/lib/store';
 import { useScan } from '@/lib/smartclear/scanner';
 import { aboutBytes } from '@/lib/smartclear/size';
 import { useResults } from '@/lib/smartclear/view';
@@ -54,6 +54,7 @@ function Sessions({ limited }: { limited: boolean }) {
   const binCount = countOf(binList, byId);
   const loadFailed = useStore(s => s.loadFailed);
   const saveFailed = useStore(s => s.saveFailed);
+  const marksNotice = useStore(s => s.marksNotice);
   const lastKey = useLast();
   const scanStatus = useScan(x => x.status);
   const smart = useResults(scanStatus === 'done' || scanStatus === 'cancelled');
@@ -165,6 +166,20 @@ function Sessions({ limited }: { limited: boolean }) {
                 <Text style={[styles.bannerText, { color: c.text }]} accessibilityLiveRegion="polite">
                   Couldn’t save your latest choices. Your iPhone may be full.{' '}
                   <Text style={{ fontWeight: '700', textDecorationLine: 'underline' }}>Try again</Text>
+                </Text>
+              </Pressable>
+            )}
+            {marksNotice && (
+              <Pressable
+                onPress={dismissMarksNotice}
+                accessibilityRole="button"
+                accessibilityHint="Hides this message"
+                style={[styles.banner, { backgroundColor: c.banner }]}>
+                <Text style={[styles.bannerText, { color: c.text }]} accessibilityLiveRegion="polite">
+                  {marksNotice === 'unreadable'
+                    ? 'Your earlier choices couldn’t be read, so sorting starts fresh. Your photos are untouched.'
+                    : 'A few earlier choices couldn’t be read and were skipped. The rest are as you left them.'}{' '}
+                  <Text style={{ fontWeight: '700', textDecorationLine: 'underline' }}>OK</Text>
                 </Text>
               </Pressable>
             )}
