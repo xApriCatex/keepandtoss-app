@@ -55,6 +55,7 @@ function Sessions({ limited }: { limited: boolean }) {
   const loadFailed = useStore(s => s.loadFailed);
   const saveFailed = useStore(s => s.saveFailed);
   const marksNotice = useStore(s => s.marksNotice);
+  const marksLocked = useStore(s => s.marksLocked);
   const lastKey = useLast();
   const scanStatus = useScan(x => x.status);
   const smart = useResults(scanStatus === 'done' || scanStatus === 'cancelled');
@@ -157,6 +158,19 @@ function Sessions({ limited }: { limited: boolean }) {
         contentContainerStyle={{ paddingHorizontal: PAD, width: '100%', maxWidth: 700 + PAD * 2, alignSelf: 'center', paddingBottom: bin ? barH + 16 : insets.bottom + 24 }}
         ListHeaderComponent={
           <View style={{ gap: 12, paddingTop: 4 }}>
+            {marksLocked && (
+              <Pressable
+                onPress={() => retrySave()}
+                accessibilityRole="button"
+                accessibilityHint="Opens your saved choices again"
+                style={[styles.banner, { backgroundColor: c.banner }]}>
+                <Text style={[styles.bannerText, { color: c.text }]} accessibilityLiveRegion="polite">
+                  Couldn’t open your saved choices, so nothing is saved over them. New choices are kept until they
+                  open.{' '}
+                  <Text style={{ fontWeight: '700', textDecorationLine: 'underline' }}>Try again</Text>
+                </Text>
+              </Pressable>
+            )}
             {saveFailed && (
               <Pressable
                 onPress={() => retrySave()}
