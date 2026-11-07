@@ -22,6 +22,7 @@ export function HomeButtons() {
         accessibilityRole="button"
         accessibilityLabel="List view"
         accessibilityState={{ selected: view === 'list' }}
+        aria-selected={view === 'list'}
         accessibilityHint={next === 'list' ? 'Shows your sets as a list' : 'Shows your sets as photo tiles'}
         hitSlop={10}
         style={styles.gear}

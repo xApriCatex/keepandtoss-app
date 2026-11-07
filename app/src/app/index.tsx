@@ -281,6 +281,7 @@ function Sessions({ limited }: { limited: boolean }) {
               onPress={() => setShowSorted(!r.open)}
               accessibilityRole="button"
               accessibilityState={{ expanded: r.open }}
+              aria-expanded={r.open}
               accessibilityLabel={`Sorted, ${r.count} ${r.count === 1 ? 'set' : 'sets'}`}
               accessibilityHint={r.open ? 'Hides the sets you have finished' : 'Shows the sets you have finished'}
               style={({ pressed }) => [styles.fold, { borderColor: c.line, opacity: pressed ? 0.6 : 1, marginTop: 12 }]}>

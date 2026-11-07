@@ -3,7 +3,8 @@
 // accessibilityState, not only through its wording or its colour.
 // - a Pressable with `disabled=` must set accessibilityState with `disabled`;
 // - a Pressable whose label or hint changes with a state (a `?` ternary in it) is a toggle and must set
-//   accessibilityState (selected, expanded, checked or disabled).
+//   accessibilityState (selected, expanded, checked or disabled), and the same state as an aria-* prop, because
+//   react-native-web ignores accessibilityState and the web preview's accessibility tree is where it is checked.
 import { readdirSync, readFileSync, statSync } from 'fs';
 import { join } from 'path';
 
@@ -37,6 +38,8 @@ describe('accessibility state on buttons (40v)', () => {
       if (changing)
         it(`${where}: a toggle says its state`, () => {
           expect(/accessibilityState=\{\{[^}]*(selected|expanded|checked|disabled)/.test(props)).toBe(true);
+          // react-native-web drops accessibilityState: only aria-* props (and `disabled`) reach the web page.
+          expect(/aria-(selected|expanded|checked)=|disabled=/.test(props)).toBe(true);
         });
     });
   }
@@ -45,5 +48,7 @@ describe('accessibility state on buttons (40v)', () => {
     const pile = readFileSync(join(src, 'app', 'smart', '[pile].tsx'), 'utf8');
     expect(header).toMatch(/accessibilityState=\{\{ selected: view === 'list' \}\}/);
     expect(pile).toMatch(/accessibilityState=\{\{ selected: binned \}\}/);
+    expect(header).toMatch(/aria-selected=\{view === 'list'\}/);
+    expect(pile).toMatch(/aria-selected=\{binned\}/);
   });
 });
