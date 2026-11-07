@@ -11,7 +11,6 @@ afterEach(() => jest.restoreAllMocks());
 
 describe('useAnnounce', () => {
   it('speaks a notice once when it appears, even with Home and the swipe screen both showing it, and again after it comes back', async () => {
-    Platform.OS = 'ios';
     const say = jest.spyOn(AccessibilityInfo, 'announceForAccessibility').mockImplementation(() => {});
     const home = await renderHook(({ on }: { on: boolean }) => useAnnounce('t-save', on && 'Couldn’t save'), { initialProps: { on: false } });
     const swipe = await renderHook(({ on }: { on: boolean }) => useAnnounce('t-save', on && 'Couldn’t save'), { initialProps: { on: false } });
@@ -25,11 +24,10 @@ describe('useAnnounce', () => {
   });
 
   it('stays quiet on Android, where the live region already speaks', async () => {
-    Platform.OS = 'android';
+    jest.replaceProperty(Platform, 'OS', 'android');
     const say = jest.spyOn(AccessibilityInfo, 'announceForAccessibility').mockImplementation(() => {});
     await renderHook(() => useAnnounce('t-android', 'Nothing was deleted.'));
     expect(say).not.toHaveBeenCalled();
-    Platform.OS = 'ios';
   });
 });
 
@@ -45,9 +43,6 @@ describe('screens with live regions', () => {
     const s = readFileSync(f, 'utf8');
     if (!s.includes('accessibilityLiveRegion')) continue;
     it(`${f.slice(root.length + 1)} speaks its notices on iOS`, () => {
-      const regions = s.split('accessibilityLiveRegion').length - 1;
-      const spoken = (s.match(/useAnnounce\(|announceForAccessibility\(/g) ?? []).length + (s.match(/no-announce:/g) ?? []).length;
-      expect(spoken).toBeGreaterThanOrEqual(Math.min(regions, 1));
       expect(/useAnnounce\(|announceForAccessibility\(|no-announce:/.test(s)).toBe(true);
     });
   }
