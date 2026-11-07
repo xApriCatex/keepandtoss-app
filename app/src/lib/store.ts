@@ -257,6 +257,63 @@ export function unmark(id: string, charged: string | null) {
   save();
 }
 
+export type SetEntry = { id: string; kind: 'keep' | 'toss' };
+export type SetCommit = { charged: string | null; ids: string[] };
+
+/** Smart Clear: marks a whole set in one step. Only photos not yet marked are marked and charged (one each);
+ *  ids are de-duplicated (first entry wins). Not enough free decisions left: nothing is marked, and the reply says
+ *  how many are needed and how many are left. */
+export function decideMany(
+  entries: readonly SetEntry[],
+  unlimited: boolean,
+): false | { need: number; left: number } | SetCommit {
+  if (state.access !== 'all' && state.access !== 'limited') return false;
+  const seen = new Set<string>();
+  const fresh: SetEntry[] = [];
+  for (const e of entries) {
+    if (seen.has(e.id)) continue;
+    seen.add(e.id);
+    if (!state.byId.has(e.id) || state.kept.has(e.id) || state.tossedSet.has(e.id)) continue;
+    fresh.push(e);
+  }
+  if (!fresh.length) return { charged: null, ids: [] };
+  let charged: string | null = null;
+  if (!unlimited) {
+    const left = freeLeft();
+    if (left < fresh.length) return { need: fresh.length, left };
+    const q = quota.spendN(state.quota, new Date(), fresh.length);
+    charged = q.day;
+    set({ quota: q });
+    writeSecret(QUOTA_KEY, JSON.stringify(q));
+  }
+  const kept = new Set(state.kept);
+  const toss: string[] = [];
+  for (const e of fresh) {
+    if (e.kind === 'keep') kept.add(e.id);
+    else toss.push(e.id);
+  }
+  set({ kept, tossed: [...state.tossed, ...toss] });
+  save();
+  return { charged, ids: fresh.map(e => e.id) };
+}
+
+/** Undo of a set: its photos go back, and what was charged today is given back. Photos already deleted from the
+ *  phone stay deleted (and are not refunded). */
+export function unmarkMany(commit: SetCommit) {
+  const ids = commit.ids.filter(id => state.kept.has(id) || state.tossedSet.has(id));
+  if (!ids.length || state.deleting) return;
+  const drop = new Set(ids);
+  const kept = new Set(state.kept);
+  for (const id of ids) kept.delete(id);
+  set({ kept, tossed: state.tossed.filter(t => !drop.has(t)) });
+  if (commit.charged && commit.charged === quota.dayOf(new Date())) {
+    const q = quota.refundN(state.quota, new Date(), ids.length);
+    set({ quota: q });
+    writeSecret(QUOTA_KEY, JSON.stringify(q));
+  }
+  save();
+}
+
 /** From the bin: keep it after all. */
 export function rescue(id: string) {
   // While iOS is deleting, the bin's list is already on its way out: changing it now would not save the photo.

@@ -1,0 +1,108 @@
+/// <reference types="jest" />
+// Smart Clear set commits against a fake library: one charge per new photo, all-or-nothing, undo refunds.
+import type { Item } from '../sessions';
+
+const mockItems: Item[] = Array.from({ length: 120 }, (_, i) => ({
+  id: `p${i}`,
+  time: new Date(2026, 9, 1 + (i % 28), 12).getTime(),
+  video: false,
+  duration: null,
+  screenshot: false,
+}));
+const mockLib = {
+  allow: true,
+  deleted: [] as string[],
+  diskFull: false,
+};
+const mockFiles: Record<string, string> = {};
+
+jest.mock('../library', () => ({
+  checkAccess: async () => 'all',
+  askAccess: async () => 'all',
+  loadItems: async () => mockItems.filter(i => !mockLib.deleted.includes(i.id)),
+  deleteItems: async (ids: string[]) => {
+    if (!mockLib.allow) return 'cancelled';
+    mockLib.deleted.push(...ids);
+    return 'deleted';
+  },
+  onLibraryChange: () => () => {},
+}));
+jest.mock('../storage', () => ({
+  readText: async (n: string) => mockFiles[n] ?? null,
+  writeText: async (n: string, t: string) => {
+    if (mockLib.diskFull) throw new Error('disk full');
+    mockFiles[n] = t;
+  },
+  readSecret: async (k: string) => mockFiles[`secret:${k}`] ?? null,
+  writeSecret: async (k: string, v: string) => {
+    mockFiles[`secret:${k}`] = v;
+  },
+}));
+
+/* eslint-disable import/first -- the mocks above must be registered before the store loads */
+import * as store from '../store';
+import { FREE_PER_DAY, dayOf } from '../quota';
+
+beforeAll(async () => {
+  await store.init();
+});
+
+
+it('charges one per newly marked photo, de-duplicated, and skips photos already marked', () => {
+  expect(store.decide('p0', 'keep', false)).toBeTruthy();
+  const r = store.decideMany(
+    [
+      { id: 'p0', kind: 'toss' },
+      { id: 'p1', kind: 'keep' },
+      { id: 'p2', kind: 'toss' },
+      { id: 'p2', kind: 'keep' },
+      { id: 'nope', kind: 'toss' },
+    ],
+    false,
+  );
+  expect(r).toEqual({ charged: dayOf(new Date()), ids: ['p1', 'p2'] });
+  expect(store.freeLeft()).toBe(FREE_PER_DAY - 3);
+  const s = store.getState();
+  expect(s.kept.has('p0')).toBe(true);
+  expect(s.tossedSet.has('p0')).toBe(false);
+  expect(s.kept.has('p1')).toBe(true);
+  expect(s.tossedSet.has('p2')).toBe(true);
+});
+
+it('a double commit costs nothing the second time', () => {
+  const left = store.freeLeft();
+  expect(store.decideMany([{ id: 'p1', kind: 'keep' }, { id: 'p2', kind: 'toss' }], false)).toEqual({ charged: null, ids: [] });
+  expect(store.freeLeft()).toBe(left);
+});
+
+it('undo of a set gives back exactly what it charged', () => {
+  const left = store.freeLeft();
+  const r = store.decideMany([{ id: 'p3', kind: 'keep' }, { id: 'p4', kind: 'toss' }, { id: 'p5', kind: 'toss' }], false);
+  expect(r && 'ids' in r).toBe(true);
+  expect(store.freeLeft()).toBe(left - 3);
+  if (r && 'ids' in r) store.unmarkMany(r);
+  expect(store.freeLeft()).toBe(left);
+  const s = store.getState();
+  for (const id of ['p3', 'p4', 'p5']) expect(s.kept.has(id) || s.tossedSet.has(id)).toBe(false);
+});
+
+it('an undo charged on another day refunds nothing', () => {
+  const r = store.decideMany([{ id: 'p6', kind: 'toss' }], false);
+  const left = store.freeLeft();
+  if (r && 'ids' in r) store.unmarkMany({ ...r, charged: '2000-01-01' });
+  expect(store.freeLeft()).toBe(left);
+  expect(store.getState().tossedSet.has('p6')).toBe(false);
+});
+
+it('a set bigger than what is left marks nothing and says need and left', () => {
+  const left = store.freeLeft();
+  const entries = Array.from({ length: left + 2 }, (_, i) => ({ id: `p${10 + i}`, kind: 'toss' as const }));
+  expect(store.decideMany(entries, false)).toEqual({ need: left + 2, left });
+  const s = store.getState();
+  expect(entries.some(e => s.tossedSet.has(e.id))).toBe(false);
+  expect(store.freeLeft()).toBe(left);
+  // Unlimited marks it all and charges nothing.
+  const r = store.decideMany(entries, true);
+  expect(r).toEqual({ charged: null, ids: entries.map(e => e.id) });
+  expect(store.freeLeft()).toBe(left);
+});

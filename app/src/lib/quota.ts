@@ -54,3 +54,15 @@ export function parse(raw: string | null): Quota | null {
   } catch {}
   return null;
 }
+
+/** A whole set at once (Smart Clear): n decisions in one step. */
+export function spendN(q: Quota | null, now: Date, n: number): Quota {
+  const c = current(q, now);
+  return { ...c, used: c.used + Math.max(0, Math.floor(n)) };
+}
+
+/** Undo of a set gives its decisions back. */
+export function refundN(q: Quota | null, now: Date, n: number): Quota {
+  const c = current(q, now);
+  return { ...c, used: Math.max(0, c.used - Math.max(0, Math.floor(n))) };
+}
