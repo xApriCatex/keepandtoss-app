@@ -117,6 +117,8 @@ export default function SetReview() {
   };
 
   const commit = (g: Group, chosen: ReadonlySet<string>) => {
+    // A second tap before the next set shows decides nothing twice.
+    if (history.some(h => h.key === g.key)) return;
     // Checked again at the moment of binning, whatever the screen showed.
     const bin = new Set([...chosen].filter(id => g.ids.includes(id) && !locked(id)));
     const entries = g.ids.map(id => ({ id, kind: bin.has(id) ? ('toss' as const) : ('keep' as const) }));

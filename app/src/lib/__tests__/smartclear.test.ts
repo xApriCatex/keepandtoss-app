@@ -189,6 +189,18 @@ describe('buildPiles', () => {
     expect(g.bin).toEqual(['c']);
     expect(pile(buildPiles(s.slice(0, 2), [], none), 'bursts')).toBeUndefined();
   });
+  it('never offers a photo or video with an unread edit status in any swipe pile', () => {
+    const s = [
+      shot('a', { edited: undefined, luma: 0.01, peak: 0.1 }),
+      shot('b', { edited: undefined, sharp: 1 }),
+      shot('c', { edited: undefined, screenshot: true }),
+      shot('d', { edited: undefined, video: true, screenRec: true, duration: 60 }),
+      shot('e', { edited: undefined, video: true, duration: 3600, w: 3840, h: 2160 }),
+      shot('f', { edited: true, video: true, duration: 3600, w: 3840, h: 2160 }),
+      shot('g', { screenshot: true }),
+    ];
+    expect(buildPiles(s, [], none).piles.flatMap(p => p.ids)).toEqual(['g']);
+  });
   it('gives each keeper its own reason', () => {
     const s = [shot('a', { burst: 'B', burstPick: true }), shot('b', { burst: 'B', edited: true }), shot('c', { burst: 'B' })];
     const g = pile(buildPiles(s, [], none), 'bursts')!.groups[0];
