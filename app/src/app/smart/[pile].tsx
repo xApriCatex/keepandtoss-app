@@ -12,7 +12,8 @@ import { useScan } from '@/lib/smartclear/scanner';
 import { aboutBytes, estimate } from '@/lib/smartclear/size';
 import type { Group, GroupKind, Scored } from '@/lib/smartclear/types';
 import { PILE_INFO, REASON_TEXT, useResults } from '@/lib/smartclear/view';
-import { decideMany, freeLeft, unmarkMany, useStore, type SetCommit } from '@/lib/store';
+import { left as quotaLeft } from '@/lib/quota';
+import { dayDate, decideMany, unmarkMany, useStore, type SetCommit } from '@/lib/store';
 import { useUnlock } from '@/lib/unlock';
 import { Button } from '@/ui/Button';
 import { Icon } from '@/ui/Icon';
@@ -28,12 +29,15 @@ export default function SetReview() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const { width } = useWindowDimensions();
+  // The grid's own width, so a scrollbar or a wider screen never pushes a tile onto its own row.
+  const [gridW, setGridW] = useState(0);
   const { pile } = useLocalSearchParams<{ pile: string }>();
   const kind = GROUP_KINDS.find(k => k === pile) ?? null;
   const { unlimited } = useUnlock();
-  // Read so the free count below refreshes when a decision is spent or the day moves on.
-  useStore(s => s.quota);
-  useStore(s => s.today);
+  // Worked out from selected values (not a store call in render), so it refreshes when a decision is spent or the
+  // day moves on.
+  const quota = useStore(s => s.quota);
+  const today = useStore(s => s.today);
   const access = useStore(s => s.access);
   // Kept on an earlier visit: never suggested for the bin, and can't be ticked here.
   const kept = useStore(s => s.kept);
@@ -140,9 +144,10 @@ export default function SetReview() {
   const bin = binOf(current);
   const keepN = current.ids.length - bin.size;
   const cols = current.ids.length <= 4 ? 2 : 3;
-  const size = Math.floor((width - PAD * 2 - GAP * (cols - 1)) / cols);
+  // The smaller of the grid's measured width and the window's, since a measurement can lag a resize.
+  const size = Math.floor((Math.min(gridW || Infinity, width - PAD * 2) - GAP * (cols - 1)) / cols);
   const binBytes = current.ids.filter(id => bin.has(id)).reduce((t, id) => t + (byScore.has(id) ? estimate(byScore.get(id)!) : 0), 0);
-  const free = unlimited ? null : freeLeft();
+  const free = unlimited ? null : quotaLeft(quota, dayDate(today));
   const label =
     bin.size === 0 ? `Keep all ${current.ids.length}` : `Bin ${bin.size}, keep ${keepN}`;
 
@@ -160,7 +165,7 @@ export default function SetReview() {
             Tap a photo to change it. Press and hold to see it big.
           </Text>
         </View>
-        <View style={[styles.grid, { gap: GAP }]}>
+        <View style={[styles.grid, { gap: GAP }]} onLayout={e => setGridW(e.nativeEvent.layout.width)}>
           {current.ids.map(id => (
             <Tile
               key={id}

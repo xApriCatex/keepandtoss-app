@@ -14,6 +14,7 @@ import { Button } from '@/ui/Button';
 import { Icon } from '@/ui/Icon';
 import { useColors } from '@/ui/theme';
 
+const cap = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
 const PHASE_TEXT = { metadata: 'Reading your library', compare: 'Comparing photos', faces: 'Checking faces' } as const;
 
 export default function SmartClear() {
@@ -98,7 +99,7 @@ export default function SmartClear() {
             </Text>
             <Text style={[styles.topSub, { color: c.muted }]}>
               {results.count
-                ? `${aboutBytes(results.bytes)} you could free up. Nothing is deleted until you empty the bin.`
+                ? `${cap(aboutBytes(results.bytes))} you could free up. Nothing is deleted until you empty the bin.`
                 : 'No similar shots, copies, blurry or dark photos were found. New photos are checked next time.'}
             </Text>
           </>

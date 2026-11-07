@@ -126,10 +126,16 @@ function watchApp() {
   if (watching) return;
   watching = true;
   AppState.addEventListener('change', s => {
-    // iOS stops the scan when the app goes to the background; it carries on from its cache on return.
+    // iOS stops the scan when the app goes to the background; it carries on from its cache on return. The
+    // stopped scan may still be finishing when the app comes back, so the new one waits for it.
+    if (s === 'background' && running && !stopped) resumeOnReturn = true;
     if (s === 'active' && resumeOnReturn) {
       resumeOnReturn = false;
-      scan();
+      const again = () => {
+        if (!stopped) scan();
+      };
+      if (running) running.then(again, again);
+      else again();
     }
   });
 }
