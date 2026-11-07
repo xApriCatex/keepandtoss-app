@@ -47,7 +47,6 @@ beforeAll(async () => {
   await store.init();
 });
 
-
 it('charges one per newly marked photo, de-duplicated, and skips photos already marked', () => {
   expect(store.decide('p0', 'keep', false)).toBeTruthy();
   const r = store.decideMany(
