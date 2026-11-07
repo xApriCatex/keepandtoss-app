@@ -8,6 +8,7 @@ const mockKit = {
   onPurchase: null as null | ((p: { productId: string }) => void),
   buyThrows: null as null | { code: string; message: string },
 };
+const mockCalls = { buy: 0, restore: 0 };
 const mockSecrets: Record<string, string> = {};
 const SKU = 'app.keepandtoss.unlimited';
 
@@ -16,7 +17,9 @@ jest.mock('expo-iap', () => ({
     if (mockKit.connect === 'throw') throw new Error('offline');
     return mockKit.connect;
   },
-  restorePurchases: async () => {},
+  restorePurchases: async () => {
+    mockCalls.restore++;
+  },
   getAvailablePurchases: async () => {
     const o = mockKit.owned;
     if (o === 'throw') throw new Error('StoreKit busy');
@@ -25,6 +28,7 @@ jest.mock('expo-iap', () => ({
   },
   fetchProducts: async () => [{ id: 'app.keepandtoss.unlimited', displayPrice: '$4.99' }],
   requestPurchase: async () => {
+    mockCalls.buy++;
     if (mockKit.buyThrows) throw mockKit.buyThrows;
   },
   finishTransaction: async () => {},
@@ -156,4 +160,17 @@ it('access is re-checked on return to the app once the App Store is reachable', 
   await new Promise(r => setTimeout(r, 0));
   expect(u.isUnlimited()).toBe(true);
   expect(mockSecrets.unlimited).toBe('1');
+});
+
+// Checklist 40x: a double tap on Get Unlimited opens Apple's sheet once; a double tap on Restore asks Apple once.
+it('a double tap buys and restores once', async () => {
+  const u = load({ owned: false }, null);
+  await u.startUnlock();
+  mockCalls.buy = 0;
+  mockCalls.restore = 0;
+  await Promise.all([u.buy(), u.buy()]);
+  expect(mockCalls.buy).toBe(1);
+  const [a, b] = await Promise.all([u.restore(), u.restore()]);
+  expect(mockCalls.restore).toBe(1);
+  expect(a).toBe(b);
 });
