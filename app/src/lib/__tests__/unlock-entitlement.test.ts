@@ -35,6 +35,15 @@ jest.mock('expo-iap', () => ({
   purchaseErrorListener: () => ({ remove() {} }),
   ErrorCode: { UserCancelled: 'user-cancelled' },
 }));
+const mockApp = { active: [] as ((s: string) => void)[] };
+jest.mock('react-native', () => ({
+  AppState: {
+    addEventListener: (_: string, f: (s: string) => void) => {
+      mockApp.active.push(f);
+      return { remove() {} };
+    },
+  },
+}));
 jest.mock('../storage', () => ({
   readSecret: async (k: string) => mockSecrets[k] ?? null,
   writeSecret: async (k: string, v: string) => {
@@ -132,4 +141,19 @@ it('Restore: owned is restored; not owned says "none"; offline says "failed", ne
   expect(await u.restore()).toBe('failed');
   u = load({ owned: 'throw' }, null);
   expect(await u.restore()).toBe('failed');
+});
+
+// Checklist 40z: a buyer whose first check failed (offline at launch, a new phone with no cached unlock) gets
+// Unlimited as soon as the app comes back to the front with the App Store reachable, without a restart.
+it('access is re-checked on return to the app once the App Store is reachable', async () => {
+  mockApp.active = [];
+  const u = load({ connect: 'throw', owned: true }, null);
+  await u.startUnlock();
+  expect(u.isUnlimited()).toBe(false);
+  mockKit.connect = true;
+  expect(mockApp.active.length).toBeGreaterThan(0);
+  mockApp.active.forEach(f => f('active'));
+  await new Promise(r => setTimeout(r, 0));
+  expect(u.isUnlimited()).toBe(true);
+  expect(mockSecrets.unlimited).toBe('1');
 });
