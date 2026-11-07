@@ -1,0 +1,378 @@
+// One Smart Clear set at a time: similar shots, copies or a burst. Every photo but the best is ticked for the bin;
+// tap a photo to change it, press and hold to see it big. One button decides the whole set; Undo takes it back.
+import { Image } from 'expo-image';
+import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useMemo, useState } from 'react';
+import { Modal, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+
+import { imageUri } from '@/lib/library';
+import { formatDate, formatDuration, photos } from '@/lib/sessions';
+import { useScan } from '@/lib/smartclear/scanner';
+import { aboutBytes, estimate } from '@/lib/smartclear/size';
+import type { Group, GroupKind, Scored } from '@/lib/smartclear/types';
+import { PILE_INFO, REASON_TEXT, useResults } from '@/lib/smartclear/view';
+import { decideMany, freeLeft, unmarkMany, useStore, type SetCommit } from '@/lib/store';
+import { useUnlock } from '@/lib/unlock';
+import { Button } from '@/ui/Button';
+import { Icon } from '@/ui/Icon';
+import { LookPhoto } from '@/ui/LookPhoto';
+import { haptic, useColors } from '@/ui/theme';
+
+const GAP = 6;
+const PAD = 16;
+const GROUP_KINDS: readonly GroupKind[] = ['similar', 'copies', 'bursts'];
+
+export default function SetReview() {
+  const c = useColors();
+  const insets = useSafeAreaInsets();
+  const router = useRouter();
+  const { width } = useWindowDimensions();
+  const { pile } = useLocalSearchParams<{ pile: string }>();
+  const kind = GROUP_KINDS.find(k => k === pile) ?? null;
+  const { unlimited } = useUnlock();
+  // Read so the free count below refreshes when a decision is spent or the day moves on.
+  useStore(s => s.quota);
+  useStore(s => s.today);
+  const access = useStore(s => s.access);
+  // Kept on an earlier visit: never suggested for the bin, and can't be ticked here.
+  const kept = useStore(s => s.kept);
+  const results = useResults(!!kind);
+  const scored = useScan(s => s.scored);
+  const byScore = useMemo(() => new Map(scored.map(s => [s.id, s])), [scored]);
+  const groups = useMemo(() => results.piles.find(p => p.kind === kind)?.groups ?? [], [results, kind]);
+
+  const [skipped, setSkipped] = useState<ReadonlySet<string>>(new Set());
+  const [picks, setPicks] = useState<ReadonlyMap<string, ReadonlySet<string>>>(new Map());
+  const [history, setHistory] = useState<{ key: string; commit: SetCommit; binned: number }[]>([]);
+  const [short, setShort] = useState<{ need: number; left: number } | null>(null);
+  const [look, setLook] = useState<string | null>(null);
+  const [barH, setBarH] = useState(180);
+
+  const current = groups.find(g => !skipped.has(g.key)) ?? null;
+  const handled = history.length;
+  const left = groups.length - groups.filter(g => skipped.has(g.key)).length;
+
+  if (!kind) {
+    return (
+      <Center title="Nothing here" body="This pile isn’t there any more." onBack={() => router.back()} />
+    );
+  }
+  const info = PILE_INFO[kind];
+
+  const binOf = (g: Group) => picks.get(g.key) ?? new Set(g.bin);
+  const locked = (id: string) => {
+    const s = byScore.get(id);
+    return !!s?.fav || kept.has(id);
+  };
+
+  const flip = (g: Group, id: string) => {
+    if (locked(id)) {
+      haptic.no();
+      return;
+    }
+    haptic.edge();
+    const next = new Set(binOf(g));
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    setPicks(new Map(picks).set(g.key, next));
+    setShort(null);
+  };
+
+  const commit = (g: Group, bin: ReadonlySet<string>) => {
+    const entries = g.ids.map(id => ({ id, kind: bin.has(id) ? ('toss' as const) : ('keep' as const) }));
+    const r = decideMany(entries, unlimited);
+    if (r === false) return;
+    if ('need' in r) {
+      haptic.no();
+      setShort(r);
+      return;
+    }
+    haptic.decide();
+    setShort(null);
+    setHistory([...history, { key: g.key, commit: r, binned: bin.size }]);
+  };
+
+  const undo = () => {
+    const last = history[history.length - 1];
+    if (!last) return;
+    unmarkMany(last.commit);
+    setHistory(history.slice(0, -1));
+    setShort(null);
+    haptic.edge();
+  };
+
+  const skip = (g: Group) => {
+    setSkipped(new Set(skipped).add(g.key));
+    setShort(null);
+  };
+
+  if (access !== 'all' && access !== 'limited') {
+    return <Center title="No access to your photos" body="Allow access in the Settings app, then try again." onBack={() => router.back()} />;
+  }
+
+  if (!current) {
+    const skippedLeft = groups.length;
+    const binned = history.reduce((t, h) => t + h.binned, 0);
+    return (
+      <View style={[styles.center, { backgroundColor: c.bg, paddingBottom: insets.bottom + 24 }]}>
+        <Text style={[styles.big, { color: c.text }]} accessibilityRole="header">
+          {handled ? `${info.title}: all done` : `No ${info.title.toLowerCase()} left`}
+        </Text>
+        <Text style={[styles.body, { color: c.muted }]}>
+          {binned
+            ? `${photos(binned)} went to the bin. Nothing is deleted until you empty it.`
+            : skippedLeft
+              ? 'You skipped every set.'
+              : 'Every set has been looked at.'}
+        </Text>
+        <View style={{ alignSelf: 'stretch', gap: 10, marginTop: 24 }}>
+          {skippedLeft > 0 && (
+            <Button label={`Look at the ${skippedLeft} skipped again`} onPress={() => setSkipped(new Set())} />
+          )}
+          {history.length > 0 && <Button label="Undo last set" kind="secondary" onPress={undo} />}
+          <Button label="Back to Smart Clear" kind="secondary" onPress={() => router.back()} />
+        </View>
+      </View>
+    );
+  }
+
+  const bin = binOf(current);
+  const keepN = current.ids.length - bin.size;
+  const cols = current.ids.length <= 4 ? 2 : 3;
+  const size = Math.floor((width - PAD * 2 - GAP * (cols - 1)) / cols);
+  const binBytes = current.ids.filter(id => bin.has(id)).reduce((t, id) => t + (byScore.has(id) ? estimate(byScore.get(id)!) : 0), 0);
+  const free = unlimited ? null : freeLeft();
+  const label =
+    bin.size === 0 ? `Keep all ${current.ids.length}` : `Bin ${bin.size}, keep ${keepN}`;
+
+  return (
+    <View style={{ flex: 1, backgroundColor: c.bg }}>
+      <ScrollView
+        contentInsetAdjustmentBehavior="automatic"
+        contentContainerStyle={{ padding: PAD, paddingBottom: barH + 16, gap: 12 }}>
+        <View style={styles.head}>
+          <Text style={[styles.pos, { color: c.muted }]} accessibilityLiveRegion="polite">
+            Set {handled + 1} of {handled + left}
+            {groups.length > left ? ` · ${groups.length - left} skipped` : ''}
+          </Text>
+          <Text style={[styles.note, { color: c.muted }]}>
+            Tap a photo to change it. Press and hold to see it big.
+          </Text>
+        </View>
+        <View style={[styles.grid, { gap: GAP }]}>
+          {current.ids.map(id => (
+            <Tile
+              key={id}
+              id={id}
+              size={size}
+              s={byScore.get(id)}
+              binned={bin.has(id)}
+              lockedWhy={byScore.get(id)?.fav ? 'Favourite' : locked(id) ? 'You kept it' : null}
+              reason={current.keepers.includes(id) ? REASON_TEXT[current.reason] : null}
+              onPress={() => flip(current, id)}
+              onLong={() => setLook(id)}
+            />
+          ))}
+        </View>
+      </ScrollView>
+
+      <View
+        onLayout={e => setBarH(e.nativeEvent.layout.height)}
+        style={[styles.bar, { paddingBottom: insets.bottom + 12, backgroundColor: c.bg, borderTopColor: c.line }]}>
+        {short && (
+          <View style={[styles.banner, { backgroundColor: c.banner }]} accessibilityLiveRegion="polite">
+            <Text style={[styles.bannerText, { color: c.text }]}>
+              This set needs {short.need} free {short.need === 1 ? 'decision' : 'decisions'}; you have {short.left} left
+              today. Come back tomorrow, or get Unlimited.
+            </Text>
+            <Button
+              label="Get Unlimited"
+              kind="secondary"
+              onPress={() => router.push({ pathname: '/unlock', params: { for: 'smart' } })}
+              style={{ marginTop: 10 }}
+            />
+          </View>
+        )}
+        <Button
+          label={label}
+          kind={bin.size ? 'danger' : 'primary'}
+          hint={bin.size ? `Moves ${photos(bin.size)} to the bin, about ${aboutBytes(binBytes).replace(/^about /, '')}` : undefined}
+          onPress={() => commit(current, bin)}
+        />
+        <View style={styles.row}>
+          <Button label="Skip" kind="secondary" onPress={() => skip(current)} style={{ flex: 1 }} />
+          {bin.size > 0 && (
+            <Button label="Keep all" kind="secondary" onPress={() => commit(current, new Set())} style={{ flex: 1 }} />
+          )}
+          {history.length > 0 && (
+            <Button label="Undo" kind="secondary" onPress={undo} style={{ flex: 1 }} />
+          )}
+        </View>
+        <Text style={[styles.free, { color: c.muted }]}>
+          {bin.size ? `${aboutBytes(binBytes)} · ` : ''}
+          {free === null ? 'Unlimited' : `${free} free ${free === 1 ? 'decision' : 'decisions'} left today`}
+        </Text>
+      </View>
+
+      <Modal visible={!!look} animationType="fade" onRequestClose={() => setLook(null)} presentationStyle="overFullScreen" transparent>
+        <View style={[styles.look, { backgroundColor: c.bg, paddingTop: insets.top + 12, paddingBottom: insets.bottom + 12 }]}>
+          {look && (
+            <>
+              <Text style={[styles.lookTitle, { color: c.muted }]}>
+                {describe(byScore.get(look))} · {bin.has(look) ? 'Ticked for the bin' : 'Kept'}
+              </Text>
+              <LookPhoto key={look} id={look} label="The photo, shown big" />
+              <View style={styles.row}>
+                <Button label="Close" kind="secondary" onPress={() => setLook(null)} style={{ flex: 1 }} />
+                {!locked(look) && (
+                  <Button
+                    label={bin.has(look) ? 'Keep this one' : 'Bin this one'}
+                    onPress={() => {
+                      flip(current, look);
+                      setLook(null);
+                    }}
+                    style={{ flex: 1 }}
+                  />
+                )}
+              </View>
+            </>
+          )}
+        </View>
+      </Modal>
+    </View>
+  );
+}
+
+function describe(s?: Scored) {
+  if (!s) return 'Photo';
+  const what = s.video ? `Video, ${formatDuration(s.duration)}` : 'Photo';
+  return s.time ? `${what} · ${formatDate(s.time)}` : what;
+}
+
+function Tile({
+  id,
+  size,
+  s,
+  binned,
+  lockedWhy,
+  reason,
+  onPress,
+  onLong,
+}: {
+  id: string;
+  size: number;
+  s?: Scored;
+  binned: boolean;
+  lockedWhy: string | null;
+  reason: string | null;
+  onPress: () => void;
+  onLong: () => void;
+}) {
+  const c = useColors();
+  const state = binned ? 'ticked for the bin' : 'kept';
+  return (
+    <Pressable
+      onPress={onPress}
+      onLongPress={onLong}
+      accessibilityRole="button"
+      accessibilityLabel={`${describe(s)}, ${state}${reason ? `, suggested: ${reason}` : ''}${lockedWhy ? `, ${lockedWhy}` : ''}`}
+      accessibilityHint={lockedWhy ? 'Always kept' : binned ? 'Keeps it instead' : 'Ticks it for the bin'}
+      accessibilityActions={[{ name: 'longpress', label: 'See it big' }]}
+      onAccessibilityAction={e => e.nativeEvent.actionName === 'longpress' && onLong()}
+      style={({ pressed }) => [
+        styles.tile,
+        {
+          width: size,
+          height: size,
+          backgroundColor: c.photoBg,
+          borderColor: binned ? c.toss : c.keep,
+          opacity: pressed ? 0.7 : 1,
+        },
+      ]}>
+      <Image
+        source={{ uri: imageUri(id) }}
+        recyclingKey={id}
+        contentFit="cover"
+        cachePolicy="memory-disk"
+        style={[StyleSheet.absoluteFill, binned && { opacity: 0.55 }]}
+      />
+      <View style={[styles.mark, { backgroundColor: binned ? c.toss : c.keep }]}>
+        <Icon name={binned ? 'trash' : 'checkmark'} size={14} color="#FFFFFF" />
+        <Text style={styles.markText} maxFontSizeMultiplier={1.3}>
+          {binned ? 'Bin' : 'Keep'}
+        </Text>
+      </View>
+      {(reason || lockedWhy) && (
+        <View style={styles.chip}>
+          <Text style={styles.chipText} maxFontSizeMultiplier={1.3} numberOfLines={1}>
+            {lockedWhy ?? reason}
+          </Text>
+        </View>
+      )}
+    </Pressable>
+  );
+}
+
+function Center({ title, body, onBack }: { title: string; body: string; onBack: () => void }) {
+  const c = useColors();
+  return (
+    <View style={[styles.center, { backgroundColor: c.bg }]}>
+      <Text style={[styles.big, { color: c.text }]} accessibilityRole="header">
+        {title}
+      </Text>
+      <Text style={[styles.body, { color: c.muted }]}>{body}</Text>
+      <Button label="Back" kind="secondary" onPress={onBack} style={{ marginTop: 24, alignSelf: 'stretch' }} />
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  center: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24 },
+  big: { fontSize: 24, lineHeight: 30, fontWeight: '700', textAlign: 'center' },
+  body: { fontSize: 16, lineHeight: 22, textAlign: 'center', marginTop: 8 },
+  head: { gap: 4 },
+  pos: { fontSize: 16, lineHeight: 22, fontWeight: '600', fontVariant: ['tabular-nums'] },
+  note: { fontSize: 15, lineHeight: 21 },
+  grid: { flexDirection: 'row', flexWrap: 'wrap' },
+  tile: { borderRadius: 12, overflow: 'hidden', borderWidth: 3 },
+  mark: {
+    position: 'absolute',
+    top: 6,
+    right: 6,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 10,
+  },
+  markText: { color: '#FFFFFF', fontSize: 13, lineHeight: 17, fontWeight: '700' },
+  chip: {
+    position: 'absolute',
+    left: 6,
+    bottom: 6,
+    maxWidth: '86%',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 8,
+    backgroundColor: 'rgba(0,0,0,0.66)',
+  },
+  chipText: { color: '#FFFFFF', fontSize: 13, lineHeight: 17, fontWeight: '600' },
+  bar: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    paddingHorizontal: 16,
+    paddingTop: 12,
+    gap: 10,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  row: { flexDirection: 'row', gap: 10 },
+  banner: { borderRadius: 14, padding: 14 },
+  bannerText: { fontSize: 15, lineHeight: 21 },
+  free: { fontSize: 14, lineHeight: 19, textAlign: 'center', fontVariant: ['tabular-nums'] },
+  look: { flex: 1, paddingHorizontal: 16, gap: 12 },
+  lookTitle: { fontSize: 15, lineHeight: 21, textAlign: 'center' },
+});

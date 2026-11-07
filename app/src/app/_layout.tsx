@@ -6,6 +6,8 @@ import { useColorScheme } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 
 import { getState, init, sessionsOf, useStore } from '@/lib/store';
+import type { PileKind } from '@/lib/smartclear/types';
+import { kindOf, PILE_INFO, SMART_PREFIX } from '@/lib/smartclear/view';
 import { startUnlock } from '@/lib/unlock';
 import { BinChip, HomeButtons } from '@/ui/HeaderButtons';
 import { useColors } from '@/ui/theme';
@@ -50,6 +52,11 @@ export default function Layout() {
               headerRight: hasBin ? () => <BinChip /> : undefined,
             })}
           />
+          <Stack.Screen name="smart/index" options={{ title: 'Smart Clear' }} />
+          <Stack.Screen
+            name="smart/[pile]"
+            options={({ route }) => ({ title: smartTitle((route.params as { pile?: string } | undefined)?.pile) })}
+          />
           <Stack.Screen name="bin" options={{ title: 'Bin' }} />
           <Stack.Screen name="settings" options={{ title: 'Settings' }} />
           <Stack.Screen name="unlock" options={{ presentation: 'modal', headerShown: false }} />
@@ -60,5 +67,11 @@ export default function Layout() {
 }
 
 function titleOf(key?: string) {
+  const kind = kindOf(key);
+  if (kind) return PILE_INFO[kind].title;
   return sessionsOf(getState().items).find(s => s.key === key)?.title ?? '';
+}
+
+function smartTitle(pile?: string) {
+  return kindOf(pile ? `${SMART_PREFIX}${pile}` : undefined) ? PILE_INFO[pile as PileKind].title : 'Smart Clear';
 }

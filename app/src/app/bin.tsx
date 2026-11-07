@@ -3,7 +3,7 @@
 import { Image } from 'expo-image';
 import { useRouter } from 'expo-router';
 import { useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, FlatList, Modal, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { FlatList, Modal, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { imageUri } from '@/lib/library';
@@ -11,6 +11,7 @@ import { countOf, formatDate, formatDuration, type Item } from '@/lib/sessions';
 import { askIfDue, noteEmptied } from '@/lib/review';
 import { emptyBin, rescue, useStore } from '@/lib/store';
 import { Button } from '@/ui/Button';
+import { LookPhoto } from '@/ui/LookPhoto';
 import { haptic, useColors } from '@/ui/theme';
 
 const COLS = 3;
@@ -157,7 +158,7 @@ function Look({ item, onKeep, onClose }: { item?: Item; onKeep: () => void; onCl
             <Text style={[styles.lookTitle, { color: c.muted }]}>
               {item.video ? `Video, ${formatDuration(item.duration)}` : item.screenshot ? 'Screenshot' : 'Photo'} · {formatDate(item.time)}
             </Text>
-            <LookPhoto key={item.id} id={item.id} />
+            <LookPhoto key={item.id} id={item.id} label="The tossed photo, shown big" />
             <View style={styles.lookButtons}>
               <Button label="Leave in bin" kind="secondary" onPress={onClose} style={{ flex: 1 }} />
               <Button label="Keep it" onPress={onKeep} style={{ flex: 1 }} />
@@ -169,48 +170,7 @@ function Look({ item, onKeep, onClose }: { item?: Item; onKeep: () => void; onCl
   );
 }
 
-/** The big picture, with a spinner while it loads and a way to try again if it can't be shown. */
-function LookPhoto({ id }: { id: string }) {
-  const c = useColors();
-  const [picture, setPicture] = useState<'loading' | 'ok' | 'failed'>('loading');
-  const [attempt, setAttempt] = useState(0);
-  return (
-    <View style={[styles.lookPhoto, { backgroundColor: c.photoBg }]}>
-      {picture === 'loading' && <ActivityIndicator style={StyleSheet.absoluteFill} color={c.muted} />}
-      <Image
-        key={attempt}
-        source={{ uri: imageUri(id) }}
-        recyclingKey={`${id}-${attempt}`}
-        contentFit="contain"
-        cachePolicy="memory-disk"
-        onLoad={() => setPicture('ok')}
-        onError={() => setPicture('failed')}
-        style={StyleSheet.absoluteFill}
-        accessible
-        accessibilityLabel="The tossed photo, shown big"
-      />
-      {picture === 'failed' && (
-        <View style={styles.lookFailed}>
-          <Text style={[styles.body, { color: c.muted, marginTop: 0 }]}>
-            Couldn’t show this one. If it lives in iCloud, check your connection.
-          </Text>
-          <Button
-            label="Try again"
-            kind="secondary"
-            onPress={() => {
-              setPicture('loading');
-              setAttempt(a => a + 1);
-            }}
-            style={{ marginTop: 16, alignSelf: 'center' }}
-          />
-        </View>
-      )}
-    </View>
-  );
-}
-
 const styles = StyleSheet.create({
-  lookFailed: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center', padding: 32 },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24 },
   big: { fontSize: 24, lineHeight: 30, fontWeight: '700', textAlign: 'center' },
   body: { fontSize: 16, lineHeight: 22, textAlign: 'center', marginTop: 8 },
@@ -220,7 +180,6 @@ const styles = StyleSheet.create({
   fail: { fontSize: 15, lineHeight: 21, textAlign: 'center', marginBottom: 10 },
   look: { flex: 1, paddingHorizontal: 16, gap: 12 },
   lookTitle: { fontSize: 15, lineHeight: 21, textAlign: 'center' },
-  lookPhoto: { flex: 1, borderRadius: 16, overflow: 'hidden' },
   lookButtons: { flexDirection: 'row', gap: 12 },
   bar: { position: 'absolute', left: 0, right: 0, bottom: 0, paddingHorizontal: 16, paddingTop: 12, borderTopWidth: StyleSheet.hairlineWidth },
 });

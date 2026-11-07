@@ -1,4 +1,4 @@
-// The swiping screen: one set (a month, or a quick sort), top three cards, Toss / Undo / Later / Keep underneath.
+// The swiping screen: one set (a month, a quick sort or a Smart Clear pile), top three cards, Toss / Undo / Later / Keep underneath.
 // no-header-inset: its scroll views are the cap and finished panels inside the deck, below the header.
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useHeaderHeight } from "expo-router/react-navigation";
@@ -16,7 +16,8 @@ import {
 } from "react-native-safe-area-context";
 
 import { FREE_PER_DAY, left as quotaLeft } from "@/lib/quota";
-import { countOf, deck, progress } from "@/lib/sessions";
+import { countOf, deck, progress, type Session } from "@/lib/sessions";
+import { kindOf, PILE_INFO, useResults } from "@/lib/smartclear/view";
 import {
   dayDate,
   decide,
@@ -46,7 +47,26 @@ export default function Swipe() {
   const router = useRouter();
   const { width } = useWindowDimensions();
   const { key } = useLocalSearchParams<{ key: string }>();
-  const session = useSessions().find((s) => s.key === key);
+  const months = useSessions();
+  // A Smart Clear pile (blurry, dark, screenshots, videos): its photos are fixed when the screen opens, so the
+  // progress count stays put while the pile itself shrinks behind it.
+  const smartKind = kindOf(key);
+  const [frozen, setFrozen] = useState<readonly string[] | null>(null);
+  const smart = useResults(!!smartKind && frozen === null);
+  const live = smartKind ? (smart.piles.find((p) => p.kind === smartKind)?.ids ?? null) : null;
+  useEffect(() => {
+    if (frozen === null && live) setFrozen(live);
+  }, [frozen, live]);
+  const smartIds = frozen ?? live;
+  const session = useMemo<Session | undefined>(
+    () =>
+      smartKind
+        ? smartIds
+          ? { key, title: PILE_INFO[smartKind].title, ids: [...smartIds], extra: true }
+          : undefined
+        : months.find((s) => s.key === key),
+    [smartKind, smartIds, months, key],
+  );
   const byId = useStore((s) => s.byId);
   const kept = useStore((s) => s.kept);
   const tossedSet = useStore((s) => s.tossedSet);
@@ -56,7 +76,7 @@ export default function Swipe() {
   const ready = useStore((s) => s.ready);
   const deleted = useStore((s) => s.deleted);
   const saveFailed = useStore((s) => s.saveFailed);
-  const { unlimited, price, status } = useUnlock();
+  const { unlimited, price } = useUnlock();
   const top = useRef<CardHandle>(null);
   const [history, setHistory] = useState<
     { id: string; kind: Decision; charged: string | null }[]
@@ -154,39 +174,6 @@ export default function Swipe() {
           onPress={() => router.back()}
           style={{ marginTop: 20 }}
         />
-      </View>
-    );
-  }
-
-  // Quick sorts are part of Unlimited, however the screen was reached (a link can open it directly).
-  if (session.extra && !unlimited) {
-    return (
-      <View
-        style={[styles.center, { backgroundColor: c.bg, paddingTop: headerH + 24 }]}
-      >
-        {status === "checking" ? null : (
-          <>
-            <Text style={[styles.big, { color: c.text }]}>
-              Quick sorts come with Unlimited.
-            </Text>
-            <Button
-              label="Get Unlimited"
-              onPress={() =>
-                router.replace({
-                  pathname: "/unlock",
-                  params: { for: session.key },
-                })
-              }
-              style={{ marginTop: 20 }}
-            />
-            <Button
-              label="Back"
-              kind="secondary"
-              onPress={() => router.back()}
-              style={{ marginTop: 12 }}
-            />
-          </>
-        )}
       </View>
     );
   }
