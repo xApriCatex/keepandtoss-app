@@ -15,7 +15,7 @@ type Props = {
 export function Button({ label, onPress, kind = 'primary', busy, disabled, hint, style }: Props) {
   const c = useColors();
   const bg = kind === 'primary' ? c.primary : kind === 'danger' ? c.toss : kind === 'secondary' ? c.card : 'transparent';
-  const fg = kind === 'primary' ? c.onPrimary : kind === 'danger' ? '#FFFFFF' : c.text;
+  const fg = kind === 'primary' ? c.onPrimary : kind === 'danger' ? c.onToss : c.text;
   const off = disabled || busy;
   return (
     <Pressable

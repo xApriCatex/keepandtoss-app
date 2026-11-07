@@ -412,7 +412,7 @@ function SessionTile({ t, byId, width, onPress }: { t: Tile; byId: ReadonlyMap<s
         <Cover id={t.cover} size={width} radius={12} />
         {sub.finished && (
           <View style={[styles.badge, { backgroundColor: c.keep }]}>
-            <Icon name="checkmark" size={13} color="#FFFFFF" />
+            <Icon name="checkmark" size={13} color={c.onKeep} />
           </View>
         )}
       </View>
@@ -466,7 +466,7 @@ function SessionRow({ t, byId, onPress }: { t: Tile; byId: ReadonlyMap<string, I
         <Cover id={t.cover} size={60} radius={10} />
         {sub.finished && (
           <View style={[styles.miniBadge, { backgroundColor: c.keep, borderColor: c.bg }]}>
-            <Icon name="checkmark" size={10} color="#FFFFFF" />
+            <Icon name="checkmark" size={10} color={c.onKeep} />
           </View>
         )}
       </View>

@@ -325,8 +325,8 @@ function Tile({
         style={[StyleSheet.absoluteFill, binned && { opacity: 0.55 }]}
       />
       <View style={[styles.mark, { backgroundColor: binned ? c.toss : c.keep }]}>
-        <Icon name={binned ? 'trash' : 'checkmark'} size={14} color="#FFFFFF" />
-        <Text style={styles.markText} maxFontSizeMultiplier={2}>
+        <Icon name={binned ? 'trash' : 'checkmark'} size={14} color={binned ? c.onToss : c.onKeep} />
+        <Text style={[styles.markText, { color: binned ? c.onToss : c.onKeep }]} maxFontSizeMultiplier={2}>
           {binned ? 'Bin' : 'Keep'}
         </Text>
       </View>
@@ -374,7 +374,7 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
     borderRadius: 10,
   },
-  markText: { color: '#FFFFFF', fontSize: 13, lineHeight: 17, fontWeight: '700' },
+  markText: { fontSize: 13, lineHeight: 17, fontWeight: '700' },
   chip: {
     position: 'absolute',
     left: 6,

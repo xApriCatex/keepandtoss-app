@@ -10,6 +10,8 @@ const light = {
   line: '#DEDBD4',
   keep: '#1E7F47',
   toss: '#C8382E',
+  onKeep: '#FFFFFF', // text or icons on a keep/toss fill: 4.5:1 or better in both schemes
+  onToss: '#FFFFFF',
   primary: '#01401E', // the icon's bottle green: ties the app to the store page
   onPrimary: '#FFFFFF',
   banner: '#FFF4D6',
@@ -24,6 +26,8 @@ const dark: typeof light = {
   line: '#2C2C2C',
   keep: '#45C07A',
   toss: '#F2675C',
+  onKeep: '#0F0F0F', // white on these lighter fills is only 2.3-3:1
+  onToss: '#0F0F0F',
   primary: '#FDF2E1', // the icon's cream
   onPrimary: '#01401E',
   banner: '#2E2817',
