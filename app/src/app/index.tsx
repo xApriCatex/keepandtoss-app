@@ -9,7 +9,9 @@ import { chooseMore, imageUri } from '@/lib/library';
 import { setShowSorted, useLast, useShowSorted, useView } from '@/lib/viewPref';
 import { countOf, progress, type Item, type Session } from '@/lib/sessions';
 import { reload, retrySave, useSessions, useStore } from '@/lib/store';
-import { useUnlock } from '@/lib/unlock';
+import { useScan } from '@/lib/smartclear/scanner';
+import { aboutBytes } from '@/lib/smartclear/size';
+import { useResults } from '@/lib/smartclear/view';
 import { Icon } from '@/ui/Icon';
 import { useColors } from '@/ui/theme';
 import { Welcome } from '@/ui/Welcome';
@@ -52,7 +54,8 @@ function Sessions({ limited }: { limited: boolean }) {
   const loadFailed = useStore(s => s.loadFailed);
   const saveFailed = useStore(s => s.saveFailed);
   const lastKey = useLast();
-  const { unlimited } = useUnlock();
+  const scanStatus = useScan(x => x.status);
+  const smart = useResults(scanStatus === 'done' || scanStatus === 'cancelled');
   const router = useRouter();
   const marks = { kept, tossed: tossedSet };
 
@@ -71,7 +74,7 @@ function Sessions({ limited }: { limited: boolean }) {
     const title = s.extra ? 'Quick sorts' : s.key === 'undated' ? 'No date' : s.key.slice(0, 4);
     const name = s.key === 'undated' ? 'Photos with no date' : s.key === 'videos' ? 'Longest videos' : s.extra ? s.title : s.title.split(' ')[0];
     const done = progress(s.ids, marks).done;
-    const tile = { s, name, done, locked: s.extra && !unlimited, cover: coverOf(s, byId) };
+    const tile = { s, name, done, cover: coverOf(s, byId) };
     if (s.ids.length > 0 && done >= s.ids.length) {
       // Out of its year, so the month needs its year to be told apart.
       sorted.push({ ...tile, name: s.extra || s.key === 'undated' ? name : s.title });
@@ -129,9 +132,18 @@ function Sessions({ limited }: { limited: boolean }) {
   const resumeLeft = resume && resume.done < resume.total ? resume.total - resume.done : 0;
   const fresh = !resumeLeft && kept.size === 0 && tossed.length === 0 && deleted === 0;
 
+  // The Smart Clear card says what the last scan found, or what it looks for.
+  const smartSub =
+    scanStatus === 'scanning'
+      ? 'Looking through your photos…'
+      : smart.count > 0
+        ? `${smart.count.toLocaleString('en-US')} to look at · ${aboutBytes(smart.bytes)}`
+        : scanStatus === 'done'
+          ? 'Nothing to clear right now'
+          : 'Find similar shots, copies, blurry and dark photos';
+
   const open = (s: Session) => {
-    if (s.extra && !unlimited) router.push({ pathname: '/unlock', params: { for: s.key } });
-    else router.push({ pathname: '/swipe/[key]', params: { key: s.key } });
+    router.push({ pathname: '/swipe/[key]', params: { key: s.key } });
   };
 
   return (
@@ -202,6 +214,22 @@ function Sessions({ limited }: { limited: boolean }) {
                   <Text style={[styles.resumeSub, { color: c.onPrimary }]}>{resumeLeft.toLocaleString('en-US')} left</Text>
                 </View>
                 <Icon name="chevron.right" size={15} color={c.onPrimary} />
+              </Pressable>
+            )}
+            {rows.length > 0 && (
+              <Pressable
+                onPress={() => router.push('/smart')}
+                accessibilityRole="button"
+                accessibilityLabel={`Smart Clear. ${smartSub}`}
+                style={({ pressed }) => [styles.smart, { backgroundColor: c.card, opacity: pressed ? 0.7 : 1 }]}>
+                <View style={[styles.smartIcon, { backgroundColor: c.photoBg }]}>
+                  <Icon name="sparkles" size={20} color={c.text} />
+                </View>
+                <View style={{ flex: 1, gap: 2 }}>
+                  <Text style={[styles.resumeTitle, { color: c.text }]}>Smart Clear</Text>
+                  <Text style={[styles.smartSub, { color: c.muted }]}>{smartSub}</Text>
+                </View>
+                <Icon name="chevron.right" size={13} color={c.muted} />
               </Pressable>
             )}
             {allSorted && (
@@ -298,7 +326,7 @@ function keysOf(r: Row): string[] {
   return r.kind === 'head' ? [`h${r.title}`] : r.kind === 'fold' ? ['fold'] : r.kind === 'row' ? [r.t.s.key] : r.tiles.map(t => t.s.key);
 }
 
-type Tile = { s: Session; name: string; done: number; locked: boolean; cover: string | undefined };
+type Tile = { s: Session; name: string; done: number; cover: string | undefined };
 
 /** A photo that stands for the session: from the middle of the month, not a screenshot if there is a choice. */
 function coverOf(s: Session, byId: ReadonlyMap<string, Item>): string | undefined {
@@ -378,13 +406,13 @@ function SessionTile({ t, byId, width, onPress }: { t: Tile; byId: ReadonlyMap<s
     <Pressable
       onPress={onPress}
       accessibilityRole="button"
-      accessibilityLabel={`${t.s.title}, ${sub.text}${t.locked ? ', needs Unlimited' : ''}`}
+      accessibilityLabel={`${t.s.title}, ${sub.text}`}
       style={({ pressed }) => ({ width, opacity: pressed ? 0.75 : 1 })}>
       <View>
         <Cover id={t.cover} size={width} radius={12} />
-        {(sub.finished || t.locked) && (
-          <View style={[styles.badge, { backgroundColor: sub.finished ? c.keep : 'rgba(0,0,0,0.55)' }]}>
-            <Icon name={sub.finished ? 'checkmark' : 'lock.fill'} size={13} color="#FFFFFF" />
+        {sub.finished && (
+          <View style={[styles.badge, { backgroundColor: c.keep }]}>
+            <Icon name="checkmark" size={13} color="#FFFFFF" />
           </View>
         )}
       </View>
@@ -409,7 +437,7 @@ function QuickCard({ t, byId, width, onPress }: { t: Tile; byId: ReadonlyMap<str
     <Pressable
       onPress={onPress}
       accessibilityRole="button"
-      accessibilityLabel={`${t.s.title}, ${sub.text}${t.locked ? ', needs Unlimited' : ''}`}
+      accessibilityLabel={`${t.s.title}, ${sub.text}`}
       style={({ pressed }) => [styles.quick, { width, backgroundColor: c.card, opacity: pressed ? 0.7 : 1 }]}>
       <Cover id={t.cover} size={44} radius={8} />
       <View style={{ flex: 1, gap: 2 }}>
@@ -421,7 +449,6 @@ function QuickCard({ t, byId, width, onPress }: { t: Tile; byId: ReadonlyMap<str
         </Text>
         <Progress sub={sub} started={t.done > 0} />
       </View>
-      {t.locked && <Icon name="lock.fill" size={13} color={c.muted} />}
     </Pressable>
   );
 }
@@ -433,7 +460,7 @@ function SessionRow({ t, byId, onPress }: { t: Tile; byId: ReadonlyMap<string, I
     <Pressable
       onPress={onPress}
       accessibilityRole="button"
-      accessibilityLabel={`${t.s.title}, ${sub.text}${t.locked ? ', needs Unlimited' : ''}`}
+      accessibilityLabel={`${t.s.title}, ${sub.text}`}
       style={({ pressed }) => [styles.row, { opacity: pressed ? 0.6 : 1 }]}>
       <View>
         <Cover id={t.cover} size={60} radius={10} />
@@ -451,7 +478,7 @@ function SessionRow({ t, byId, onPress }: { t: Tile; byId: ReadonlyMap<string, I
           </Text>
           <Progress sub={sub} started={t.done > 0} />
         </View>
-        <Icon name={t.locked ? 'lock.fill' : 'chevron.right'} size={t.locked ? 15 : 13} color={c.muted} />
+        <Icon name="chevron.right" size={13} color={c.muted} />
       </View>
     </Pressable>
   );
@@ -464,6 +491,9 @@ const styles = StyleSheet.create({
   resume: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 64, paddingHorizontal: 16, paddingVertical: 12, borderRadius: 14 },
   resumeTitle: { fontSize: 17, fontWeight: '600' },
   resumeSub: { fontSize: 15, opacity: 0.85 },
+  smart: { flexDirection: 'row', alignItems: 'center', gap: 14, minHeight: 64, paddingHorizontal: 14, paddingVertical: 12, borderRadius: 14 },
+  smartIcon: { width: 40, height: 40, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  smartSub: { fontSize: 15, fontVariant: ['tabular-nums'] },
   head: { fontSize: 20, fontWeight: '600', letterSpacing: 0.2, marginBottom: 12 },
   pair: { flexDirection: 'row', gap: GAP, marginBottom: 18 },
   tileTitle: { fontSize: 16, fontWeight: '600', marginTop: 6 },

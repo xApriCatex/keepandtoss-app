@@ -49,7 +49,7 @@ export default function Unlock() {
 
   const lines: [string, string][] = [
     ['Swipe as much as you like', `No daily limit of ${FREE_PER_DAY}.`],
-    ['Quick sorts', 'Go straight through your screenshots, or your videos from longest to shortest.'],
+    ['Smart Clear without the daily limit', 'Bin whole sets of similar shots, blurry and dark photos in one go.'],
     ['Pay once, keep it', 'No subscription. Restore it on any iPhone signed in to the same Apple Account.'],
   ];
 
