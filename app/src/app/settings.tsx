@@ -102,6 +102,7 @@ function Row({
   danger?: boolean;
 }) {
   const c = useColors();
+  const name = value ? `${label}, ${value}` : label;
   const body = (
     <>
       <Text style={[styles.label, { color: danger ? c.toss : c.text }]}>{label}</Text>
@@ -119,7 +120,7 @@ function Row({
     <Pressable
       onPress={onPress}
       accessibilityRole="button"
-      accessibilityLabel={value ? `${label}, ${value}` : label}
+      accessibilityLabel={name}
       style={({ pressed }) => [styles.row, { borderBottomColor: c.line, opacity: pressed ? 0.6 : 1 }]}>
       {body}
     </Pressable>

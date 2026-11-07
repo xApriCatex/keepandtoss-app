@@ -6,7 +6,8 @@ const mockFiles: Record<string, string> = {};
 jest.mock('../library', () => ({
   checkAccess: async () => 'all',
   askAccess: async () => 'all',
-  loadItems: async () => [],
+  loadItems: async () =>
+    ['a', 'b', 'c', 'z'].map(id => ({ id, time: 1_700_000_000_000, video: false, duration: null, screenshot: false })),
   deleteItems: async () => 'deleted',
   onLibraryChange: () => () => {},
 }));
