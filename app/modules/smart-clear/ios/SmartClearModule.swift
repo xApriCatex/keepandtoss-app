@@ -27,6 +27,18 @@ private let SESSION_MS: Double = 10 * 60_000
 private let NEIGHBOURS = 40
 private let BIG_BUCKET = 300
 private let SAVE_SECONDS: Double = 15
+// A library that would produce more pairs than this stops adding them (and says so in the report), never runs out of memory.
+private let PAIR_BUDGET = 200_000
+
+/// A face pass that ran; quality is nil when there was no face.
+private struct Face {
+  let quality: Double?
+}
+
+private enum ScanStop: Error {
+  case cancelled
+  case hot
+}
 
 public class SmartClearModule: Module {
   public func definition() -> ModuleDefinition {
@@ -70,6 +82,8 @@ private struct Entry: Codable {
   var faceDone: Bool?
   var face: Double?
   var edited: Bool?
+  /// 0 = no prints, 1 = prints, 2 = prints and aesthetics (what the iOS that measured it could do).
+  var caps: Int?
 }
 
 private struct CacheFile: Codable {
@@ -209,11 +223,11 @@ final class SmartScanner {
     entries = entries.filter { live.contains($0.key) }
     cloud = []
     ms["metadata"] = Int(Date().timeIntervalSince(t) * 1000)
-    progress("metadata", metas.count, metas.count, force: true, finished: true)
     var valid = Set<String>()
-    for m in metas where entries[m.id]?.mod == m.mod { valid.insert(m.id) }
+    for m in metas where isCurrent(entries[m.id], m) { valid.insert(m.id) }
     var pairs = previousPairs(valid: valid)
     publish(metas, pairs: pairs, report: report, ms: ms)
+    progress("metadata", metas.count, metas.count, force: true, finished: true)
 
     // Compare.
     t = Date()
@@ -225,7 +239,7 @@ final class SmartScanner {
     var lastSave = Date()
     for (i, m) in stills.enumerated() {
       if isCancelled() { saveCache(); return "cancelled" }
-      if let e = entries[m.id], e.rev == REV, e.mod == m.mod, e.sharp != nil {
+      if let e = entries[m.id], isCurrent(e, m), e.sharp != nil, e.edited != nil, (e.caps ?? 0) >= capsLevel() {
         cached += 1
       } else {
         let obs = autoreleasepool { measure(m) }
@@ -251,10 +265,19 @@ final class SmartScanner {
     // Pairs.
     t = Date()
     syncPrints()
-    pairs = computePairs(stills)
+    do {
+      let found = try computePairs(stills)
+      pairs = found.pairs
+      if found.truncated { report["pairsTruncated"] = true }
+      if found.bucketCapped { report["copySearchCapped"] = true }
+    } catch ScanStop.hot {
+      return "hot"
+    } catch {
+      return "cancelled"
+    }
     ms["pairs"] = Int(Date().timeIntervalSince(t) * 1000)
-    progress("compare", stills.count, stills.count, force: true, finished: true)
     publish(metas, pairs: pairs, report: report, ms: ms)
+    progress("compare", stills.count, stills.count, force: true, finished: true)
 
     // Faces and edits, for set and burst members only.
     t = Date()
@@ -269,9 +292,10 @@ final class SmartScanner {
       if isCancelled() { saveCache(); return "cancelled" }
       if var e = entries[m.id], e.faceDone != true {
         autoreleasepool {
-          e.edited = PHAssetResource.assetResources(for: m.asset).contains { $0.type == .adjustmentData }
-          if let cg = thumbnail(m.asset) { e.face = bestFace(cg) }
-          e.faceDone = true
+          if let cg = thumbnail(m.asset).image, let f = bestFace(cg) {
+            e.face = f.quality
+            e.faceDone = true
+          }
         }
         entries[m.id] = e
       }
@@ -300,8 +324,8 @@ final class SmartScanner {
     report["parity"] = ["checked": parity.count, "maxDiff": Double(parity.max() ?? 0)]
     report["memoryMB"] = footprintMB()
     report["thermal"] = thermalName()
-    progress("faces", todo.count, todo.count, force: true, finished: true)
     publish(metas, pairs: pairs, report: report, ms: ms)
+    progress("faces", todo.count, todo.count, force: true, finished: true)
     return "done"
   }
 
@@ -362,14 +386,20 @@ final class SmartScanner {
 
   /// Measures one photo and stores the result. Returns its feature print (for the parity check), if any.
   private func measure(_ m: Meta) -> VNFeaturePrintObservation? {
-    guard let cg = thumbnail(m.asset) else {
-      // Only in iCloud: not downloaded, never guessed from a blurry preview.
-      cloud.insert(m.id)
+    let thumb = thumbnail(m.asset)
+    guard let cg = thumb.image else {
+      // Only in iCloud: not downloaded, never guessed from a blurry preview. Any other failure is just unmeasured.
+      if thumb.inCloud { cloud.insert(m.id) }
       entries[m.id] = nil
       return nil
     }
-    guard let g = gray(cg) else { return nil }
+    guard let g = gray(cg) else {
+      entries[m.id] = nil
+      return nil
+    }
     var e = Entry(mod: m.mod, rev: REV)
+    e.caps = capsLevel()
+    e.edited = PHAssetResource.assetResources(for: m.asset).contains { $0.type == .adjustmentData }
     e.sharp = sharpness(g.buf, g.w, g.h)
     let (mean, peak) = brightness(g.buf)
     e.luma = mean
@@ -402,7 +432,7 @@ final class SmartScanner {
     return obs
   }
 
-  private func thumbnail(_ a: PHAsset) -> CGImage? {
+  private func thumbnail(_ a: PHAsset) -> (image: CGImage?, inCloud: Bool) {
     let o = PHImageRequestOptions()
     o.isSynchronous = true
     o.deliveryMode = .highQualityFormat
@@ -410,24 +440,26 @@ final class SmartScanner {
     o.resizeMode = .exact
     o.version = .current
     var out: UIImage?
+    var inCloud = false
     PHImageManager.default().requestImage(
       for: a, targetSize: CGSize(width: THUMB, height: THUMB), contentMode: .aspectFit, options: o
     ) { img, info in
+      if (info?[PHImageResultIsInCloudKey] as? Bool) == true { inCloud = true }
       if let degraded = info?[PHImageResultIsDegradedKey] as? Bool, degraded { return }
       out = img
     }
-    guard let img = out else { return nil }
+    guard let img = out else { return (nil, inCloud) }
     // Upright, at most 360 px on the long side, at scale 1, so every photo is measured on the same grid.
     let pw = img.size.width * img.scale
     let ph = img.size.height * img.scale
-    guard pw >= 8, ph >= 8 else { return nil }
+    guard pw >= 8, ph >= 8 else { return (nil, false) }
     let k = min(1, THUMB / max(pw, ph))
     let size = CGSize(width: max(8, (pw * k).rounded()), height: max(8, (ph * k).rounded()))
     let fmt = UIGraphicsImageRendererFormat()
     fmt.scale = 1
     fmt.opaque = true
     let r = UIGraphicsImageRenderer(size: size, format: fmt)
-    return r.image { _ in img.draw(in: CGRect(origin: .zero, size: size)) }.cgImage
+    return (r.image { _ in img.draw(in: CGRect(origin: .zero, size: size)) }.cgImage, false)
   }
 
   private func gray(_ cg: CGImage) -> (buf: [UInt8], w: Int, h: Int)? {
@@ -535,12 +567,23 @@ final class SmartScanner {
     return String(format: "%016llx", bits)
   }
 
-  private func bestFace(_ cg: CGImage) -> Double? {
+  private func bestFace(_ cg: CGImage) -> Face? {
     let req = VNDetectFaceCaptureQualityRequest()
     let handler = VNImageRequestHandler(cgImage: cg, options: [:])
     guard (try? handler.perform([req])) != nil else { return nil }
-    let q = (req.results ?? []).compactMap { $0.faceCaptureQuality?.doubleValue }.max()
-    return q.flatMap { $0.isFinite ? ($0 * 10000).rounded() / 10000 : nil }
+    // Float? in Swift (NSNumber in Objective-C); going through the text form compiles against either.
+    let q = (req.results ?? []).compactMap { $0.faceCaptureQuality.flatMap { Double("\($0)") } }.max()
+    return Face(quality: q.flatMap { $0.isFinite ? ($0 * 10000).rounded() / 10000 : nil })
+  }
+
+  private func capsLevel() -> Int {
+    aestheticsSupported() ? 2 : printsSupported() ? 1 : 0
+  }
+
+  /// Scores still belong to this photo: same measuring code, and the photo has not been edited since.
+  private func isCurrent(_ e: Entry?, _ m: Meta) -> Bool {
+    guard let e = e else { return false }
+    return e.rev == REV && e.mod == m.mod
   }
 
   private func printsSupported() -> Bool {
@@ -558,7 +601,7 @@ final class SmartScanner {
     let box = Box<(Float, Bool)?>(nil)
     let image = Box(cg)
     let sem = DispatchSemaphore(value: 0)
-    Task.detached {
+    let task = Task.detached {
       defer { sem.signal() }
       let req = CalculateImageAestheticsScoresRequest()
       if let r = try? await req.perform(on: image.value) {
@@ -566,7 +609,10 @@ final class SmartScanner {
       }
     }
     // The scan runs on its own queue, never on Swift's task pool, so waiting here cannot starve the task.
-    if sem.wait(timeout: .now() + 10) == .timedOut { return nil }
+    if sem.wait(timeout: .now() + 10) == .timedOut {
+      task.cancel()
+      return nil
+    }
     return box.value
   }
 
@@ -585,15 +631,15 @@ final class SmartScanner {
 
   // ---- pairs ----
 
-  private func computePairs(_ stills: [Meta]) -> [[Any]] {
-    guard let prints = try? Data(contentsOf: printsURL, options: .alwaysMapped) else { return [] }
+  private func computePairs(_ stills: [Meta]) throws -> (pairs: [[Any]], truncated: Bool, bucketCapped: Bool) {
+    guard let prints = try? Data(contentsOf: printsURL, options: .alwaysMapped) else { return ([], false, false) }
     let fileSlots = prints.count / PRINT_BYTES
     var ids: [String] = []
     var times: [Double] = []
     var slots: [Int] = []
     var hashes: [UInt64?] = []
     for m in stills {
-      guard let e = entries[m.id], let s = e.slot, s < fileSlots else { continue }
+      guard let e = entries[m.id], isCurrent(e, m), let s = e.slot, s < fileSlots else { continue }
       ids.append(m.id)
       times.append(m.time)
       slots.append(s)
@@ -602,10 +648,20 @@ final class SmartScanner {
     let n = ids.count
     var seen = Set<Int64>()
     var out: [[Any]] = []
+    var truncated = false
+    var bucketCapped = false
+    var steps = 0
 
-    prints.withUnsafeBytes { raw in
+    try prints.withUnsafeBytes { (raw: UnsafeRawBufferPointer) throws -> Void in
       let f = raw.bindMemory(to: Float.self)
       guard let base = f.baseAddress else { return }
+      // Checked every few thousand comparisons: Stop, going to the background and a hot phone all end the pass.
+      func check() throws {
+        steps += 1
+        if steps & 4095 != 0 { return }
+        if isCancelled() { throw ScanStop.cancelled }
+        if pace() == "hot" { throw ScanStop.hot }
+      }
       func dist(_ i: Int, _ j: Int) -> Float {
         var d: Float = 0
         vDSP_distancesq(
@@ -615,6 +671,10 @@ final class SmartScanner {
       func add(_ i: Int, _ j: Int, _ d: Float) {
         let a = min(i, j)
         let b = max(i, j)
+        if out.count >= PAIR_BUDGET {
+          truncated = true
+          return
+        }
         if seen.insert(Int64(a) * Int64(n) + Int64(b)).inserted {
           out.append([ids[a], ids[b], (Double(d) * 10000).rounded() / 10000])
         }
@@ -624,6 +684,7 @@ final class SmartScanner {
       for i in 0..<n where times[i] > 0 {
         var j = i + 1
         while j < n && j <= i + NEIGHBOURS && times[j] - times[i] <= SESSION_MS {
+          try check()
           let d = dist(i, j)
           if d <= SIMILAR { add(i, j, d) }
           j += 1
@@ -643,9 +704,11 @@ final class SmartScanner {
       for (_, list) in buckets where list.count > 1 {
         // A huge bucket (hundreds of all-black pocket shots) is only compared near each photo in time.
         let reach = list.count > BIG_BUCKET ? NEIGHBOURS : list.count
+        if list.count > BIG_BUCKET { bucketCapped = true }
         for x in 0..<list.count {
           var y = x + 1
           while y < list.count && y <= x + reach {
+            try check()
             let i = list[x]
             let j = list[y]
             if let hi = hashes[i], let hj = hashes[j], (hi ^ hj).nonzeroBitCount <= COPY_BITS {
@@ -657,7 +720,7 @@ final class SmartScanner {
         }
       }
     }
-    return out
+    return (out, truncated, bucketCapped)
   }
 
   /// Pairs from the last finished scan, minus photos that changed or went: shown while the new scan runs.
@@ -685,7 +748,7 @@ final class SmartScanner {
         s["burst"] = b
         s["burstPick"] = m.burstPick
       }
-      if let e = entries[m.id], e.rev == REV {
+      if let e = entries[m.id], isCurrent(e, m) {
         if let v = e.sharp { s["sharp"] = v }
         if let v = e.luma { s["luma"] = v }
         if let v = e.peak { s["peak"] = v }
@@ -772,7 +835,13 @@ final class SmartScanner {
   private func appendPrint(_ data: Data) -> Int? {
     guard let h = printHandle else { return nil }
     // A full phone: no print for this photo (it is left out of the sets), never a crash.
-    guard (try? h.write(contentsOf: data)) != nil else { return nil }
+    do {
+      try h.write(contentsOf: data)
+    } catch {
+      // Part of the slot may be on disk: stop appending; the next scan truncates the file to whole slots.
+      closePrints()
+      return nil
+    }
     printSlots += 1
     return printSlots - 1
   }
@@ -789,11 +858,13 @@ final class SmartScanner {
 
   /// The prints are on disk before the cache that points at them, so a crash never leaves a slot pointing at nothing.
   private func saveCache(pairs: [[Any]]? = nil) {
+    try? writeCache(pairs: pairs)
+  }
+
+  private func writeCache(pairs: [[Any]]? = nil) throws {
     syncPrints()
     let c = CacheFile(v: 1, rev: REV, prints: printsName, entries: entries)
-    if let data = try? JSONEncoder().encode(c) {
-      try? data.write(to: cacheURL, options: .atomic)
-    }
+    try JSONEncoder().encode(c).write(to: cacheURL, options: .atomic)
     if let p = pairs, let data = try? JSONSerialization.data(withJSONObject: p) {
       try? data.write(to: dir.appendingPathComponent("pairs.json"), options: .atomic)
       savedPairs = p
@@ -827,11 +898,22 @@ final class SmartScanner {
     guard (try? fresh.write(to: dir.appendingPathComponent(newName), options: .atomic)) != nil else { return }
     closePrints()
     let oldURL = printsURL
+    let oldName = printsName
+    let oldEntries = entries
+    let oldSlots = printSlots
     printsName = newName
     entries = remapped
     printSlots = next
-    saveCache()
-    try? FileManager.default.removeItem(at: oldURL)
+    do {
+      try writeCache()
+      try? FileManager.default.removeItem(at: oldURL)
+    } catch {
+      // The cache on disk still points at the old file: keep using it and drop the new one.
+      try? FileManager.default.removeItem(at: dir.appendingPathComponent(newName))
+      printsName = oldName
+      entries = oldEntries
+      printSlots = oldSlots
+    }
     printHandle = try? FileHandle(forWritingTo: printsURL)
     _ = try? printHandle?.seekToEnd()
   }

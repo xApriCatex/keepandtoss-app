@@ -126,6 +126,11 @@ export default function SmartClear() {
             {results.cloud === 1 ? 'it wasn’t' : 'they weren’t'} checked.
           </Text>
         )}
+        {report?.pairsTruncated === true && (
+          <Text style={[styles.footText, { color: c.muted }]}>
+            There were too many look-alike photos to list every set. Clear some and the next scan finds the rest.
+          </Text>
+        )}
         <Text style={[styles.footText, { color: c.muted }]}>
           Sizes are estimates. Your favourites are never suggested. Everything is checked on your iPhone; nothing is
           uploaded.
