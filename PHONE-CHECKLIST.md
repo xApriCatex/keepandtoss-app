@@ -21,9 +21,28 @@ TestFlight purchases are free sandbox purchases.
 - [ ] Delete again and allow: the bin empties; the photos are in Photos > Recently Deleted.
 - [ ] If you have photos only in iCloud (old ones): their preview loads, or says it could not, without freezing.
 
+## Smart Clear (new in 1.1, about 10 minutes)
+- [ ] Home: the Smart Clear card. Tap it: the scan starts and shows how far it has got. Leave it running, lock the
+      phone for a minute, come back: it carries on (or picks up where it stopped) without starting over.
+- [ ] Press Stop part-way, then start again: it does not redo what it already looked at.
+- [ ] When it finishes: piles with counts and "about" sizes. Nothing says NaN, 0 MB for big videos, or looks wrong.
+- [ ] Similar shots: open a few sets. Is the one marked Keep really the best of each? (Say which sets got it wrong:
+      this is the one thing only your photos can tell.) Your favourites and photos you edited are never on Bin.
+- [ ] Tap a photo to flip Bin/Keep; press and hold one to see it big. Press "Bin N, keep M": the set goes, the next
+      one comes. Undo brings it back.
+- [ ] Bursts: the frame you picked in Photos is kept. Blurry and Dark: open them and check nothing you love is there
+      (portrait-mode photos should not appear as blurry).
+- [ ] Open the bin: everything Smart Clear binned is there; delete as usual.
+- [ ] On a big library: the phone does not get hot or slow. If it does, say roughly how many photos you have.
+- [ ] Press and hold the grey "Checked N of N photos" line at the bottom of the Smart Clear list for a second: the Scan report opens. Screenshot it
+      and send it to Claude (timings and counts, nothing private).
+- [ ] Largest text size: on a set, the Bin/Skip/Keep all buttons stack under the photos instead of covering them.
+- [ ] VoiceOver: on a set it reads each photo as "Bin" or "Keep" with the reason, and says when the next set opens.
+- [ ] Dark mode: the red and green labels and the red button are easy to read.
+
 ## Free limit and Unlimited (sandbox, no real charge)
 - [ ] Settings (gear) > Get Unlimited: the sheet shows $4.99 once, not a subscription.
-- [ ] Buy it (sandbox sign-in if asked). Quick sorts open: Screenshots, and Videos longest first.
+- [ ] Buy it (sandbox sign-in if asked): the daily limit is gone, in swiping and in Smart Clear.
 - [ ] Delete the app, reinstall from TestFlight, Settings > Restore purchase: Unlimited comes back.
 
 ## Now and then

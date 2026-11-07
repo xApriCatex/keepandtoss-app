@@ -1,4 +1,4 @@
-// Home: the sessions (months, plus the Unlimited extras), how far each has got, and the bin.
+// Home: the sessions (months, plus the Quick sorts), how far each has got, and the bin.
 import { useEffect, useRef, useState } from 'react';
 import { Image } from 'expo-image';
 import { useRouter } from 'expo-router';

@@ -1,4 +1,4 @@
-// Pure logic: turns the photo list into sessions (months, plus the Unlimited extras) and works out what is left to sort.
+// Pure logic: turns the photo list into sessions (months, plus the Quick sorts) and works out what is left to sort.
 
 export type Item = {
   id: string;
