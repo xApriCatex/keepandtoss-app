@@ -14,8 +14,18 @@ readText('view')
   })
   .catch(() => {});
 
+// Called just before the view changes, while the old layout is still on screen, so Home can note its place.
+const before = new Set<() => void>();
+export function onBeforeView(fn: () => void): () => void {
+  before.add(fn);
+  return () => {
+    before.delete(fn);
+  };
+}
+
 export function setView(v: View, save = true) {
   if (v === view) return;
+  before.forEach(f => f());
   view = v;
   listeners.forEach(l => l());
   if (save) writeText('view', v).catch(() => {});

@@ -1,14 +1,16 @@
 // Home: the sessions (months, plus the Quick sorts), how far each has got, and the bin.
-import { useEffect, useRef, useState } from 'react';
+import { type ComponentRef, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Image } from 'expo-image';
 import { useRouter } from 'expo-router';
-import { FlatList, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { useHeaderHeight } from 'expo-router/react-navigation';
+import { Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { homeSections, type HomeTile } from '@/lib/home';
 import { chooseMore, imageUri } from '@/lib/library';
 import { useAnnounce } from '@/ui/announce';
-import { setShowSorted, useLast, useShowSorted, useView } from '@/lib/viewPref';
+import { pickAnchor, targetFor, type Anchor, type Placed } from '@/lib/place';
+import { onBeforeView, setShowSorted, useLast, useShowSorted, useView } from '@/lib/viewPref';
 import { countOf, progress, type Item, type Session } from '@/lib/sessions';
 import { dismissMarksNotice, reload, retrySave, useSessions, useStore } from '@/lib/store';
 import { useScan } from '@/lib/smartclear/scanner';
@@ -67,7 +69,7 @@ function Sessions({ limited }: { limited: boolean }) {
 
   const chosen = useView();
   const showSorted = useShowSorted();
-  const { width: screen, fontScale } = useWindowDimensions();
+  const { width: screen, height: screenH, fontScale } = useWindowDimensions();
   // At the accessibility text sizes two tiles side by side cannot fit their names: use the list.
   const view = fontScale >= 1.35 ? 'list' : chosen;
   const tileW = Math.floor((Math.min(screen, 700) - PAD * 2 - GAP) / 2);
@@ -97,28 +99,86 @@ function Sessions({ limited }: { limited: boolean }) {
   }
   const allSorted = sorted.length > 0 && groups.length === 0;
 
-  // Switching views keeps the session at the top of the screen in view.
-  const list = useRef<FlatList<Row>>(null);
-  const topKey = useRef<string | null>(null);
+  // Switching views keeps the place (lib/place.ts): the set at the top of the screen is noted just before the
+  // switch and, once the new layout is measured, put back at the same height in one step. Every row is laid out
+  // (one per month, so few), which means there is always a measured row to scroll to; no timers, no retries.
+  const root = useRef<Host>(null);
+  const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
+  const content = useRef<Host>(null);
+  const els = useRef(new Map<string, { el: Host; keys: string[] }>());
+  const keep = (id: string, r: Row, el: Host | null) => {
+    if (el && r.kind !== 'head' && r.kind !== 'fold') els.current.set(id, { el, keys: keysOf(r) });
+    else els.current.delete(id);
+  };
+  const scrollY = useRef<number | null>(null);
+  const viewH = useRef(0);
+  const anchor = useRef<(Anchor & { inset: number }) | null>(null);
+  const pending = useRef<{ y: number; at: number } | null>(null);
   const shown = useRef(view);
-  const retries = useRef(0);
-  const atTop = useRef(true);
+  const headerH = useHeaderHeight();
+  const headerNow = useRef(headerH);
   useEffect(() => {
+    headerNow.current = headerH;
+  }, [headerH]);
+  const bottomInset = Platform.OS === 'ios' ? insets.bottom : 0;
+
+  useEffect(
+    () =>
+      onBeforeView(() => {
+        anchor.current = null;
+        const box = content.current && rect(content.current);
+        // Never scrolled since it opened: it is at the top, and stays there.
+        if (!box || scrollY.current === null) return;
+        // How much of the list sits under the header bar (iOS 26 draws the list behind it).
+        const inset = root.current ? Math.max(0, headerNow.current - rect(root.current).top) : 0;
+        const placed: Placed[] = [];
+        for (const { el, keys } of els.current.values()) placed.push({ key: keys[0], y: rect(el).top - box.top });
+        const a = pickAnchor(placed, scrollY.current, inset);
+        anchor.current = a && { ...a, inset };
+      }),
+    [],
+  );
+
+  // Covers load only within a few screens of where the list is, so a library of many years stays light. This
+  // never changes a row's size, so it cannot move anything.
+  const [band, setBand] = useState(0);
+  const bandNow = useRef(0);
+  const moveBand = (y: number) => {
+    const b = Math.round(y / screenH);
+    if (b === bandNow.current) return;
+    bandNow.current = b;
+    setBand(b);
+  };
+  const tops: number[] = [];
+  let run = 250;
+  for (const r of rows) {
+    tops.push(run);
+    run += roughHeight(r, tileW, fontScale);
+  }
+  const near = (i: number) => Math.abs(tops[i] - band * screenH) <= screenH * 4;
+
+  useLayoutEffect(() => {
+    const a = anchor.current;
+    anchor.current = null;
     if (shown.current === view) return;
     shown.current = view;
-    retries.current = 0;
-    // At the top of the list, stay there: jumping to the first set would hide the lines above it.
-    if (atTop.current) return;
-    const key = topKey.current;
-    const index = key ? rows.findIndex(r => keysOf(r).includes(key)) : -1;
-    if (index <= 0) return;
-    // Rows above it settle their real heights only once drawn, so land again after they have.
-    const go = () => list.current?.scrollToIndex({ index, animated: false, viewPosition: 0 });
-    requestAnimationFrame(go);
-    // Not cleared on re-render: this effect runs after every render, which would cancel them at once.
-    setTimeout(go, 200);
-    setTimeout(go, 450);
-  });
+    const box = content.current && rect(content.current);
+    if (!a || !box) return;
+    let row: Host | undefined;
+    for (const { el, keys } of els.current.values()) {
+      if (keys.includes(a.key)) {
+        row = el;
+        break;
+      }
+    }
+    if (!row) return;
+    const y = targetFor(rect(row).top - box.top, a.delta, -a.inset, box.height - viewH.current + bottomInset);
+    scroll.current?.scrollTo({ y, animated: false });
+    scrollY.current = y;
+    pending.current = { y, at: Date.now() };
+    moveBand(y);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs when the view (or the choice behind it) changes
+  }, [view, chosen]);
 
   // Where to pick up: the set last being sorted, if it is still unfinished.
   const lastSession = sessions.find(s => s.key === lastKey && !s.extra);
@@ -141,25 +201,32 @@ function Sessions({ limited }: { limited: boolean }) {
   };
 
   return (
-    <View style={{ flex: 1, backgroundColor: c.bg }}>
-      <FlatList
+    <View ref={root} collapsable={false} style={{ flex: 1, backgroundColor: c.bg }}>
+      <ScrollView
         contentInsetAdjustmentBehavior="automatic"
-        ref={list}
-        data={rows}
-        keyExtractor={r => `${r.kind}:${keysOf(r)[0]}`}
-        onViewableItemsChanged={({ viewableItems }) => {
-          atTop.current = viewableItems.some(v => v.index === 0);
-          const top = viewableItems.find(v => (v.item as Row).kind !== 'head');
-          if (top) topKey.current = keysOf(top.item as Row)[0];
+        ref={scroll}
+        scrollEventThrottle={16}
+        onScroll={e => {
+          scrollY.current = e.nativeEvent.contentOffset.y;
+          moveBand(e.nativeEvent.contentOffset.y);
         }}
-        onScrollToIndexFailed={e => {
-          // The row is not laid out yet: jump near it, then land on it once it is.
-          list.current?.scrollToOffset({ offset: e.averageItemLength * e.index, animated: false });
-          if (retries.current++ < 8)
-            setTimeout(() => list.current?.scrollToIndex({ index: e.index, animated: false, viewPosition: 0 }), 120);
+        onScrollBeginDrag={() => {
+          pending.current = null;
         }}
-        contentContainerStyle={{ paddingHorizontal: PAD, width: '100%', maxWidth: 700 + PAD * 2, alignSelf: 'center', paddingBottom: bin ? barH + 16 : insets.bottom + 24 }}
-        ListHeaderComponent={
+        onLayout={e => {
+          viewH.current = e.nativeEvent.layout.height;
+        }}
+        onContentSizeChange={() => {
+          // The new layout's size reaching the scroll view just after a switch: land on the same spot once more,
+          // in case the first scroll arrived before the size did. Tied to that one event, not to a clock.
+          const p = pending.current;
+          pending.current = null;
+          if (p && Date.now() - p.at < 600) scroll.current?.scrollTo({ y: p.y, animated: false });
+        }}>
+        <View
+          ref={content}
+          collapsable={false}
+          style={{ paddingHorizontal: PAD, width: '100%', maxWidth: 700 + PAD * 2, alignSelf: 'center', paddingBottom: bin ? barH + 16 : insets.bottom + 24 }}>
           <View style={{ gap: 12, paddingTop: 4 }}>
             {marksLocked && (
               <Pressable
@@ -265,9 +332,8 @@ function Sessions({ limited }: { limited: boolean }) {
               </Text>
             )}
           </View>
-        }
-        ListEmptyComponent={
-          loadFailed ? (
+          {rows.length === 0 &&
+          (loadFailed ? (
             <View style={{ alignItems: 'center' }}>
               <Text style={[styles.empty, { color: c.muted }]}>Couldn’t read your photo library.</Text>
               <Pressable
@@ -286,10 +352,10 @@ function Sessions({ limited }: { limited: boolean }) {
                 {limited ? 'Tap "Choose more" above to pick some.' : 'Photos and videos you take will show up here.'}
               </Text>
             </View>
-          )
-        }
-        renderItem={({ item: r }) =>
-          r.kind === 'head' ? (
+          ))}
+          {rows.map((r, i) => (
+          <View key={idOf(r)} collapsable={false} ref={el => keep(idOf(r), r, el)}>
+          {r.kind === 'head' ? (
             <Text style={[styles.head, { color: c.text, marginTop: r.first ? 12 : view === 'grid' ? 6 : 26 }]} accessibilityRole="header">
               {r.title}
             </Text>
@@ -310,22 +376,24 @@ function Sessions({ limited }: { limited: boolean }) {
               <Icon name={r.open ? 'chevron.up' : 'chevron.down'} size={13} color={c.muted} />
             </Pressable>
           ) : r.kind === 'row' ? (
-            <SessionRow t={r.t} byId={byId} onPress={() => open(r.t.s)} />
+            <SessionRow t={r.t} byId={byId} near={near(i)} onPress={() => open(r.t.s)} />
           ) : r.kind === 'quick' ? (
             <View style={styles.pair}>
               {r.tiles.map(t => (
-                <QuickCard key={t.s.key} t={t} byId={byId} width={tileW} onPress={() => open(t.s)} />
+                <QuickCard key={t.s.key} t={t} byId={byId} width={tileW} near={near(i)} onPress={() => open(t.s)} />
               ))}
             </View>
           ) : (
             <View style={styles.pair}>
               {r.tiles.map(t => (
-                <SessionTile key={t.s.key} t={t} byId={byId} width={tileW} onPress={() => open(t.s)} />
+                <SessionTile key={t.s.key} t={t} byId={byId} width={tileW} near={near(i)} onPress={() => open(t.s)} />
               ))}
             </View>
-          )
-        }
-      />
+          )}
+          </View>
+          ))}
+        </View>
+      </ScrollView>
       {bin > 0 && (
         <View
           onLayout={e => setBarH(e.nativeEvent.layout.height)}
@@ -341,6 +409,28 @@ function Sessions({ limited }: { limited: boolean }) {
       )}
     </View>
   );
+}
+
+type Host = ComponentRef<typeof View>;
+
+/** Where an element is on screen, read at once from the layout already worked out (React Native's node API; the
+ *  same call in the browser). */
+function rect(el: Host): { top: number; height: number } {
+  return (el as unknown as { getBoundingClientRect(): { top: number; height: number } }).getBoundingClientRect();
+}
+
+/** A row's own name in the list. */
+function idOf(r: Row): string {
+  return `${r.kind}:${keysOf(r)[0]}`;
+}
+
+/** Roughly how tall a row is, only to decide which covers are near enough to the screen to load. */
+function roughHeight(r: Row, tileW: number, fontScale: number): number {
+  if (r.kind === 'head') return 26 + 26 * fontScale;
+  if (r.kind === 'fold') return 76;
+  if (r.kind === 'row') return Math.max(76, 22 + 46 * fontScale);
+  if (r.kind === 'quick') return Math.max(80, 24 + 40 * fontScale) + 18;
+  return tileW + 34 + 37 * fontScale;
 }
 
 /** The session keys a row shows, to find it again after switching views. */
@@ -402,11 +492,11 @@ function Progress({ sub, started }: { sub: ReturnType<typeof subOf>; started: bo
   );
 }
 
-function Cover({ id, size, radius: r }: { id: string | undefined; size: number; radius: number }) {
+function Cover({ id, size, radius: r, near }: { id: string | undefined; size: number; radius: number; near: boolean }) {
   const c = useColors();
   return (
     <View style={{ width: size, height: size, borderRadius: r, overflow: 'hidden', backgroundColor: c.photoBg }}>
-      {id && (
+      {id && near && (
         <Image
           source={{ uri: imageUri(id) }}
           recyclingKey={id}
@@ -421,7 +511,7 @@ function Cover({ id, size, radius: r }: { id: string | undefined; size: number; 
   );
 }
 
-function SessionTile({ t, byId, width, onPress }: { t: Tile; byId: ReadonlyMap<string, Item>; width: number; onPress: () => void }) {
+function SessionTile({ t, byId, width, near, onPress }: { t: Tile; byId: ReadonlyMap<string, Item>; width: number; near: boolean; onPress: () => void }) {
   const c = useColors();
   const sub = subOf(t, byId);
   return (
@@ -431,7 +521,7 @@ function SessionTile({ t, byId, width, onPress }: { t: Tile; byId: ReadonlyMap<s
       accessibilityLabel={`${t.s.title}, ${sub.text}`}
       style={({ pressed }) => ({ width, opacity: pressed ? 0.75 : 1 })}>
       <View>
-        <Cover id={t.cover} size={width} radius={12} />
+        <Cover id={t.cover} size={width} radius={12} near={near} />
         {sub.finished && (
           <View style={[styles.badge, { backgroundColor: c.keep }]}>
             <Icon name="checkmark" size={13} color={c.onKeep} />
@@ -452,7 +542,7 @@ function SessionTile({ t, byId, width, onPress }: { t: Tile; byId: ReadonlyMap<s
 }
 
 /** Quick sorts in the grid view: a small card with a thumbnail, so they read as tools beside the month albums. */
-function QuickCard({ t, byId, width, onPress }: { t: Tile; byId: ReadonlyMap<string, Item>; width: number; onPress: () => void }) {
+function QuickCard({ t, byId, width, near, onPress }: { t: Tile; byId: ReadonlyMap<string, Item>; width: number; near: boolean; onPress: () => void }) {
   const c = useColors();
   const sub = subOf(t, byId);
   return (
@@ -461,7 +551,7 @@ function QuickCard({ t, byId, width, onPress }: { t: Tile; byId: ReadonlyMap<str
       accessibilityRole="button"
       accessibilityLabel={`${t.s.title}, ${sub.text}`}
       style={({ pressed }) => [styles.quick, { width, backgroundColor: c.card, opacity: pressed ? 0.7 : 1 }]}>
-      <Cover id={t.cover} size={44} radius={8} />
+      <Cover id={t.cover} size={44} radius={8} near={near} />
       <View style={{ flex: 1, gap: 2 }}>
         <Text style={[styles.quickTitle, { color: c.text }]} numberOfLines={2}>
           {t.name}
@@ -475,7 +565,7 @@ function QuickCard({ t, byId, width, onPress }: { t: Tile; byId: ReadonlyMap<str
   );
 }
 
-function SessionRow({ t, byId, onPress }: { t: Tile; byId: ReadonlyMap<string, Item>; onPress: () => void }) {
+function SessionRow({ t, byId, near, onPress }: { t: Tile; byId: ReadonlyMap<string, Item>; near: boolean; onPress: () => void }) {
   const c = useColors();
   const sub = subOf(t, byId);
   return (
@@ -485,7 +575,7 @@ function SessionRow({ t, byId, onPress }: { t: Tile; byId: ReadonlyMap<string, I
       accessibilityLabel={`${t.s.title}, ${sub.text}`}
       style={({ pressed }) => [styles.row, { opacity: pressed ? 0.6 : 1 }]}>
       <View>
-        <Cover id={t.cover} size={60} radius={10} />
+        <Cover id={t.cover} size={60} radius={10} near={near} />
         {sub.finished && (
           <View style={[styles.miniBadge, { backgroundColor: c.keep, borderColor: c.bg }]}>
             <Icon name="checkmark" size={10} color={c.onKeep} />
