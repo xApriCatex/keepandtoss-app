@@ -14,7 +14,7 @@ import Animated, {
 } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
 
-import { imageUri } from '@/lib/library';
+import { usePhoto } from '@/lib/photo';
 import { formatDate, formatDuration, type Item } from '@/lib/sessions';
 
 import { haptic, radius, useColors } from './theme';
@@ -52,6 +52,10 @@ export function SwipeCard({ item, depth, width, enterFrom, onDecide, onLeaving, 
   const depthSV = useSharedValue(depth);
   const [picture, setPicture] = useState<'loading' | 'ok' | 'failed'>('loading');
   const [attempt, setAttempt] = useState(0);
+  const photo = usePhoto(item.id, 2048, attempt);
+  useEffect(() => {
+    if (photo.failed) setPicture('failed');
+  }, [photo.failed]);
 
   useEffect(() => {
     depthSV.set(reduce ? depth : withTiming(depth, { duration: 180 }));
@@ -162,7 +166,7 @@ export function SwipeCard({ item, depth, width, enterFrom, onDecide, onLeaving, 
           <Image
             onLoad={() => setPicture('ok')}
             onError={() => setPicture('failed')}
-            source={{ uri: imageUri(item.id) }}
+            source={photo.uri ? { uri: photo.uri } : null}
             key={attempt}
             recyclingKey={item.id}
             contentFit="contain"

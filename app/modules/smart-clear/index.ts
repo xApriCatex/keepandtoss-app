@@ -12,6 +12,9 @@ type Native = {
   scan(force: boolean): Promise<ScanStatus>;
   cancel(): Promise<void>;
   load(): Promise<Snapshot>;
+  /** Draws one photo into a file at most `px` pixels on its long side and gives the file's address. For the
+   *  burst frames the picture loader cannot reach. Fails if the photo is gone or cannot be read. */
+  frame(id: string, px: number): Promise<string>;
   addListener(event: 'onProgress', cb: (p: Progress) => void): EventSubscription;
 };
 

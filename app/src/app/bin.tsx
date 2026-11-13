@@ -1,18 +1,17 @@
 // The bin: everything tossed, in one grid. Tap one to see it big and keep it after all; one button deletes the rest
 // (iOS asks first).
-import { Image } from 'expo-image';
 import { useRouter } from 'expo-router';
 import { useEffect, useId, useMemo, useState } from 'react';
 import { FlatList, Modal, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { imageUri } from '@/lib/library';
 import { countOf, formatDate, formatDuration, type Item } from '@/lib/sessions';
 import { askIfDue, noteEmptied } from '@/lib/review';
 import { emptyBin, rescue, useStore } from '@/lib/store';
 import { Button } from '@/ui/Button';
 import { useAnnounce } from '@/ui/announce';
 import { LookPhoto } from '@/ui/LookPhoto';
+import { Thumb } from '@/ui/Thumb';
 import { haptic, useColors } from '@/ui/theme';
 
 const COLS = 3;
@@ -100,13 +99,7 @@ export default function Bin() {
               accessibilityLabel={`${what}, ${formatDate(it.time)}`}
               accessibilityHint="Shows it bigger, with a button to keep it"
               style={({ pressed }) => ({ width: size, height: size, opacity: pressed ? 0.6 : 1, backgroundColor: c.photoBg })}>
-              <Image
-                source={{ uri: imageUri(id) }}
-                recyclingKey={id}
-                contentFit="cover"
-                cachePolicy="memory-disk"
-                style={StyleSheet.absoluteFill}
-              />
+              <Thumb id={id} style={StyleSheet.absoluteFill} />
               {it.video && (
                 <View style={styles.badge}>
                   <Text style={styles.badgeText} maxFontSizeMultiplier={1.4}>

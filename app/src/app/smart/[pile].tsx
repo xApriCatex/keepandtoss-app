@@ -1,12 +1,10 @@
 // One Smart Clear set at a time: similar shots, copies or a burst. Every photo but the best is ticked for the bin;
 // tap a photo to change it, press and hold to see it big. One button decides the whole set; Undo takes it back.
-import { Image } from 'expo-image';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AccessibilityInfo, Modal, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { imageUri } from '@/lib/library';
 import { formatDate, formatDuration, photos } from '@/lib/sessions';
 import { isProtected } from '@/lib/smartclear/piles';
 import { useScan } from '@/lib/smartclear/scanner';
@@ -20,6 +18,7 @@ import { Button } from '@/ui/Button';
 import { Icon } from '@/ui/Icon';
 import { useAnnounce } from '@/ui/announce';
 import { LookPhoto } from '@/ui/LookPhoto';
+import { Thumb } from '@/ui/Thumb';
 import { haptic, useColors } from '@/ui/theme';
 
 const GAP = 6;
@@ -376,13 +375,7 @@ function Tile({
           opacity: pressed ? 0.7 : 1,
         },
       ]}>
-      <Image
-        source={{ uri: imageUri(id) }}
-        recyclingKey={id}
-        contentFit="cover"
-        cachePolicy="memory-disk"
-        style={[StyleSheet.absoluteFill, binned && { opacity: 0.55 }]}
-      />
+      <Thumb id={id} style={[StyleSheet.absoluteFill, binned && { opacity: 0.55 }]} />
       <View style={[styles.mark, { backgroundColor: binned ? c.toss : c.keep }]}>
         <Icon name={binned ? 'trash' : 'checkmark'} size={14} color={binned ? c.onToss : c.onKeep} />
         <Text style={[styles.markText, { color: binned ? c.onToss : c.onKeep }]} maxFontSizeMultiplier={2}>

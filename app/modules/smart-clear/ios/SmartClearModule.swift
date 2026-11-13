@@ -64,6 +64,16 @@ public class SmartClearModule: Module {
     AsyncFunction("load") { () -> [String: Any] in
       return SmartScanner.shared.load()
     }
+
+    AsyncFunction("frame") { (id: String, px: Int, promise: Promise) in
+      FrameStore.shared.frame(id: id, px: px) { url in
+        if let url = url {
+          promise.resolve(url)
+        } else {
+          promise.reject("E_FRAME", "That photo could not be read.")
+        }
+      }
+    }
   }
 }
 
@@ -954,6 +964,93 @@ final class SmartScanner {
     case .serious: return "serious"
     case .critical: return "critical"
     @unknown default: return "unknown"
+    }
+  }
+}
+
+// ---- pictures of burst frames ----
+
+/// The app's picture loader finds a photo the way the Photos app lists them: one photo per burst. The other frames
+/// of a burst are drawn here instead, into small files in the cache folder (iOS may clear it; they are remade).
+private final class FrameStore {
+  static let shared = FrameStore()
+
+  private let queue: OperationQueue = {
+    let q = OperationQueue()
+    q.maxConcurrentOperationCount = 3
+    q.qualityOfService = .userInitiated
+    return q
+  }()
+  private let dir: URL
+
+  private init() {
+    let fm = FileManager.default
+    let folder = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+      .appendingPathComponent("SmartClearFrames", isDirectory: true)
+    dir = folder
+    try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
+    // Files not used for a week go, so binned bursts do not leave pictures behind.
+    DispatchQueue.global(qos: .utility).async {
+      let old = Date().addingTimeInterval(-7 * 86_400)
+      let keys: [URLResourceKey] = [.contentModificationDateKey]
+      let files = (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: keys)) ?? []
+      for f in files {
+        let d = (try? f.resourceValues(forKeys: Set(keys)))?.contentModificationDate
+        if let d = d, d < old { try? fm.removeItem(at: f) }
+      }
+    }
+  }
+
+  func frame(id: String, px: Int, done: @escaping (String?) -> Void) {
+    let localId = id.hasPrefix("ph://") ? String(id.dropFirst(5)) : id
+    let side = min(4096, max(64, px))
+    let name = String(localId.map { ($0.isASCII && ($0.isLetter || $0.isNumber)) || $0 == "-" ? $0 : "_" })
+    let folder = dir
+    let file = folder.appendingPathComponent("\(name)-\(side).jpg")
+    queue.addOperation {
+      let fm = FileManager.default
+      if fm.fileExists(atPath: file.path) {
+        try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: file.path)
+        done(file.absoluteString)
+        return
+      }
+      let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+      guard status == .authorized || status == .limited else {
+        done(nil)
+        return
+      }
+      let fo = PHFetchOptions()
+      fo.includeAllBurstAssets = true
+      fo.includeHiddenAssets = true
+      fo.fetchLimit = 1
+      guard let asset = PHAsset.fetchAssets(withLocalIdentifiers: [localId], options: fo).firstObject else {
+        done(nil)
+        return
+      }
+      let o = PHImageRequestOptions()
+      o.isSynchronous = true
+      o.deliveryMode = .highQualityFormat
+      o.isNetworkAccessAllowed = true
+      o.resizeMode = .fast
+      o.version = .current
+      var out: UIImage?
+      PHImageManager.default().requestImage(
+        for: asset, targetSize: CGSize(width: side, height: side), contentMode: .aspectFit, options: o
+      ) { img, info in
+        if let degraded = info?[PHImageResultIsDegradedKey] as? Bool, degraded { return }
+        out = img
+      }
+      guard let img = out, let data = img.jpegData(compressionQuality: 0.85) else {
+        done(nil)
+        return
+      }
+      try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
+      do {
+        try data.write(to: file, options: .atomic)
+        done(file.absoluteString)
+      } catch {
+        done(nil)
+      }
     }
   }
 }

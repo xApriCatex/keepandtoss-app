@@ -108,12 +108,23 @@ export function hiddenItems(scored: readonly Scored[]): Item[] {
     .map(s => ({ id: s.id, time: s.time, video: false, duration: null, screenshot: s.screenshot }));
 }
 
-function apply(snap: Snapshot) {
+/** The scanner names a photo by its bare library id; the photo list (and so everything else here) by "ph://" + id. */
+const listId = (id: string) => (id.startsWith('ph://') ? id : `ph://${id}`);
+
+/** A scan from the phone, renamed to the photo list's ids. */
+export function fromPhone(snap: Snapshot): { scored: Scored[]; pairs: Pair[] } {
+  return {
+    scored: parseScored(snap.scored).map(s => ({ ...s, id: listId(s.id) })),
+    pairs: parsePairs(snap.pairs).map(([a, b, d]) => [listId(a), listId(b), d]),
+  };
+}
+
+function apply(snap: Snapshot, phone = false) {
   if (!snap.scored) return;
-  const scored = parseScored(snap.scored);
+  const { scored, pairs } = phone ? fromPhone(snap) : { scored: parseScored(snap.scored), pairs: parsePairs(snap.pairs) };
   // Only the scanner sees every frame of a burst; hand the store the ones it does not have.
   store.setHidden(hiddenItems(scored));
-  set({ scored, pairs: parsePairs(snap.pairs), report: snap.report ?? null });
+  set({ scored, pairs, report: snap.report ?? null });
 }
 
 // ---- running a scan ----
@@ -159,11 +170,11 @@ async function nativeScan(force: boolean): Promise<ScanState['status']> {
   const sub = native.addListener('onProgress', p => {
     set({ phase: p.phase, done: p.done, total: p.total });
     // Each finished pass shows its piles at once (screenshots and videos after the first second).
-    if (p.finished) native.load().then(apply).catch(() => {});
+    if (p.finished) native.load().then(s => apply(s, true)).catch(() => {});
   });
   try {
     const status = await native.scan(force);
-    apply(await native.load());
+    apply(await native.load(), true);
     if (status === 'cancelled' && !stopped && AppState.currentState !== 'active') resumeOnReturn = true;
     set({ status, phase: null, finishedAt: status === 'done' ? Date.now() : state.finishedAt });
     return status;
