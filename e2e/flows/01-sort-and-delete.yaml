@@ -32,12 +32,24 @@ name: Sort a month and really delete
 - tapOn:
     id: "btn-keep"
 - assertVisible: "2 of 3"
+- extendedWaitUntil:
+    visible:
+      id: "card-ok"
+    timeout: 30000
 - tapOn:
     id: "btn-toss"
 - assertVisible: "3 of 3"
+- extendedWaitUntil:
+    visible:
+      id: "card-ok"
+    timeout: 30000
 - tapOn:
     id: "btn-undo"
 - assertVisible: "2 of 3"
+- extendedWaitUntil:
+    visible:
+      id: "card-ok"
+    timeout: 30000
 - tapOn:
     id: "btn-toss"
 - extendedWaitUntil:
@@ -54,8 +66,13 @@ name: Sort a month and really delete
     visible:
       id: "photo-ok"
     timeout: 30000
+# Every tile, not just the first: none still waiting for its picture, none failed.
+- extendedWaitUntil:
+    notVisible:
+      id: "photo-wait"
+    timeout: 30000
 - assertNotVisible:
-    id: "photo-(wait|failed)"
+    id: "photo-failed"
 - takeScreenshot: 04-bin
 - tapOn: "Delete 2.*"
 # iOS's own question: "Allow Keep & Toss to delete 2 photos?"

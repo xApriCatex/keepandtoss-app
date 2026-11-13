@@ -21,8 +21,13 @@ name: Similar shots, bin and real delete
     visible:
       id: "photo-ok"
     timeout: 30000
+# Every tile, not just the first: none still waiting for its picture, none failed.
+- extendedWaitUntil:
+    notVisible:
+      id: "photo-wait"
+    timeout: 30000
 - assertNotVisible:
-    id: "photo-(wait|failed)"
+    id: "photo-failed"
 - takeScreenshot: 08-similar-set
 - tapOn: "Bin \\d+, keep \\d+"
 - assertVisible: "Undo"
@@ -30,6 +35,16 @@ name: Similar shots, bin and real delete
     while:
       visible: "Bin \\d+, keep \\d+"
     commands:
+      - extendedWaitUntil:
+          visible:
+            id: "photo-ok"
+          timeout: 30000
+      - extendedWaitUntil:
+          notVisible:
+            id: "photo-wait"
+          timeout: 30000
+      - assertNotVisible:
+          id: "photo-failed"
       - tapOn: "Bin \\d+, keep \\d+"
 - extendedWaitUntil:
     visible: "Similar shots: all done"
@@ -47,8 +62,13 @@ name: Similar shots, bin and real delete
     visible:
       id: "photo-ok"
     timeout: 30000
+# Every tile, not just the first: none still waiting for its picture, none failed.
+- extendedWaitUntil:
+    notVisible:
+      id: "photo-wait"
+    timeout: 30000
 - assertNotVisible:
-    id: "photo-(wait|failed)"
+    id: "photo-failed"
 - takeScreenshot: 10-bin-smart
 - tapOn: "Delete \\d+ photos"
 # iOS's own question.

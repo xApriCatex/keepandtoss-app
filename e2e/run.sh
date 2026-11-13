@@ -68,6 +68,7 @@ echo "Photo library: $(sqlite3 -readonly "$DB" 'select count(*) from ZASSET' 2>/
 FAILED=0
 for FLOW in "$HERE"/flows/*.yaml; do
   F="$(basename "$FLOW" .yaml)"
+  if [ "${SKIP_03:-0}" = 1 ] && [ "${F#03-}" != "$F" ]; then echo "==== $F ==== SKIPPED: it needs the scan that 02 could not finish"; continue; fi
   echo "==== $F ===="
   maestro --device "$UDID" test "$FLOW" \
     --test-output-dir="$OUT/$F" --debug-output="$OUT/$F/debug" --flatten-debug-output \
@@ -75,9 +76,20 @@ for FLOW in "$HERE"/flows/*.yaml; do
   CODE=$?
   if [ $CODE -ne 0 ]; then
     FAILED=1
-    echo "FAILED: $F (exit $CODE). Later flows need this one, so the run stops here."
+    echo "FAILED: $F (exit $CODE)."
     xcrun simctl io "$UDID" screenshot "$OUT/$F-at-failure.png" >/dev/null 2>&1 || true
-    break
+    # Where the app's own code stood when the flow gave up (a stalled scan shows here as the line it waits on).
+    PID="$(pgrep -f "$NAME.app/$NAME" | head -1)"
+    if [ -n "$PID" ]; then
+      sample "$PID" 3 -file "$OUT/$F-where-the-app-stood.txt" >/dev/null 2>&1 || true
+      grep -n -i -E "smartclear|vision|VN[A-Z]|semaphore|PHImage|requestImage|Aesthetic" "$OUT/$F-where-the-app-stood.txt" | head -40 || true
+    fi
+    # 01 sets up everything; 03 needs 02's scan. The finger-swipe flow stands alone and still runs.
+    case "$F" in
+      01-*) break ;;
+      02-*) SKIP_03=1 ;;
+    esac
+    continue
   fi
   # What iOS itself says after each flow. Flow 01 bins and deletes exactly two; 03 deletes at least one look-alike
   # from each of the two June sets on top of those.

@@ -21,7 +21,7 @@ FLOORS = {
     '10-bin-smart': 0.03,
 }
 EXPECTED = ['01-home', '02-card', '03-all-sorted', '04-bin', '05-deleted', '06-piles', '07-blurry',
-            '08-similar-set', '09-similar-done', '10-bin-smart', '11-deleted-smart', '12-home-after']
+            '08-similar-set', '09-similar-done', '10-bin-smart', '11-deleted-smart', '12-home-after', '13-swiped']
 
 
 def vivid(path):

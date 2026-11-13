@@ -1,0 +1,55 @@
+# Sorting with real finger swipes, the way people use the app (the earlier flows use the buttons).
+# April 2025 is still unsorted: three photos and a copy. Runs last.
+appId: app.keepandtoss
+name: Finger swipes keep, toss and undo
+---
+- launchApp:
+    permissions:
+      photos: allow
+- extendedWaitUntil:
+    visible: "Smart Clear\\..*"
+    timeout: 120000
+- scrollUntilVisible:
+    element: "April 2025.*"
+    direction: DOWN
+    timeout: 30000
+- tapOn: "April 2025.*"
+- extendedWaitUntil:
+    visible:
+      id: "card-ok"
+    timeout: 45000
+- assertVisible: "1 of \\d+"
+# A short drag that is let go early must leave the photo where it was.
+- swipe:
+    start: 50%, 45%
+    end: 58%, 45%
+    duration: 600
+- assertVisible: "1 of \\d+"
+# Right keeps.
+- swipe:
+    start: 30%, 45%
+    end: 95%, 45%
+    duration: 400
+- extendedWaitUntil:
+    visible: "2 of \\d+"
+    timeout: 10000
+- extendedWaitUntil:
+    visible:
+      id: "card-ok"
+    timeout: 30000
+# Left tosses: the bin button in the header now counts one photo.
+- swipe:
+    start: 70%, 45%
+    end: 5%, 45%
+    duration: 400
+- extendedWaitUntil:
+    visible: "3 of \\d+"
+    timeout: 10000
+- assertVisible: "Bin, 1 photo.*"
+- tapOn:
+    id: "btn-undo"
+- extendedWaitUntil:
+    visible: "2 of \\d+"
+    timeout: 10000
+- assertNotVisible: "Bin, 1 photo.*"
+- takeScreenshot: 13-swiped
