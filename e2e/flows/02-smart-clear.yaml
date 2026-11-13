@@ -1,0 +1,80 @@
+# Smart Clear on the real phone side: scan, piles, a swipe pile, a set of similar shots, the bin and a real delete.
+# Runs after 01 (the app keeps its state). Test photos: e2e/make_photos.py.
+appId: app.keepandtoss
+name: Smart Clear finds, shows and deletes
+---
+- launchApp:
+    permissions:
+      photos: allow
+- extendedWaitUntil:
+    visible: "Smart Clear\\..*"
+    timeout: 120000
+- tapOn: "Smart Clear\\..*"
+- extendedWaitUntil:
+    visible: "\\d+ to look at"
+    timeout: 300000
+- takeScreenshot: 06-piles
+- assertVisible: "Blurry photos, 2,.*"
+- assertVisible: "Dark photos, 1,.*"
+- assertVisible: "Similar shots, .*"
+
+# A pile that is sorted one photo at a time.
+- tapOn: "Blurry photos, 2,.*"
+- extendedWaitUntil:
+    visible:
+      id: "card-ok"
+    timeout: 45000
+- assertVisible: "1 of 2"
+- takeScreenshot: 07-blurry
+- back
+- extendedWaitUntil:
+    visible: "\\d+ to look at"
+    timeout: 30000
+
+# A pile that is sorted a set at a time: every tile has its picture, the keeper says why.
+- tapOn: "Similar shots, .*"
+- extendedWaitUntil:
+    visible: "Set 1 of 2.*"
+    timeout: 30000
+- extendedWaitUntil:
+    visible:
+      id: "photo-ok"
+    timeout: 30000
+- assertNotVisible:
+    id: "photo-(wait|failed)"
+- takeScreenshot: 08-similar-set
+- tapOn: "Bin 2, keep 1"
+- extendedWaitUntil:
+    visible: "Set 2 of 2.*"
+    timeout: 15000
+- assertVisible: "Undo"
+- tapOn: "Bin 2, keep 1"
+- extendedWaitUntil:
+    visible: "Similar shots: all done"
+    timeout: 15000
+- assertVisible: "4 photos went to the bin.*"
+- tapOn: "Back to Smart Clear"
+- extendedWaitUntil:
+    visible: "\\d+ to look at"
+    timeout: 30000
+- back
+
+# The bin, reached from home, and a delete through the scanner's own path.
+- scrollUntilVisible:
+    element: "Bin, 4.*"
+    direction: DOWN
+    timeout: 30000
+- tapOn: "Bin, 4.*"
+- extendedWaitUntil:
+    visible:
+      id: "photo-ok"
+    timeout: 30000
+- assertNotVisible:
+    id: "photo-(wait|failed)"
+- takeScreenshot: 09-bin-smart
+- tapOn: "Delete 4.*"
+- tapOn: "Delete"
+- extendedWaitUntil:
+    visible: "4 photos moved to Recently Deleted"
+    timeout: 30000
+- takeScreenshot: 10-deleted-smart

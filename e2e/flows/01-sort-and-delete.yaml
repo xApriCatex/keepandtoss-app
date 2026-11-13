@@ -1,0 +1,62 @@
+# First launch, photo access, home, sorting a month with Keep, Toss and Undo, the bin, and a real delete.
+# Test photos: e2e/make_photos.py (March 2025 has three ordinary photos).
+appId: app.keepandtoss
+name: Sort a month and really delete
+---
+- launchApp:
+    clearState: true
+    permissions:
+      photos: allow
+- runFlow:
+    when:
+      visible: "Show my photos"
+    commands:
+      - tapOn: "Show my photos"
+- extendedWaitUntil:
+    visible: "Smart Clear\\..*"
+    timeout: 120000
+- assertVisible: "June 2025.*"
+- takeScreenshot: 01-home
+
+- scrollUntilVisible:
+    element: "March 2025.*"
+    direction: DOWN
+    timeout: 30000
+- tapOn: "March 2025.*"
+- extendedWaitUntil:
+    visible:
+      id: "card-ok"
+    timeout: 45000
+- assertVisible: "1 of 3"
+- takeScreenshot: 02-card
+- tapOn: "Keep"
+- assertVisible: "2 of 3"
+- tapOn: "Toss"
+- assertVisible: "3 of 3"
+- tapOn: "Undo"
+- assertVisible: "2 of 3"
+- tapOn: "Toss"
+- extendedWaitUntil:
+    visible:
+      id: "card-ok"
+    timeout: 30000
+- tapOn: "Toss"
+- assertVisible: "All sorted"
+- takeScreenshot: 03-all-sorted
+
+- tapOn: "Review bin"
+- extendedWaitUntil:
+    visible:
+      id: "photo-ok"
+    timeout: 30000
+- assertNotVisible:
+    id: "photo-(wait|failed)"
+- takeScreenshot: 04-bin
+- tapOn: "Delete 2.*"
+# iOS's own question: "Allow Keep & Toss to delete 2 photos?"
+- tapOn: "Delete"
+- extendedWaitUntil:
+    visible: "2 photos moved to Recently Deleted"
+    timeout: 30000
+- takeScreenshot: 05-deleted
+- tapOn: "Done"
