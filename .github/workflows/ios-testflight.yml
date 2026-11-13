@@ -1,0 +1,156 @@
+# Builds Keep & Toss for iPhone on GitHub's Mac and sends it to TestFlight, without using an Expo cloud build.
+# Start it with: gh workflow run ios-testflight.yml -f build_number=<newest TestFlight build + 1>
+# Method and upkeep: App Pipeline/PLAYBOOK-build.md, "Building on GitHub's Mac".
+name: iOS build to TestFlight
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_number:
+        description: Build number (one more than the newest on TestFlight)
+        required: true
+      upload:
+        description: Send to TestFlight (off = only check that it builds)
+        type: boolean
+        default: true
+
+jobs:
+  build:
+    # Same Xcode (27.1) as Expo's own image for SDK 58.
+    runs-on: xcode-27
+    timeout-minutes: 75
+    defaults:
+      run:
+        working-directory: app
+    env:
+      CI: "1"
+      BUILD_NUMBER: ${{ inputs.build_number }}
+      BUNDLE_ID: app.keepandtoss
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Install packages
+        run: npm ci
+
+      - name: Make the iPhone project
+        run: |
+          set -euo pipefail
+          npx expo prebuild --platform ios --no-install
+          cd ios && pod install
+
+      - name: Signing keys
+        env:
+          P12_BASE64: ${{ secrets.IOS_DIST_P12_BASE64 }}
+          P12_PASSWORD: ${{ secrets.IOS_DIST_P12_PASSWORD }}
+          PROFILE_BASE64: ${{ secrets.IOS_PROFILE_BASE64 }}
+          ASC_KEY_BASE64: ${{ secrets.ASC_KEY_P8_BASE64 }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+        run: |
+          set -euo pipefail
+          KC="$RUNNER_TEMP/build.keychain-db"
+          KP="$(uuidgen)"
+          echo "$P12_BASE64" | base64 --decode > "$RUNNER_TEMP/dist.p12"
+          echo "$PROFILE_BASE64" | base64 --decode > "$RUNNER_TEMP/profile.mobileprovision"
+          security create-keychain -p "$KP" "$KC"
+          security set-keychain-settings -lut 21600 "$KC"
+          security unlock-keychain -p "$KP" "$KC"
+          security import "$RUNNER_TEMP/dist.p12" -P "$P12_PASSWORD" -A -t cert -f pkcs12 -k "$KC"
+          security set-key-partition-list -S apple-tool:,apple: -k "$KP" "$KC" > /dev/null
+          security list-keychain -d user -s "$KC"
+          security cms -D -i "$RUNNER_TEMP/profile.mobileprovision" > "$RUNNER_TEMP/profile.plist"
+          UUID=$(/usr/libexec/PlistBuddy -c 'Print UUID' "$RUNNER_TEMP/profile.plist")
+          for d in "$HOME/Library/MobileDevice/Provisioning Profiles" "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"; do
+            mkdir -p "$d"
+            cp "$RUNNER_TEMP/profile.mobileprovision" "$d/$UUID.mobileprovision"
+          done
+          IDENTITY=$(security find-identity -v -p codesigning "$KC" | head -1 | sed -E 's/.*"(.*)".*/\1/')
+          test -n "$IDENTITY"
+          {
+            echo "PROFILE_NAME=$(/usr/libexec/PlistBuddy -c 'Print Name' "$RUNNER_TEMP/profile.plist")"
+            echo "TEAM_ID=$(/usr/libexec/PlistBuddy -c 'Print TeamIdentifier:0' "$RUNNER_TEMP/profile.plist")"
+            echo "SIGN_IDENTITY=$IDENTITY"
+          } >> "$GITHUB_ENV"
+          mkdir -p "$HOME/.appstoreconnect/private_keys"
+          echo "$ASC_KEY_BASE64" | base64 --decode > "$HOME/.appstoreconnect/private_keys/AuthKey_$ASC_KEY_ID.p8"
+
+      - name: Set signing and build number
+        run: |
+          set -euo pipefail
+          ruby ../ci/sign.rb
+          PLIST=$(ls ios/*/Info.plist | head -1)
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD_NUMBER" "$PLIST"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$PLIST"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$PLIST"
+
+      - name: Build
+        run: |
+          set -uo pipefail
+          WS=$(ls -d ios/*.xcworkspace | head -1)
+          SCHEME=$(basename "$WS" .xcworkspace)
+          xcodebuild -workspace "$WS" -scheme "$SCHEME" -configuration Release \
+            -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/app.xcarchive" archive \
+            > "$RUNNER_TEMP/xcodebuild.log" 2>&1
+          CODE=$?
+          if [ $CODE -ne 0 ]; then
+            echo "==== errors ===="
+            grep -n -E "error:|error :|fatal error|Command .* failed|The following build commands failed" -A3 "$RUNNER_TEMP/xcodebuild.log" | head -200
+            echo "==== last lines ===="
+            tail -40 "$RUNNER_TEMP/xcodebuild.log"
+            exit $CODE
+          fi
+          grep -n "warning:.*SmartClear" "$RUNNER_TEMP/xcodebuild.log" | head -40 || true
+          tail -3 "$RUNNER_TEMP/xcodebuild.log"
+
+      - name: Make the signed app file
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/export.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>export</string>
+            <key>signingStyle</key><string>manual</string>
+            <key>teamID</key><string>$TEAM_ID</string>
+            <key>signingCertificate</key><string>$SIGN_IDENTITY</string>
+            <key>provisioningProfiles</key><dict><key>$BUNDLE_ID</key><string>$PROFILE_NAME</string></dict>
+            <key>manageAppVersionAndBuildNumber</key><false/>
+            <key>uploadSymbols</key><true/>
+          </dict></plist>
+          EOF
+          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/app.xcarchive" \
+            -exportOptionsPlist "$RUNNER_TEMP/export.plist" -exportPath "$RUNNER_TEMP/export" 2>&1 | tail -25
+          ls -l "$RUNNER_TEMP/export"
+
+      - name: Keep the app file and the build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-${{ inputs.build_number }}
+          retention-days: 5
+          if-no-files-found: ignore
+          path: |
+            ${{ runner.temp }}/export/*.ipa
+            ${{ runner.temp }}/xcodebuild.log
+
+      - name: Send to TestFlight
+        if: ${{ inputs.upload }}
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          IPA=$(ls "$RUNNER_TEMP"/export/*.ipa | head -1)
+          xcrun altool --upload-app -f "$IPA" -t ios --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID" 2>&1 | tail -30
+
+      - name: Remove the keys
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/build.keychain-db" || true
+          rm -f "$RUNNER_TEMP/dist.p12" "$RUNNER_TEMP/profile.mobileprovision" "$HOME"/.appstoreconnect/private_keys/*.p8
