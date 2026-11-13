@@ -37,7 +37,8 @@ import { Button } from "@/ui/Button";
 import { Icon } from "@/ui/Icon";
 import { SwipeCard, type CardHandle, type Decision } from "@/ui/SwipeCard";
 import { haptic, useColors } from "@/ui/theme";
-nconst NONE: ReadonlySet<string> = new Set();
+
+const NONE: ReadonlySet<string> = new Set();
 
 const UNDO_DEPTH = 50;
 /** The swipe-direction hint shows until someone has made this many decisions in all. */
