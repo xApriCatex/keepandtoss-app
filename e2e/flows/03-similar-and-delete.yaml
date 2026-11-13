@@ -88,8 +88,11 @@ name: Similar shots, bin and real delete
       visible: "Not Now"
     commands:
       - tapOn: "Not Now"
-# Home again, and the deleted look-alikes are gone from June: two keepers left.
+# Home again. June is not listed any more: four look-alikes are deleted and the two keepers count as sorted, so
+# the month has folded away. Home's own tally says six deleted in all (two in the first flow, four here).
 - extendedWaitUntil:
-    visible: "June 2025.*"
+    visible: "6 items moved to Recently Deleted so far"
     timeout: 30000
+- assertNotVisible: "June 2025.*"
+- assertVisible: "April 2025, 4 photos"
 - takeScreenshot: 12-home-after

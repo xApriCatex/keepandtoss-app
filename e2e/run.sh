@@ -91,12 +91,12 @@ for FLOW in "$HERE"/flows/*.yaml; do
     esac
     continue
   fi
-  # What iOS itself says after each flow. Flow 01 bins and deletes exactly two; 03 deletes at least one look-alike
-  # from each of the two June sets on top of those.
+  # What iOS itself says after each flow. Flow 01 bins and deletes exactly two; 03 deletes two look-alikes
+  # from each of the two June sets on top of those: six.
   case "$F" in
     01-*) wait_trashed -eq 2 "after the first delete" || { FAILED=1; break; } ;;
     02-*) wait_trashed -eq 2 "after only looking at Smart Clear" || { FAILED=1; break; } ;;
-    03-*) wait_trashed -ge 3 "after the Smart Clear delete" || { FAILED=1; break; } ;;
+    03-*) wait_trashed -eq 6 "after the Smart Clear delete" || { FAILED=1; break; } ;;
   esac
 done
 
