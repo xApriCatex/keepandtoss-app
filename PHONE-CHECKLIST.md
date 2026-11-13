@@ -22,6 +22,15 @@ TestFlight purchases are free sandbox purchases.
 - [ ] If you have photos only in iCloud (old ones): their preview loads, or says it could not, without freezing.
 
 ## Smart Clear (new in 1.1, about 15 minutes)
+First, on build 17 or later (builds 13 to 16 had blank burst pictures and did not really delete them):
+- [ ] Bursts: every tile shows its picture. Other piles (similar, blurry, screenshots, big videos) appear too, not
+      only bursts.
+- [ ] Bin a few burst frames, empty the bin, allow the delete: in Photos, that burst now has fewer frames and the
+      binned ones are in Recently Deleted. The "deleted" count matches what really went.
+- [ ] After a scan, favourite one suggested photo in Photos, come back (no re-scan) and try to bin its set: it stays
+      Keep.
+- [ ] Edit a burst frame in Photos (crop it), come back: its tile shows the cropped picture.
+- [ ] Sideways and upside-down photos in a burst are the right way up.
 - [ ] Home: the Smart Clear card. Tap it: the scan starts and shows how far it has got. Leave it running, lock the
       phone for a minute, come back: it carries on (or picks up where it stopped) without starting over.
 - [ ] Press Stop part-way, then start again: it does not redo what it already looked at.
