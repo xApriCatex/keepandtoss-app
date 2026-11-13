@@ -1,0 +1,7 @@
+# Files GitHub's Mac runs must keep Unix line endings.
+e2e/** text eol=lf
+*.sh text eol=lf
+.github/** text eol=lf
+ci/** text eol=lf
+*.jpg binary
+*.png binary

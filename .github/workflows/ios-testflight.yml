@@ -15,7 +15,12 @@ on:
         default: true
 
 jobs:
+  # The real app is driven on a simulated iPhone first; a failure there stops the build (PLAYBOOK-qa.md).
+  robot:
+    uses: ./.github/workflows/ios-simulator-test.yml
+
   build:
+    needs: robot
     # Same Xcode (27.1) as Expo's own image for SDK 58.
     runs-on: xcode-27
     timeout-minutes: 75
