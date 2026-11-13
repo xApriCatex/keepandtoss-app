@@ -65,8 +65,13 @@ public class SmartClearModule: Module {
       return SmartScanner.shared.load()
     }
 
-    AsyncFunction("check") { (ids: [String], deep: Bool) -> [[String: Any]] in
-      return Library.check(ids: ids, deep: deep)
+    AsyncFunction("check") { (ids: [String], deep: Bool, promise: Promise) in
+      // Without access nothing can be seen, which must not read as "those photos are gone".
+      if !Library.allowed() {
+        promise.reject("E_ACCESS", "Photos cannot be read.")
+        return
+      }
+      promise.resolve(Library.check(ids: ids, deep: deep))
     }
 
     AsyncFunction("remove") { (ids: [String], promise: Promise) in

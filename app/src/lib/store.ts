@@ -234,9 +234,11 @@ async function loadMarks(): Promise<boolean> {
     const tossed = [...f.tossed.filter(id => !memKept.has(id) && !memTossed.has(id)), ...state.tossed];
     set({ kept, tossed, deleted: f.deleted + state.deleted });
   }
+  // Marks read late (the first read failed) may still carry burst frames' old names.
+  const named = renameMarks();
   const wasLocked = state.marksLocked;
   set({ marksLocked: false, ...(notice ? { marksNotice: notice } : {}) });
-  if (wasLocked) save();
+  if (wasLocked || named) save();
   return true;
 }
 
@@ -302,6 +304,8 @@ export async function requestAccess() {
 
 let reloading: Promise<void> | null = null;
 let again = false;
+/** Goes up each time photos are deleted here, so a reading of the library begun before that is thrown away. */
+let deletions = 0;
 export function reload(): Promise<void> {
   if (reloading) {
     again = true;
@@ -312,11 +316,13 @@ export function reload(): Promise<void> {
       again = false;
       try {
         const askedWith = state.access;
+        const before = deletions;
         const items = await lib.loadItems();
         // The saved burst frames are checked too: one deleted, hidden away or made its burst's own photo since goes.
+        // Only with full access: with limited access a frame we cannot see may simply not be shared with us.
         const had = state.hidden;
         let hidden = had;
-        if (had.size) {
+        if (had.size && askedWith === 'all') {
           const live = await check([...had.keys()], false).catch(() => null);
           if (state.hidden !== had) hidden = state.hidden;
           else if (live) {
@@ -332,6 +338,11 @@ export function reload(): Promise<void> {
         // Access changed while reading (limited to full, or taken away): this result is stale, read again.
         if (state.access !== askedWith) {
           again = state.access === 'all' || state.access === 'limited';
+          continue;
+        }
+        // The bin was emptied while reading: this list may still hold the deleted photos, read again.
+        if (deletions !== before) {
+          again = true;
           continue;
         }
         const byId = indexOf(items, hidden);
@@ -456,10 +467,13 @@ export async function commitSet(
 ): Promise<ReturnType<typeof decideMany> | 'unchecked'> {
   const toss = [...new Set(entries.filter(e => e.kind === 'toss').map(e => e.id))];
   let ok: Set<string>;
+  let missing = new Set<string>();
   try {
     const live = toss.length ? await check(toss, true) : new Map<string, lib.Live>();
-    if (live) ok = new Set(toss.filter(id => binnable(live.get(id))));
-    else {
+    if (live) {
+      ok = new Set(toss.filter(id => binnable(live.get(id))));
+      missing = new Set(toss.filter(id => !live.has(id)));
+    } else {
       // The preview's way, through the photo list's own library.
       const listed = toss.map(id => state.byId.get(id)).filter((i): i is Item => !!i && !state.hidden.has(i.id));
       const [favs, shown] = await Promise.all([Promise.all(toss.map(id => lib.isFavorite(id))), lib.stillListed(listed)]);
@@ -470,7 +484,9 @@ export async function commitSet(
     return 'unchecked';
   }
   return decideMany(
-    entries.map(e => (e.kind === 'toss' && !ok.has(e.id) ? { id: e.id, kind: 'keep' as const } : e)),
+    entries
+      .filter(e => !missing.has(e.id))
+      .map(e => (e.kind === 'toss' && !ok.has(e.id) ? { id: e.id, kind: 'keep' as const } : e)),
     unlimited,
   );
 }
@@ -520,6 +536,7 @@ export async function emptyBin(): Promise<number | 'cancelled' | 'failed'> {
   // has been hidden away in Photos): it leaves the bin without being counted. Any other photo left over is settled
   // by the reload below.
   const gone = new Set(r === 'deleted' ? ids : r);
+  deletions++;
   const out = new Set([...gone, ...ids.filter(id => state.hidden.has(id))]);
   const items = state.items.filter(i => !gone.has(i.id));
   const hidden = new Map([...state.hidden].filter(([id]) => !out.has(id)));
@@ -545,8 +562,18 @@ function validItem(i: unknown): i is Item {
 
 /** The saved burst frames. Builds 13 to 16 saved them, and the choices made on them, under the scanner's bare names;
  *  here they take the photo list's names, so those choices are not lost (keep wins a clash). */
+const renamed = new Map<string, string>();
+
+/** Gives marks saved under a burst frame's old name its new one. True if any changed. */
+function renameMarks(): boolean {
+  if (!renamed.size || ![...state.kept, ...state.tossed].some(id => renamed.has(id))) return false;
+  const to = (id: string) => renamed.get(id) ?? id;
+  const kept = new Set([...state.kept].map(to));
+  set({ kept, tossed: [...new Set(state.tossed.map(to))].filter(id => !kept.has(id)) });
+  return true;
+}
+
 function adoptHidden(list: Item[]) {
-  const renamed = new Map<string, string>();
   const hidden = new Map<string, Item>();
   for (const i of list) {
     const id = listId(i.id);
@@ -555,11 +582,8 @@ function adoptHidden(list: Item[]) {
   }
   set({ hidden });
   if (!renamed.size) return;
-  const to = (id: string) => renamed.get(id) ?? id;
-  const kept = new Set([...state.kept].map(to));
-  set({ kept, tossed: [...new Set(state.tossed.map(to))].filter(id => !kept.has(id)) });
   saveHidden();
-  save();
+  if (renameMarks()) save();
 }
 
 function saveHidden() {

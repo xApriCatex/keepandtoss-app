@@ -4,6 +4,7 @@ import { useLocalSearchParams, useRouter } from "expo-router";
 import { useHeaderHeight } from "expo-router/react-navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  AppState,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -36,6 +37,7 @@ import { Button } from "@/ui/Button";
 import { Icon } from "@/ui/Icon";
 import { SwipeCard, type CardHandle, type Decision } from "@/ui/SwipeCard";
 import { haptic, useColors } from "@/ui/theme";
+nconst NONE: ReadonlySet<string> = new Set();
 
 const UNDO_DEPTH = 50;
 /** The swipe-direction hint shows until someone has made this many decisions in all. */
@@ -61,28 +63,42 @@ export default function Swipe() {
   if (frozen === null && live) setFrozen(live);
   const smartIds = frozen ?? live;
   // The scan may be days old: a photo made a favourite, edited, hidden or deleted in Photos since leaves the pile.
+  // The deck waits for the first answer (null until then), and Photos is asked again each time the app comes back
+  // to the front. A photo already decided here stays as decided, so Undo and the count are not disturbed.
   const [stale, setStale] = useState<ReadonlySet<string> | null>(null);
   useEffect(() => {
     if (!frozen) return;
     let on = true;
-    protectedNow(frozen).then(
-      (s) => {
-        if (on && s.size) setStale(s);
-      },
-      () => {},
-    );
+    const ask = () =>
+      protectedNow(frozen).then(
+        (s) => {
+          if (!on) return;
+          const st = getState();
+          const out = [...s].filter((id) => !st.kept.has(id) && !st.tossedSet.has(id));
+          setStale((was) => (was && out.every((id) => was.has(id)) ? was : new Set([...(was ?? []), ...out])));
+        },
+        // Photos could not be asked: the pile stands as the scan left it.
+        () => {
+          if (on) setStale((was) => was ?? NONE);
+        },
+      );
+    ask();
+    const sub = AppState.addEventListener("change", (s) => {
+      if (s === "active") ask();
+    });
     return () => {
       on = false;
+      sub.remove();
     };
   }, [frozen]);
   const session = useMemo<Session | undefined>(
     () =>
       smartKind
-        ? smartIds
+        ? smartIds && stale
           ? {
               key,
               title: PILE_INFO[smartKind].title,
-              ids: stale ? smartIds.filter((id) => !stale.has(id)) : [...smartIds],
+              ids: smartIds.filter((id) => !stale.has(id)),
               extra: true,
             }
           : undefined
@@ -183,7 +199,7 @@ export default function Swipe() {
 
   if (!session) {
     // Opened by a link before the library has loaded: wait quietly instead of saying the photos are gone.
-    if (!ready) return <View style={{ flex: 1, backgroundColor: c.bg }} />;
+    if (!ready || (smartIds && !stale)) return <View style={{ flex: 1, backgroundColor: c.bg }} />;
     return (
       <View
         style={[styles.center, { backgroundColor: c.bg, paddingTop: headerH + 24 }]}

@@ -19,6 +19,7 @@ const mockLib = {
   gone: new Set<string>(),
   live: {} as Record<string, Partial<MockLive>>,
   askedToDelete: [] as string[][],
+  access: 'all' as 'all' | 'limited',
 };
 const mockFiles: Record<string, string> = {
   // What build 16 left behind: bare names for the frames, and a choice made on two of them.
@@ -27,8 +28,8 @@ const mockFiles: Record<string, string> = {
 };
 
 jest.mock('../library', () => ({
-  checkAccess: async () => 'all',
-  askAccess: async () => 'all',
+  checkAccess: async () => mockLib.access,
+  askAccess: async () => mockLib.access,
   loadItems: async () => mockItems.filter(i => !mockLib.gone.has(i.id)),
   listId: (id: string) => (id.startsWith('ph://') ? id : `ph://${id}`),
   check: async (ids: string[], deep: boolean) =>
@@ -94,8 +95,23 @@ it('a set commit keeps what Photos now protects: favourite, edited, picked for i
     expect(s.tossedSet.has(mockPh(n))).toBe(false);
     expect(s.kept.has(mockPh(n))).toBe(true);
   }
+  // One that is gone is left out altogether: not kept, not binned, not charged.
+  expect(s.kept.has(mockPh(13))).toBe(false);
+  expect(s.tossedSet.has(mockPh(13))).toBe(false);
   mockLib.live = {};
   mockLib.gone.delete(mockPh(13));
+});
+
+it('limited access does not forget burst frames it cannot see, nor the choices made on them', async () => {
+  mockLib.access = 'limited';
+  mockLib.gone.add(mockPh(101));
+  await store.requestAccess();
+  expect(store.getState().hidden.has(mockPh(101))).toBe(true);
+  mockLib.access = 'all';
+  mockLib.gone.delete(mockPh(101));
+  await store.requestAccess();
+  expect(store.getState().hidden.has(mockPh(101))).toBe(true);
+  expect(store.getState().tossedSet.has(mockPh(101))).toBe(true);
 });
 
 it('a saved burst frame that has gone from Photos, or been hidden there, is dropped on the next reload', async () => {
