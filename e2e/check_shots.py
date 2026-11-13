@@ -15,10 +15,11 @@ from PIL import Image
 # run shows, far above what the same screen shows with blank tiles.
 FLOORS = {
     '02-card': 0.15,
-    '04-bin': 0.02,
+    '04-bin': 0.05,
     '07-blurry': 0.15,
     '08-similar-set': 0.08,
-    '10-bin-smart': 0.03,
+    '10-bin-smart': 0.07,
+    '13-swiped': 0.15,
 }
 EXPECTED = ['01-home', '02-card', '03-all-sorted', '04-bin', '05-deleted', '06-piles', '07-blurry',
             '08-similar-set', '09-similar-done', '10-bin-smart', '11-deleted-smart', '12-home-after', '13-swiped']
@@ -28,8 +29,9 @@ def vivid(path):
     im = Image.open(path).convert('RGB')
     im.thumbnail((300, 650))
     hsv = im.convert('HSV')
-    px = list(hsv.getdata())
-    return sum(1 for h, s, v in px if s > 115 and v > 70) / len(px)
+    raw = hsv.tobytes()
+    n = len(raw) // 3
+    return sum(1 for i in range(n) if raw[3 * i + 1] > 115 and raw[3 * i + 2] > 70) / n
 
 
 def main():
