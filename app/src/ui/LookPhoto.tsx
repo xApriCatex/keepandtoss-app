@@ -28,6 +28,7 @@ export function LookPhoto({ id, label }: { id: string; label: string }) {
         style={StyleSheet.absoluteFill}
         accessible
         accessibilityLabel={label}
+        testID={`look-${picture}`}
       />
       {picture === 'failed' && (
         <View style={styles.failed}>

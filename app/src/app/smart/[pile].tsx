@@ -19,7 +19,7 @@ import { Button } from '@/ui/Button';
 import { Icon } from '@/ui/Icon';
 import { useAnnounce } from '@/ui/announce';
 import { LookPhoto } from '@/ui/LookPhoto';
-import { Thumb } from '@/ui/Thumb';
+import { Thumb, useShown } from '@/ui/Thumb';
 import { haptic, useColors } from '@/ui/theme';
 
 const GAP = 6;
@@ -363,8 +363,10 @@ function Tile({
 }) {
   const c = useColors();
   const state = binned ? 'ticked for the bin' : 'kept';
+  const [shown, onShown] = useShown(id);
   return (
     <Pressable
+      testID={shown}
       onPress={onPress}
       onLongPress={onLong}
       accessibilityRole="button"
@@ -384,7 +386,7 @@ function Tile({
           opacity: pressed ? 0.7 : 1,
         },
       ]}>
-      <Thumb id={id} style={[StyleSheet.absoluteFill, binned && { opacity: 0.55 }]} />
+      <Thumb id={id} onShown={onShown} style={[StyleSheet.absoluteFill, binned && { opacity: 0.55 }]} />
       <View style={[styles.mark, { backgroundColor: binned ? c.toss : c.keep }]}>
         <Icon name={binned ? 'trash' : 'checkmark'} size={14} color={binned ? c.onToss : c.onKeep} />
         <Text style={[styles.markText, { color: binned ? c.onToss : c.onKeep }]} maxFontSizeMultiplier={2}>

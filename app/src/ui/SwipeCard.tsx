@@ -146,6 +146,7 @@ export function SwipeCard({ item, depth, width, enterFrom, onDecide, onLeaving, 
   return (
     <GestureDetector gesture={pan}>
       <Animated.View
+        testID={`card-${picture}`}
         style={[styles.card, { backgroundColor: c.photoBg, zIndex: 10 - depth }, cardStyle]}
         pointerEvents={isTop ? 'auto' : 'none'}
         accessible={isTop}

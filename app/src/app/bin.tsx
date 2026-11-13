@@ -11,7 +11,7 @@ import { emptyBin, rescue, useStore } from '@/lib/store';
 import { Button } from '@/ui/Button';
 import { useAnnounce } from '@/ui/announce';
 import { LookPhoto } from '@/ui/LookPhoto';
-import { Thumb } from '@/ui/Thumb';
+import { Thumb, useShown } from '@/ui/Thumb';
 import { haptic, useColors } from '@/ui/theme';
 
 const COLS = 3;
@@ -93,21 +93,14 @@ export default function Bin() {
           if (!it) return null;
           const what = it.video ? `Video, ${formatDuration(it.duration)}` : it.screenshot ? 'Screenshot' : 'Photo';
           return (
-            <Pressable
+            <BinTile
+              id={id}
+              size={size}
+              bg={c.photoBg}
+              label={`${what}, ${formatDate(it.time)}`}
+              duration={it.video ? formatDuration(it.duration) : null}
               onPress={() => !deleting && setLook(id)}
-              accessibilityRole="button"
-              accessibilityLabel={`${what}, ${formatDate(it.time)}`}
-              accessibilityHint="Shows it bigger, with a button to keep it"
-              style={({ pressed }) => ({ width: size, height: size, opacity: pressed ? 0.6 : 1, backgroundColor: c.photoBg })}>
-              <Thumb id={id} style={StyleSheet.absoluteFill} />
-              {it.video && (
-                <View style={styles.badge}>
-                  <Text style={styles.badgeText} maxFontSizeMultiplier={1.4}>
-                    {formatDuration(it.duration)}
-                  </Text>
-                </View>
-              )}
-            </Pressable>
+            />
           );
         }}
       />
@@ -143,6 +136,42 @@ export default function Bin() {
 }
 
 /** One tossed photo, big, before it goes for good. */
+function BinTile({
+  id,
+  size,
+  bg,
+  label,
+  duration,
+  onPress,
+}: {
+  id: string;
+  size: number;
+  bg: string;
+  label: string;
+  duration: string | null;
+  onPress: () => void;
+}) {
+  const [shown, onShown] = useShown(id);
+  return (
+    <Pressable
+      testID={shown}
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityHint="Shows it bigger, with a button to keep it"
+      style={({ pressed }) => ({ width: size, height: size, opacity: pressed ? 0.6 : 1, backgroundColor: bg })}>
+      <Thumb id={id} onShown={onShown} style={StyleSheet.absoluteFill} />
+      {duration && (
+        <View style={styles.badge}>
+          <Text style={styles.badgeText} maxFontSizeMultiplier={1.4}>
+            {duration}
+          </Text>
+        </View>
+      )}
+    </Pressable>
+  );
+}
+
 function Look({ item, onKeep, onClose }: { item?: Item; onKeep: () => void; onClose: () => void }) {
   const c = useColors();
   const insets = useSafeAreaInsets();
