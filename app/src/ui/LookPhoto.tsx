@@ -1,6 +1,6 @@
 // One photo shown big, with a spinner while it loads and a way to try again if it can't be shown.
 import { Image } from 'expo-image';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 
 import { usePhoto } from '@/lib/photo';
@@ -10,12 +10,10 @@ import { useColors } from './theme';
 
 export function LookPhoto({ id, label }: { id: string; label: string }) {
   const c = useColors();
-  const [picture, setPicture] = useState<'loading' | 'ok' | 'failed'>('loading');
+  const [shown, setPicture] = useState<'loading' | 'ok' | 'failed'>('loading');
   const [attempt, setAttempt] = useState(0);
   const photo = usePhoto(id, 2048, attempt);
-  useEffect(() => {
-    if (photo.failed) setPicture('failed');
-  }, [photo.failed]);
+  const picture = photo.failed ? 'failed' : shown;
   return (
     <View style={[styles.photo, { backgroundColor: c.photoBg }]}>
       {picture === 'loading' && <ActivityIndicator style={StyleSheet.absoluteFill} color={c.muted} />}

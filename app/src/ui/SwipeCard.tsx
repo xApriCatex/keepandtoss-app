@@ -50,12 +50,10 @@ export function SwipeCard({ item, depth, width, enterFrom, onDecide, onLeaving, 
   const past = useSharedValue(0);
   const gone = useSharedValue(false);
   const depthSV = useSharedValue(depth);
-  const [picture, setPicture] = useState<'loading' | 'ok' | 'failed'>('loading');
+  const [shown, setPicture] = useState<'loading' | 'ok' | 'failed'>('loading');
   const [attempt, setAttempt] = useState(0);
   const photo = usePhoto(item.id, 2048, attempt);
-  useEffect(() => {
-    if (photo.failed) setPicture('failed');
-  }, [photo.failed]);
+  const picture = photo.failed ? 'failed' : shown;
 
   useEffect(() => {
     depthSV.set(reduce ? depth : withTiming(depth, { duration: 180 }));
