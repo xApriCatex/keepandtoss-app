@@ -99,10 +99,18 @@ def main():
     put(scene(32, hue=0.55).filter(ImageFilter.GaussianBlur(38)), '2025:05:17 11:00:00')
     put(dark(33), '2025:05:25 22:15:00')
     # June: the same scene three times, seconds apart; twice.
-    for i, s in enumerate([0, 5, 11]):
-        put(scene(41, shift=s, hue=0.28), f'2025:06:10 10:00:{i * 4:02d}')
-    for i, s in enumerate([0, 6, 12]):
-        put(scene(42, shift=s, hue=0.7), f'2025:06:18 15:30:{i * 4:02d}')
+    # Something large stands in a different place in each shot, so they are look-alikes and not exact copies
+    # (the app calls near-identical pictures Copies, which it did with the first version of these).
+    def shot(seed, hue, shift, where):
+        im = scene(seed, shift=shift, hue=hue)
+        d = ImageDraw.Draw(im)
+        d.ellipse([where - 190, 380, where + 190, 1100], fill=(18, 18, 22), outline=(250, 250, 250), width=8)
+        return im
+
+    for i, (s, x) in enumerate([(0, 380), (14, 800), (28, 1220)]):
+        put(shot(41, 0.28, s, x), f'2025:06:10 10:00:{i * 4:02d}')
+    for i, (s, x) in enumerate([(0, 1250), (16, 820), (30, 400)]):
+        put(shot(42, 0.7, s, x), f'2025:06:18 15:30:{i * 4:02d}')
     print(f'{n} photos in {out}')
 
 

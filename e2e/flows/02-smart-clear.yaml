@@ -14,11 +14,11 @@ name: Smart Clear finds and shows
     visible: "\\d+ to look at"
     timeout: 300000
 - takeScreenshot: 06-piles
-- assertVisible: "Blurry photos, 2,.*"
-- assertVisible: "Dark photos, 1,.*"
+- assertVisible: "Blurry photos, 2 photos.*"
+- assertVisible: "Dark photos, 1 photo,.*"
 - assertVisible: "Similar shots, .*"
 
-- tapOn: "Blurry photos, 2,.*"
+- tapOn: "Blurry photos, 2 photos.*"
 - extendedWaitUntil:
     visible:
       id: "card-ok"
