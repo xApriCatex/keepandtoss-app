@@ -90,3 +90,6 @@ The preview fakes the photo library, the delete prompt and the store. These are 
       off or overlapping.
 - [ ] VoiceOver on: every button says what it does; the card can be kept or tossed without swiping.
 - [ ] Dark mode: every screen is readable.
+- [ ] Grid/list button on Home (build 16 on): press it at the very top (nothing moves, the cards above the first
+      month stay), then scrolled halfway down and at the very bottom, there and back each time: the month that was
+      at the top of the screen is still at the top, at once, with no second jump.
