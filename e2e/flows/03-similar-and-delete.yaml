@@ -78,6 +78,16 @@ name: Similar shots, bin and real delete
     timeout: 30000
 - takeScreenshot: 11-deleted-smart
 - tapOn: "Done"
+# After a second clear-out the app may ask for a rating (Apple's own sheet): say Not Now, as a person would.
+- extendedWaitUntil:
+    visible: "Not Now"
+    timeout: 6000
+    optional: true
+- runFlow:
+    when:
+      visible: "Not Now"
+    commands:
+      - tapOn: "Not Now"
 # Home again, and the deleted look-alikes are gone from June: two keepers left.
 - extendedWaitUntil:
     visible: "June 2025.*"
