@@ -144,7 +144,7 @@ it('a scan cancelled by going to the background starts again on return; a second
   expect(await a).toBe('cancelled');
   expect(mockNative.scans).toBe(1);
   expect(scanner.getScan().status).toBe('cancelled');
-  expect(store.getState().hidden.has('h1')).toBe(true);
+  expect(store.getState().hidden.has('ph://h1')).toBe(true);
   // The demo's hidden frames are gone from the store: the native list replaced them.
   expect(store.getState().hidden.size).toBe(1);
 
@@ -154,7 +154,7 @@ it('a scan cancelled by going to the background starts again on return; a second
   await jest.advanceTimersByTimeAsync(10_000);
   expect(mockNative.scans).toBe(2);
   expect(scanner.getScan().status).toBe('done');
-  expect(scanner.getScan().pairs).toEqual([['p0', 'h1', 0.1]]);
+  expect(scanner.getScan().pairs).toEqual([['ph://p0', 'ph://h1', 0.1]]);
 
   // A cancel the person asked for is not restarted.
   mockNative.nextStatus = 'cancelled';
