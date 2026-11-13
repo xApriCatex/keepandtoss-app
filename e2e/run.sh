@@ -6,8 +6,11 @@ set -uo pipefail
 APP="$1"
 OUT="${2:-e2e-out}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
+# Nothing from an earlier run may be measured as if it were this one's.
+rm -rf "$OUT"
 mkdir -p "$OUT"
 OUT="$(cd "$OUT" && pwd)"
+touch "$OUT/.started"
 export MAESTRO_CLI_NO_ANALYTICS=1
 export MAESTRO_DISABLE_UPDATE_CHECK=true
 export MAESTRO_CLI_ANALYSIS_NOTIFICATION_DISABLED=true
@@ -45,6 +48,23 @@ xcrun simctl addmedia "$UDID" "$OUT"/photos/*.jpg || exit 1
 xcrun simctl install "$UDID" "$APP" || exit 1
 NAME="$(basename "$APP" .app)"
 
+# The simulator's own photo database, read directly: the app's word that photos were deleted is not proof.
+DB="$HOME/Library/Developer/CoreSimulator/Devices/$UDID/data/Media/PhotoData/Photos.sqlite"
+trashed() { sqlite3 -readonly "$DB" "select count(*) from ZASSET where ZTRASHEDSTATE = 1" 2>/dev/null; }
+# wait_trashed <test> <number> <what>: e.g. wait_trashed -eq 2 "after the first delete"
+wait_trashed() {
+  local N=""
+  for _ in $(seq 1 15); do
+    N="$(trashed)"
+    if [ -n "$N" ] && [ "$N" "$1" "$2" ]; then echo "Photo library: $N photos in Recently Deleted $3 (ok)"; return 0; fi
+    sleep 2
+  done
+  echo "FAILED: the photo library holds '${N:-unreadable}' photos in Recently Deleted $3; needed $1 $2."
+  return 1
+}
+wait_trashed -eq 0 "before the run" || { echo "ROBOT RUN FAILED"; exit 1; }
+echo "Photo library: $(sqlite3 -readonly "$DB" 'select count(*) from ZASSET' 2>/dev/null) photos in all"
+
 FAILED=0
 for FLOW in "$HERE"/flows/*.yaml; do
   F="$(basename "$FLOW" .yaml)"
@@ -59,13 +79,26 @@ for FLOW in "$HERE"/flows/*.yaml; do
     xcrun simctl io "$UDID" screenshot "$OUT/$F-at-failure.png" >/dev/null 2>&1 || true
     break
   fi
+  # What iOS itself says after each flow. Flow 01 bins and deletes exactly two; 03 deletes at least one look-alike
+  # from each of the two June sets on top of those.
+  case "$F" in
+    01-*) wait_trashed -eq 2 "after the first delete" || { FAILED=1; break; } ;;
+    02-*) wait_trashed -eq 2 "after only looking at Smart Clear" || { FAILED=1; break; } ;;
+    03-*) wait_trashed -ge 4 "after the Smart Clear delete" || { FAILED=1; break; } ;;
+  esac
 done
 
 xcrun simctl spawn "$UDID" log show --last 30m --style compact \
   --predicate "processImagePath CONTAINS \"$NAME\"" > "$OUT/app.log" 2>/dev/null || true
 grep -n -i -E "smartclear|fatal|exception|crash" "$OUT/app.log" | tail -40 || true
-ls "$HOME/Library/Logs/DiagnosticReports" 2>/dev/null | grep -i "$NAME" && \
-  cp "$HOME/Library/Logs/DiagnosticReports"/*"$NAME"* "$OUT"/ 2>/dev/null && { echo "The app CRASHED during the run."; FAILED=1; }
+# Crash reports written since this run began (they can land a few seconds late).
+sleep 5
+CRASHES="$(find "$HOME/Library/Logs/DiagnosticReports" -type f -newer "$OUT/.started" -iname "*$NAME*" 2>/dev/null)"
+if [ -n "$CRASHES" ]; then
+  echo "The app CRASHED during the run:"; echo "$CRASHES"
+  FAILED=1
+  echo "$CRASHES" | while read -r C; do cp "$C" "$OUT"/ 2>/dev/null || true; done
+fi
 
 echo "==== screenshots ===="
 python3 "$HERE/check_shots.py" "$OUT" || FAILED=1

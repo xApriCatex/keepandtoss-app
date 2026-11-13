@@ -18,13 +18,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # The built simulator app is kept per version of app/: a change to the flows alone does not compile again.
+      - name: Which Xcode
+        id: xc
+        run: echo "v=$(xcodebuild -version | tr -c 'A-Za-z0-9.' '-')" >> "$GITHUB_OUTPUT"
+
+      # The built simulator app is kept per version of app/, of the build recipe and of Xcode: a change to the
+      # flows alone does not compile again, and nothing older than the code under test is ever driven.
       - name: Built app from an earlier run
         id: built
         uses: actions/cache/restore@v4
         with:
           path: sim-app
-          key: simapp-v1-${{ hashFiles('app/**') }}
+          key: simapp-v2-${{ hashFiles('app/**', 'ci/build-sim.sh') }}-${{ steps.xc.outputs.v }}
 
       - uses: actions/setup-node@v4
         if: steps.built.outputs.cache-hit != 'true'
@@ -35,29 +40,7 @@ jobs:
 
       - name: Build the app for the simulator
         if: steps.built.outputs.cache-hit != 'true'
-        working-directory: app
-        run: |
-          set -uo pipefail
-          npm ci
-          npx expo prebuild --platform ios --no-install
-          (cd ios && pod install) > "$RUNNER_TEMP/pods.log" 2>&1 || { tail -40 "$RUNNER_TEMP/pods.log"; exit 1; }
-          WS=$(ls -d ios/*.xcworkspace | head -1)
-          SCHEME=$(basename "$WS" .xcworkspace)
-          xcodebuild -workspace "$WS" -scheme "$SCHEME" -configuration Release -sdk iphonesimulator \
-            -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/dd" \
-            ARCHS="$(uname -m)" ONLY_ACTIVE_ARCH=NO build > "$RUNNER_TEMP/xcodebuild-sim.log" 2>&1
-          CODE=$?
-          if [ $CODE -ne 0 ]; then
-            echo "==== errors ===="
-            grep -n -E "error:|error :|fatal error|Command .* failed|The following build commands failed" -A3 "$RUNNER_TEMP/xcodebuild-sim.log" | head -200
-            echo "==== last lines ===="
-            tail -40 "$RUNNER_TEMP/xcodebuild-sim.log"
-            exit $CODE
-          fi
-          tail -3 "$RUNNER_TEMP/xcodebuild-sim.log"
-          mkdir -p "$GITHUB_WORKSPACE/sim-app"
-          cp -R "$RUNNER_TEMP"/dd/Build/Products/Release-iphonesimulator/*.app "$GITHUB_WORKSPACE/sim-app/"
-          ls "$GITHUB_WORKSPACE/sim-app"
+        run: bash ci/build-sim.sh
 
       # Saved at once, so a run whose robot part fails still spares the next run the compile.
       - name: Keep the built app for later runs
@@ -85,6 +68,7 @@ jobs:
       - name: Robot run
         run: |
           maestro --version
+          cat sim-app/BUILT-FROM.txt
           APP=$(ls -d sim-app/*.app | head -1)
           bash e2e/run.sh "$APP" e2e-out
 
