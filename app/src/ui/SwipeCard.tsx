@@ -211,12 +211,12 @@ export function SwipeCard({ item, depth, width, enterFrom, onDecide, onLeaving, 
         )}
         {isTop && (
           <>
-            <Animated.View style={[styles.stamp, styles.stampLeft, { borderColor: c.keep, backgroundColor: c.card }, keepStyle]}>
+            <Animated.View style={[styles.stamp, styles.stampLeft, { borderColor: c.keep, backgroundColor: c.card }, keepStyle]} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
               <Text style={[styles.stampText, { color: c.keep }]} maxFontSizeMultiplier={1.4}>
                 KEEP
               </Text>
             </Animated.View>
-            <Animated.View style={[styles.stamp, styles.stampRight, { borderColor: c.toss, backgroundColor: c.card }, tossStyle]}>
+            <Animated.View style={[styles.stamp, styles.stampRight, { borderColor: c.toss, backgroundColor: c.card }, tossStyle]} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
               <Text style={[styles.stampText, { color: c.toss }]} maxFontSizeMultiplier={1.4}>
                 TOSS
               </Text>

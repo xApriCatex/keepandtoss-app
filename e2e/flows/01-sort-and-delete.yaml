@@ -29,18 +29,23 @@ name: Sort a month and really delete
     timeout: 45000
 - assertVisible: "1 of 3"
 - takeScreenshot: 02-card
-- tapOn: "Keep"
+- tapOn:
+    id: "btn-keep"
 - assertVisible: "2 of 3"
-- tapOn: "Toss"
+- tapOn:
+    id: "btn-toss"
 - assertVisible: "3 of 3"
-- tapOn: "Undo"
+- tapOn:
+    id: "btn-undo"
 - assertVisible: "2 of 3"
-- tapOn: "Toss"
+- tapOn:
+    id: "btn-toss"
 - extendedWaitUntil:
     visible:
       id: "card-ok"
     timeout: 30000
-- tapOn: "Toss"
+- tapOn:
+    id: "btn-toss"
 - assertVisible: "All sorted"
 - takeScreenshot: 03-all-sorted
 

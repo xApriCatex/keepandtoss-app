@@ -364,6 +364,7 @@ function Round({
         <Pressable
           onPress={onPress}
           disabled={disabled}
+          testID={`btn-${label.toLowerCase()}`}
           accessibilityRole="button"
           accessibilityLabel={label}
           accessibilityHint={hint}
