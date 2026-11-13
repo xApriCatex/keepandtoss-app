@@ -1,5 +1,5 @@
 // Home: the sessions (months, plus the Quick sorts), how far each has got, and the bin.
-import { type ComponentRef, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { type ComponentRef, createContext, type ReactNode, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Image } from 'expo-image';
 import { useRouter } from 'expo-router';
 import { useHeaderHeight } from 'expo-router/react-navigation';
@@ -112,8 +112,12 @@ function Sessions({ limited }: { limited: boolean }) {
   };
   const scrollY = useRef<number | null>(null);
   const viewH = useRef(0);
-  const anchor = useRef<(Anchor & { inset: number }) | null>(null);
-  const pending = useRef<{ y: number; at: number } | null>(null);
+  const anchor = useRef<Held | null>(null);
+  // The place noted when a scroll last came to rest: used when the view changes without the button (the phone's text
+  // size crossing into list-only), where there is no moment just before to measure in.
+  const resting = useRef<Held | null>(null);
+  const toggled = useRef(false);
+  const pending = useRef<{ y: number; h: number; at: number } | null>(null);
   const shown = useRef(view);
   const headerH = useHeaderHeight();
   const headerNow = useRef(headerH);
@@ -125,44 +129,26 @@ function Sessions({ limited }: { limited: boolean }) {
   useEffect(
     () =>
       onBeforeView(() => {
-        anchor.current = null;
-        const box = content.current && rect(content.current);
-        // Never scrolled since it opened: it is at the top, and stays there.
-        if (!box || scrollY.current === null) return;
-        // How much of the list sits under the header bar (iOS 26 draws the list behind it).
-        const inset = root.current ? Math.max(0, headerNow.current - rect(root.current).top) : 0;
-        const placed: Placed[] = [];
-        for (const { el, keys } of els.current.values()) {
-          const r = rect(el);
-          placed.push({ key: keys[0], y: r.top - box.top, h: r.height });
-        }
-        const a = pickAnchor(placed, scrollY.current, inset);
-        anchor.current = a && { ...a, inset };
+        anchor.current = anchorNow(content.current, root.current, els.current, scrollY.current, headerNow.current);
+        toggled.current = true;
       }),
     [],
   );
 
-  // Covers load only within a few screens of where the list is, so a library of many years stays light. This
-  // never changes a row's size, so it cannot move anything.
-  const [band, setBand] = useState(0);
-  const bandNow = useRef(0);
-  const moveBand = (y: number) => {
-    const b = Math.round(y / screenH);
-    if (b === bandNow.current) return;
-    bandNow.current = b;
-    setBand(b);
-  };
+  // Covers load only within a few screens of where the list is (RowBox), so a library of many years stays light.
+  // Each row goes by its own measured position; these sums are only its first guess, before it has been measured.
+  const moveBand = (y: number) => moveNear(y, screenH);
   const tops: number[] = [];
   let run = 250;
   for (const r of rows) {
     tops.push(run);
     run += roughHeight(r, tileW, fontScale);
   }
-  const near = (i: number) => Math.abs(tops[i] - band * screenH) <= screenH * 4;
 
   useLayoutEffect(() => {
-    const a = anchor.current;
+    const a = toggled.current ? anchor.current : resting.current;
     anchor.current = null;
+    toggled.current = false;
     if (shown.current === view) return;
     shown.current = view;
     const box = content.current && rect(content.current);
@@ -178,10 +164,15 @@ function Sessions({ limited }: { limited: boolean }) {
     const y = targetFor(rect(row).top - box.top, a.delta, -a.inset, box.height - viewH.current + bottomInset);
     scroll.current?.scrollTo({ y, animated: false });
     scrollY.current = y;
-    pending.current = { y, at: Date.now() };
+    resting.current = a;
+    pending.current = { y, h: box.height, at: Date.now() };
     moveBand(y);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- runs when the view (or the choice behind it) changes
   }, [view, chosen]);
+
+  const rest = () => {
+    resting.current = anchorNow(content.current, root.current, els.current, scrollY.current, headerNow.current);
+  };
 
   // Where to pick up: the set last being sorted, if it is still unfinished.
   const lastSession = sessions.find(s => s.key === lastKey && !s.extra);
@@ -213,18 +204,24 @@ function Sessions({ limited }: { limited: boolean }) {
           scrollY.current = e.nativeEvent.contentOffset.y;
           moveBand(e.nativeEvent.contentOffset.y);
         }}
+        // The place is worked out here and kept inside what can be scrolled; without this iOS clamps a scripted
+        // scroll a second time, by its own rule that leaves out the space under the home bar.
+        scrollToOverflowEnabled
         onScrollBeginDrag={() => {
           pending.current = null;
         }}
+        onScrollEndDrag={rest}
+        onMomentumScrollEnd={rest}
         onLayout={e => {
           viewH.current = e.nativeEvent.layout.height;
         }}
-        onContentSizeChange={() => {
+        onContentSizeChange={(_, h) => {
           // The new layout's size reaching the scroll view just after a switch: land on the same spot once more,
-          // in case the first scroll arrived before the size did. Tied to that one event, not to a clock.
+          // in case the first scroll arrived before the size did. Only for that layout (the height it was measured
+          // at), so a size change from anything else moves nothing.
           const p = pending.current;
           pending.current = null;
-          if (p && Date.now() - p.at < 600) scroll.current?.scrollTo({ y: p.y, animated: false });
+          if (p && Date.now() - p.at < 600 && Math.abs(h - p.h) < 2) scroll.current?.scrollTo({ y: p.y, animated: false });
         }}>
         <View
           ref={content}
@@ -357,7 +354,7 @@ function Sessions({ limited }: { limited: boolean }) {
             </View>
           ))}
           {rows.map((r, i) => (
-          <View key={idOf(r)} collapsable={false} ref={el => keep(idOf(r), r, el)}>
+          <RowBox key={idOf(r)} guess={tops[i]} hold={el => keep(idOf(r), r, el)}>
           {r.kind === 'head' ? (
             <Text style={[styles.head, { color: c.text, marginTop: r.first ? 12 : view === 'grid' ? 6 : 26 }]} accessibilityRole="header">
               {r.title}
@@ -379,21 +376,21 @@ function Sessions({ limited }: { limited: boolean }) {
               <Icon name={r.open ? 'chevron.up' : 'chevron.down'} size={13} color={c.muted} />
             </Pressable>
           ) : r.kind === 'row' ? (
-            <SessionRow t={r.t} byId={byId} near={near(i)} onPress={() => open(r.t.s)} />
+            <SessionRow t={r.t} byId={byId} onPress={() => open(r.t.s)} />
           ) : r.kind === 'quick' ? (
             <View style={styles.pair}>
               {r.tiles.map(t => (
-                <QuickCard key={t.s.key} t={t} byId={byId} width={tileW} near={near(i)} onPress={() => open(t.s)} />
+                <QuickCard key={t.s.key} t={t} byId={byId} width={tileW} onPress={() => open(t.s)} />
               ))}
             </View>
           ) : (
             <View style={styles.pair}>
               {r.tiles.map(t => (
-                <SessionTile key={t.s.key} t={t} byId={byId} width={tileW} near={near(i)} onPress={() => open(t.s)} />
+                <SessionTile key={t.s.key} t={t} byId={byId} width={tileW} onPress={() => open(t.s)} />
               ))}
             </View>
           )}
-          </View>
+          </RowBox>
           ))}
         </View>
       </ScrollView>
@@ -420,6 +417,75 @@ type Host = ComponentRef<typeof View>;
  *  same call in the browser). */
 function rect(el: Host): { top: number; height: number } {
   return (el as unknown as { getBoundingClientRect(): { top: number; height: number } }).getBoundingClientRect();
+}
+
+type Held = Anchor & { inset: number };
+
+/** The set at the top of the screen right now and where it sits, measured; null at the top of the list. */
+function anchorNow(
+  content: Host | null,
+  root: Host | null,
+  els: ReadonlyMap<string, { el: Host; keys: string[] }>,
+  scrollY: number | null,
+  header: number,
+): Held | null {
+  const box = content && rect(content);
+  // Never scrolled since it opened: it is at the top, and stays there.
+  if (!box || scrollY === null) return null;
+  // How much of the list sits under the header bar (iOS 26 draws the list behind it).
+  const inset = root ? Math.max(0, header - rect(root).top) : 0;
+  const placed: Placed[] = [];
+  for (const { el, keys } of els.values()) {
+    const r = rect(el);
+    placed.push({ key: keys[0], y: r.top - box.top, h: r.height });
+  }
+  const a = pickAnchor(placed, scrollY, inset);
+  return a && { ...a, inset };
+}
+
+// Which stretch of the list is on screen, in whole screens, so rows hear about it once per screen scrolled and
+// Home itself does not redraw while scrolling.
+const where = { at: 0, screen: 800 };
+const watchers = new Set<() => void>();
+function moveNear(y: number, screen: number) {
+  const at = Math.round(y / screen) * screen;
+  if (at === where.at && screen === where.screen) return;
+  where.at = at;
+  where.screen = screen;
+  watchers.forEach(f => f());
+}
+function watch(f: () => void) {
+  watchers.add(f);
+  return () => {
+    watchers.delete(f);
+  };
+}
+const isNear = (top: number) => Math.abs(top - where.at) <= where.screen * 4;
+/** Whether the row this cover is in is within a few screens of what is showing. */
+const Near = createContext(true);
+
+/** One row of Home: holds its place for the view switch and tells its covers whether they are near the screen. */
+function RowBox({ guess, hold, children }: { guess: number; hold: (el: Host | null) => void; children: ReactNode }) {
+  const top = useRef<number | null>(null);
+  const [, redraw] = useState(0);
+  const near = useSyncExternalStore(
+    watch,
+    () => isNear(top.current ?? guess),
+    () => true,
+  );
+  return (
+    <View
+      collapsable={false}
+      ref={hold}
+      onLayout={e => {
+        const y = e.nativeEvent.layout.y;
+        const was = isNear(top.current ?? guess);
+        top.current = y;
+        if (isNear(y) !== was) redraw(n => n + 1);
+      }}>
+      <Near.Provider value={near}>{children}</Near.Provider>
+    </View>
+  );
 }
 
 /** A row's own name in the list. */
@@ -495,8 +561,9 @@ function Progress({ sub, started }: { sub: ReturnType<typeof subOf>; started: bo
   );
 }
 
-function Cover({ id, size, radius: r, near }: { id: string | undefined; size: number; radius: number; near: boolean }) {
+function Cover({ id, size, radius: r }: { id: string | undefined; size: number; radius: number }) {
   const c = useColors();
+  const near = useContext(Near);
   return (
     <View style={{ width: size, height: size, borderRadius: r, overflow: 'hidden', backgroundColor: c.photoBg }}>
       {id && near && (
@@ -514,7 +581,7 @@ function Cover({ id, size, radius: r, near }: { id: string | undefined; size: nu
   );
 }
 
-function SessionTile({ t, byId, width, near, onPress }: { t: Tile; byId: ReadonlyMap<string, Item>; width: number; near: boolean; onPress: () => void }) {
+function SessionTile({ t, byId, width, onPress }: { t: Tile; byId: ReadonlyMap<string, Item>; width: number; onPress: () => void }) {
   const c = useColors();
   const sub = subOf(t, byId);
   return (
@@ -524,7 +591,7 @@ function SessionTile({ t, byId, width, near, onPress }: { t: Tile; byId: Readonl
       accessibilityLabel={`${t.s.title}, ${sub.text}`}
       style={({ pressed }) => ({ width, opacity: pressed ? 0.75 : 1 })}>
       <View>
-        <Cover id={t.cover} size={width} radius={12} near={near} />
+        <Cover id={t.cover} size={width} radius={12} />
         {sub.finished && (
           <View style={[styles.badge, { backgroundColor: c.keep }]}>
             <Icon name="checkmark" size={13} color={c.onKeep} />
@@ -545,7 +612,7 @@ function SessionTile({ t, byId, width, near, onPress }: { t: Tile; byId: Readonl
 }
 
 /** Quick sorts in the grid view: a small card with a thumbnail, so they read as tools beside the month albums. */
-function QuickCard({ t, byId, width, near, onPress }: { t: Tile; byId: ReadonlyMap<string, Item>; width: number; near: boolean; onPress: () => void }) {
+function QuickCard({ t, byId, width, onPress }: { t: Tile; byId: ReadonlyMap<string, Item>; width: number; onPress: () => void }) {
   const c = useColors();
   const sub = subOf(t, byId);
   return (
@@ -554,7 +621,7 @@ function QuickCard({ t, byId, width, near, onPress }: { t: Tile; byId: ReadonlyM
       accessibilityRole="button"
       accessibilityLabel={`${t.s.title}, ${sub.text}`}
       style={({ pressed }) => [styles.quick, { width, backgroundColor: c.card, opacity: pressed ? 0.7 : 1 }]}>
-      <Cover id={t.cover} size={44} radius={8} near={near} />
+      <Cover id={t.cover} size={44} radius={8} />
       <View style={{ flex: 1, gap: 2 }}>
         <Text style={[styles.quickTitle, { color: c.text }]} numberOfLines={2}>
           {t.name}
@@ -568,7 +635,7 @@ function QuickCard({ t, byId, width, near, onPress }: { t: Tile; byId: ReadonlyM
   );
 }
 
-function SessionRow({ t, byId, near, onPress }: { t: Tile; byId: ReadonlyMap<string, Item>; near: boolean; onPress: () => void }) {
+function SessionRow({ t, byId, onPress }: { t: Tile; byId: ReadonlyMap<string, Item>; onPress: () => void }) {
   const c = useColors();
   const sub = subOf(t, byId);
   return (
@@ -578,7 +645,7 @@ function SessionRow({ t, byId, near, onPress }: { t: Tile; byId: ReadonlyMap<str
       accessibilityLabel={`${t.s.title}, ${sub.text}`}
       style={({ pressed }) => [styles.row, { opacity: pressed ? 0.6 : 1 }]}>
       <View>
-        <Cover id={t.cover} size={60} radius={10} near={near} />
+        <Cover id={t.cover} size={60} radius={10} />
         {sub.finished && (
           <View style={[styles.miniBadge, { backgroundColor: c.keep, borderColor: c.bg }]}>
             <Icon name="checkmark" size={10} color={c.onKeep} />
