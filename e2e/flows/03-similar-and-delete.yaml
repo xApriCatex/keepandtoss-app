@@ -1,0 +1,65 @@
+# A pile sorted a set at a time (Similar shots): every tile has its picture; then the bin survives a restart and
+# the photos are really deleted. Runs after 02.
+appId: app.keepandtoss
+name: Similar shots, bin and real delete
+---
+- launchApp:
+    permissions:
+      photos: allow
+- extendedWaitUntil:
+    visible: "Smart Clear\\..*"
+    timeout: 120000
+- tapOn: "Smart Clear\\..*"
+- extendedWaitUntil:
+    visible: "Similar shots, .*"
+    timeout: 300000
+- tapOn: "Similar shots, .*"
+- extendedWaitUntil:
+    visible: "Set 1 of \\d+.*"
+    timeout: 30000
+- extendedWaitUntil:
+    visible:
+      id: "photo-ok"
+    timeout: 30000
+- assertNotVisible:
+    id: "photo-(wait|failed)"
+- takeScreenshot: 08-similar-set
+- tapOn: "Bin \\d+, keep \\d+"
+- assertVisible: "Undo"
+- repeat:
+    while:
+      visible: "Bin \\d+, keep \\d+"
+    commands:
+      - tapOn: "Bin \\d+, keep \\d+"
+- extendedWaitUntil:
+    visible: "Similar shots: all done"
+    timeout: 15000
+- assertVisible: "\\d+ photos went to the bin.*"
+- takeScreenshot: 09-similar-done
+
+# Close the app and open it again: the bin must still hold them.
+- launchApp
+- extendedWaitUntil:
+    visible: "Bin, \\d+.*"
+    timeout: 120000
+- tapOn: "Bin, \\d+.*"
+- extendedWaitUntil:
+    visible:
+      id: "photo-ok"
+    timeout: 30000
+- assertNotVisible:
+    id: "photo-(wait|failed)"
+- takeScreenshot: 10-bin-smart
+- tapOn: "Delete \\d+ photos"
+# iOS's own question.
+- tapOn: "Delete"
+- extendedWaitUntil:
+    visible: "\\d+ photos moved to Recently Deleted"
+    timeout: 30000
+- takeScreenshot: 11-deleted-smart
+- tapOn: "Done"
+# Home again, and the deleted look-alikes are gone from June: two keepers left.
+- extendedWaitUntil:
+    visible: "June 2025.*"
+    timeout: 30000
+- takeScreenshot: 12-home-after
