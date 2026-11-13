@@ -132,7 +132,10 @@ function Sessions({ limited }: { limited: boolean }) {
         // How much of the list sits under the header bar (iOS 26 draws the list behind it).
         const inset = root.current ? Math.max(0, headerNow.current - rect(root.current).top) : 0;
         const placed: Placed[] = [];
-        for (const { el, keys } of els.current.values()) placed.push({ key: keys[0], y: rect(el).top - box.top });
+        for (const { el, keys } of els.current.values()) {
+          const r = rect(el);
+          placed.push({ key: keys[0], y: r.top - box.top, h: r.height });
+        }
         const a = pickAnchor(placed, scrollY.current, inset);
         anchor.current = a && { ...a, inset };
       }),

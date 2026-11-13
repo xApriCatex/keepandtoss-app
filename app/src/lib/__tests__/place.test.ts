@@ -2,10 +2,10 @@ import { pickAnchor, targetFor } from '../place';
 
 // Rows as Home measures them: top edge inside the scrolling content.
 const rows = [
-  { key: 'a', y: 300 },
-  { key: 'b', y: 500 },
-  { key: 'c', y: 700 },
-  { key: 'd', y: 900 },
+  { key: 'a', y: 300, h: 200 },
+  { key: 'b', y: 500, h: 200 },
+  { key: 'c', y: 700, h: 200 },
+  { key: 'd', y: 900, h: 200 },
 ];
 
 describe('pickAnchor', () => {
@@ -18,18 +18,27 @@ describe('pickAnchor', () => {
     expect(pickAnchor(rows, 250, 100)).not.toBeNull();
   });
 
-  it('holds the first set whose top edge is on screen, with its distance from the scroll position', () => {
-    expect(pickAnchor(rows, 320, 0)).toEqual({ key: 'b', delta: 180 });
+  it('holds a set whose top edge is on screen, with its distance from the scroll position', () => {
     expect(pickAnchor(rows, 500, 0)).toEqual({ key: 'b', delta: 0 });
-    expect(pickAnchor(rows, 420, 100)).toEqual({ key: 'c', delta: 280 });
+    expect(pickAnchor(rows, 490, 0)).toEqual({ key: 'b', delta: 10 });
+    expect(pickAnchor(rows, 400, 100)).toEqual({ key: 'b', delta: 100 });
   });
 
-  it('holds the last set when every top edge is above the screen', () => {
-    expect(pickAnchor(rows, 950, 0)).toEqual({ key: 'd', delta: -50 });
+  it('puts a set cut off by the top edge flush with the top, so its name cannot leave the screen', () => {
+    expect(pickAnchor(rows, 320, 0)).toEqual({ key: 'a', delta: 0 });
+    expect(pickAnchor(rows, 420, 100)).toEqual({ key: 'b', delta: 100 });
+    // Only a sliver of the row left showing: the next one is the one at the top.
+    expect(pickAnchor(rows, 490, 0)).toEqual({ key: 'b', delta: 10 });
+    expect(pickAnchor(rows, 480, 0)).toEqual({ key: 'b', delta: 20 });
+    expect(pickAnchor(rows, 470, 0)).toEqual({ key: 'a', delta: 0 });
+  });
+
+  it('holds the last set when everything is above the screen', () => {
+    expect(pickAnchor(rows, 1090, 0)).toEqual({ key: 'd', delta: 0 });
   });
 
   it('does not depend on the order the rows arrive in', () => {
-    expect(pickAnchor([...rows].reverse(), 320, 0)).toEqual({ key: 'b', delta: 180 });
+    expect(pickAnchor([...rows].reverse(), 320, 0)).toEqual({ key: 'a', delta: 0 });
   });
 
   it('has nothing to hold in an empty list', () => {
