@@ -75,7 +75,10 @@ name: Sort a month and really delete
     id: "photo-failed"
 - takeScreenshot: 04-bin
 - tapOn: "Delete 2.*"
-# iOS's own question: "Allow Keep & Toss to delete 2 photos?"
+# iOS's own question. On a slow simulator it can take a while to come up; it must come without a second tap.
+- extendedWaitUntil:
+    visible: "Delete"
+    timeout: 60000
 - tapOn: "Delete"
 - extendedWaitUntil:
     visible: "2 photos moved to Recently Deleted"

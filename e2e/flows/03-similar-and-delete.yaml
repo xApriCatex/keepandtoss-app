@@ -71,7 +71,10 @@ name: Similar shots, bin and real delete
     id: "photo-failed"
 - takeScreenshot: 10-bin-smart
 - tapOn: "Delete \\d+ photos"
-# iOS's own question.
+# iOS's own question. On a slow simulator it can take a while to come up; it must come without a second tap.
+- extendedWaitUntil:
+    visible: "Delete"
+    timeout: 60000
 - tapOn: "Delete"
 - extendedWaitUntil:
     visible: "\\d+ photos moved to Recently Deleted"

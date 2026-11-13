@@ -81,8 +81,10 @@ for FLOW in "$HERE"/flows/*.yaml; do
     # Where the app's own code stood when the flow gave up (a stalled scan shows here as the line it waits on).
     PID="$(pgrep -f "$NAME.app/$NAME" | head -1)"
     if [ -n "$PID" ]; then
-      sample "$PID" 3 -file "$OUT/$F-where-the-app-stood.txt" >/dev/null 2>&1 || true
-      grep -n -i -E "smartclear|vision|VN[A-Z]|semaphore|PHImage|requestImage|Aesthetic" "$OUT/$F-where-the-app-stood.txt" | head -40 || true
+      sample "$PID" 3 -file "$OUT/$F-where-the-app-stood.txt" 2>&1 | tail -2 || true
+      grep -n -i -E "smartclear|vision|VN[A-Z]|semaphore|PHImage|PHPhoto|requestImage|Aesthetic" "$OUT/$F-where-the-app-stood.txt" | head -40 || true
+    else
+      echo "The app was not running when the flow failed (processes with its name: $(pgrep -fl "$NAME" | head -3))."
     fi
     # 01 sets up everything; 03 needs 02's scan. The finger-swipe flow stands alone and still runs.
     case "$F" in
