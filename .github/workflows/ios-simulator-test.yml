@@ -21,7 +21,7 @@ jobs:
       # The built simulator app is kept per version of app/: a change to the flows alone does not compile again.
       - name: Built app from an earlier run
         id: built
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: sim-app
           key: simapp-v1-${{ hashFiles('app/**') }}
@@ -58,6 +58,14 @@ jobs:
           mkdir -p "$GITHUB_WORKSPACE/sim-app"
           cp -R "$RUNNER_TEMP"/dd/Build/Products/Release-iphonesimulator/*.app "$GITHUB_WORKSPACE/sim-app/"
           ls "$GITHUB_WORKSPACE/sim-app"
+
+      # Saved at once, so a run whose robot part fails still spares the next run the compile.
+      - name: Keep the built app for later runs
+        if: steps.built.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: sim-app
+          key: ${{ steps.built.outputs.cache-primary-key }}
 
       - uses: actions/setup-java@v4
         with:
