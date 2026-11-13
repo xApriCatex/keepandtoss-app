@@ -77,7 +77,18 @@ export async function stillListed(list: readonly Item[]): Promise<Set<string>> {
   return new Set(list.map(i => i.id));
 }
 
-export type DeleteResult = 'deleted' | 'cancelled' | 'failed';
+export function listId(id: string): string {
+  return id;
+}
+
+export type Live = { id: string; fav: boolean; away: boolean; pick: boolean; frame: boolean; edited?: boolean };
+
+/** Only a phone can ask Photos; null says "cannot be asked this way". */
+export async function check(_ids: readonly string[], _deep: boolean): Promise<Map<string, Live> | null> {
+  return null;
+}
+
+export type DeleteResult = 'deleted' | 'cancelled' | 'failed' | string[];
 
 export async function deleteItems(ids: string[]): Promise<DeleteResult> {
   const ok = typeof confirm === 'undefined' ? true : confirm(`Allow "Keep & Toss" to delete ${ids.length} photos? (preview)`);

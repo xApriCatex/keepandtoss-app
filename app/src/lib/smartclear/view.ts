@@ -1,12 +1,7 @@
 // What the Smart Clear screens show: each pile's name and blurb, the reason a photo is suggested to keep, and the
 // piles built from the latest scan and the person's marks.
 import type { SFSymbol } from 'expo-symbols';
-import { useMemo } from 'react';
-
-import { useStore } from '../store';
-import { buildPiles } from './piles';
-import { useScan } from './scanner';
-import type { PileKind, Reason, Results } from './types';
+import type { PileKind, Reason } from './types';
 
 export const SMART_PREFIX = 'smart-';
 
@@ -39,21 +34,4 @@ export function kindOf(key: string | undefined): PileKind | null {
   const k = key.slice(SMART_PREFIX.length) as PileKind;
   // Own keys only: "smart-constructor" or "smart-toString" must not count as piles.
   return Object.prototype.hasOwnProperty.call(PILE_INFO, k) ? k : null;
-}
-
-/** The piles from the latest scan, minus whatever is already in the bin; rebuilt when either changes. */
-const EMPTY: Results = { piles: [], count: 0, bytes: 0, cloud: 0, checked: 0, checkable: 0 };
-
-export function useResults(enabled = true): Results {
-  const scored = useScan(s => s.scored);
-  const pairs = useScan(s => s.pairs);
-  const kept = useStore(s => s.kept);
-  const tossedSet = useStore(s => s.tossedSet);
-  const byId = useStore(s => s.byId);
-  return useMemo(() => {
-    if (!enabled) return EMPTY;
-    // Photos gone from the phone since the scan are left out.
-    const here = scored.filter(s => byId.has(s.id));
-    return buildPiles(here, pairs, { kept, tossed: tossedSet });
-  }, [enabled, scored, pairs, kept, tossedSet, byId]);
 }

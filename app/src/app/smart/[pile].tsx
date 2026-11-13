@@ -2,7 +2,7 @@
 // tap a photo to change it, press and hold to see it big. One button decides the whole set; Undo takes it back.
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { AccessibilityInfo, Modal, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { AccessibilityInfo, FlatList, Modal, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { formatDate, formatDuration, photos } from '@/lib/sessions';
@@ -10,7 +10,8 @@ import { isProtected } from '@/lib/smartclear/piles';
 import { useScan } from '@/lib/smartclear/scanner';
 import { aboutBytes, estimate } from '@/lib/smartclear/size';
 import type { Group, GroupKind, Scored } from '@/lib/smartclear/types';
-import { PILE_INFO, REASON_TEXT, useResults } from '@/lib/smartclear/view';
+import { useResults } from '@/lib/smartclear/results';
+import { PILE_INFO, REASON_TEXT } from '@/lib/smartclear/view';
 import { left as quotaLeft } from '@/lib/quota';
 import { commitSet, dayDate, getState, retrySave, unmarkMany, useStore, type SetCommit } from '@/lib/store';
 import { useUnlock } from '@/lib/unlock';
@@ -266,35 +267,43 @@ export default function SetReview() {
 
   return (
     <View style={{ flex: 1, backgroundColor: c.bg }}>
-      <ScrollView
+      {/* A burst can run to hundreds of frames, so only the rows on screen are drawn. */}
+      <FlatList
+        key={`${current.key}-${cols}`}
+        data={current.ids}
+        keyExtractor={id => id}
+        numColumns={cols}
+        initialNumToRender={18}
+        windowSize={7}
         contentInsetAdjustmentBehavior="automatic"
-        contentContainerStyle={{ padding: PAD, paddingBottom: bigText ? 0 : barH + 16, gap: 12 }}>
-        <View style={styles.head}>
-          <Text style={[styles.pos, { color: c.muted }]} accessibilityLiveRegion="polite">
-            Set {handled + 1} of {handled + left}
-            {groups.length > left ? ` · ${groups.length - left} skipped` : ''}
-          </Text>
-          <Text style={[styles.note, { color: c.muted }]}>
-            Tap a photo to change it. Press and hold to see it big.
-          </Text>
-        </View>
-        <View style={[styles.grid, { gap: GAP }]} onLayout={e => setGridW(e.nativeEvent.layout.width)}>
-          {current.ids.map(id => (
-            <Tile
-              key={id}
-              id={id}
-              size={size}
-              s={byScore.get(id)}
-              binned={bin.has(id)}
-              lockedWhy={lockedWhy(id)}
-              reason={current.why[id] ? REASON_TEXT[current.why[id]] : null}
-              onPress={() => flip(current, id)}
-              onLong={() => setLook(id)}
-            />
-          ))}
-        </View>
-        {bigText && footer}
-      </ScrollView>
+        onLayout={e => setGridW(e.nativeEvent.layout.width - PAD * 2)}
+        contentContainerStyle={{ padding: PAD, paddingBottom: bigText ? 0 : barH + 16, gap: GAP }}
+        columnWrapperStyle={{ gap: GAP }}
+        ListHeaderComponent={
+          <View style={[styles.head, { marginBottom: 12 - GAP }]}>
+            <Text style={[styles.pos, { color: c.muted }]} accessibilityLiveRegion="polite">
+              Set {handled + 1} of {handled + left}
+              {groups.length > left ? ` · ${groups.length - left} skipped` : ''}
+            </Text>
+            <Text style={[styles.note, { color: c.muted }]}>
+              Tap a photo to change it. Press and hold to see it big.
+            </Text>
+          </View>
+        }
+        renderItem={({ item: id }) => (
+          <Tile
+            id={id}
+            size={size}
+            s={byScore.get(id)}
+            binned={bin.has(id)}
+            lockedWhy={lockedWhy(id)}
+            reason={current.why[id] ? REASON_TEXT[current.why[id]] : null}
+            onPress={() => flip(current, id)}
+            onLong={() => setLook(id)}
+          />
+        )}
+        ListFooterComponent={bigText ? <View style={{ marginTop: 12 - GAP }}>{footer}</View> : undefined}
+      />
 
       {!bigText && footer}
 
@@ -413,7 +422,6 @@ const styles = StyleSheet.create({
   head: { gap: 4 },
   pos: { fontSize: 16, lineHeight: 22, fontWeight: '600', fontVariant: ['tabular-nums'] },
   note: { fontSize: 15, lineHeight: 21 },
-  grid: { flexDirection: 'row', flexWrap: 'wrap' },
   tile: { borderRadius: 12, overflow: 'hidden', borderWidth: 3 },
   mark: {
     position: 'absolute',

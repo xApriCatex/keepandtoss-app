@@ -65,8 +65,18 @@ public class SmartClearModule: Module {
       return SmartScanner.shared.load()
     }
 
-    AsyncFunction("frame") { (id: String, px: Int, promise: Promise) in
-      FrameStore.shared.frame(id: id, px: px) { url in
+    AsyncFunction("check") { (ids: [String], deep: Bool) -> [[String: Any]] in
+      return Library.check(ids: ids, deep: deep)
+    }
+
+    AsyncFunction("remove") { (ids: [String], promise: Promise) in
+      Library.remove(ids: ids) { status, gone in
+        promise.resolve(["status": status, "ids": gone])
+      }
+    }
+
+    AsyncFunction("frame") { (id: String, px: Int, fresh: Bool, promise: Promise) in
+      FrameStore.shared.frame(id: id, px: px, fresh: fresh) { url in
         if let url = url {
           promise.resolve(url)
         } else {
@@ -968,10 +978,101 @@ final class SmartScanner {
   }
 }
 
+// ---- Photos, asked directly ----
+
+/// The photo list's library looks a photo up the way the Photos app lists them: one photo per burst. Anything that
+/// must also reach a burst's other frames (checking, deleting, drawing) asks Photos here instead.
+private enum Library {
+  static func bare(_ id: String) -> String {
+    return id.hasPrefix("ph://") ? String(id.dropFirst(5)) : id
+  }
+
+  static func allowed() -> Bool {
+    let s = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+    return s == .authorized || s == .limited
+  }
+
+  /// The photos with these ids, burst frames included, keyed by bare id. A photo in the Hidden album may come back
+  /// too (marked `isHidden`): callers treat it like one that is gone.
+  static func find(_ ids: [String]) -> [String: PHAsset] {
+    var out: [String: PHAsset] = [:]
+    if ids.isEmpty || !allowed() { return out }
+    let o = PHFetchOptions()
+    o.includeAllBurstAssets = true
+    o.includeHiddenAssets = true
+    let result = PHAsset.fetchAssets(withLocalIdentifiers: ids.map { bare($0) }, options: o)
+    result.enumerateObjects { a, _, _ in
+      out[a.localIdentifier] = a
+    }
+    return out
+  }
+
+  /// How each photo stands in Photos right now. A photo that is gone has no row. `deep` also reads whether it has
+  /// been edited (slower).
+  static func check(ids: [String], deep: Bool) -> [[String: Any]] {
+    let found = find(ids)
+    var out: [[String: Any]] = []
+    out.reserveCapacity(found.count)
+    for id in ids {
+      guard let a = found[bare(id)] else { continue }
+      let inBurst = a.burstIdentifier != nil
+      let pick = a.representsBurst
+        || a.burstSelectionTypes.contains(.userPick)
+        || a.burstSelectionTypes.contains(.autoPick)
+      var row: [String: Any] = [
+        "id": id,
+        "fav": a.isFavorite,
+        "away": a.isHidden,
+        "pick": inBurst && pick,
+        "frame": inBurst && !a.representsBurst,
+      ]
+      if deep {
+        row["edited"] = PHAssetResource.assetResources(for: a).contains { $0.type == .adjustmentData }
+      }
+      out.append(row)
+    }
+    return out
+  }
+
+  /// Deletes these photos (iOS asks the person first) and reports the ids that really went. A photo that is not
+  /// there any more, or sits in the Hidden album, is left out.
+  static func remove(ids: [String], done: @escaping (String, [String]) -> Void) {
+    if !allowed() {
+      done("failed", [])
+      return
+    }
+    let found = find(ids)
+    var gone: [String] = []
+    var assets: [PHAsset] = []
+    var seen = Set<String>()
+    for id in ids {
+      guard let a = found[bare(id)], !a.isHidden, !seen.contains(a.localIdentifier) else { continue }
+      seen.insert(a.localIdentifier)
+      gone.append(id)
+      assets.append(a)
+    }
+    if assets.isEmpty {
+      done("deleted", [])
+      return
+    }
+    PHPhotoLibrary.shared().performChanges({
+      PHAssetChangeRequest.deleteAssets(assets as NSArray)
+    }, completionHandler: { ok, error in
+      if ok {
+        done("deleted", gone)
+        return
+      }
+      // "Don't Allow" on iOS's own question comes back as PHPhotosErrorUserCancelled (3072).
+      let code = (error as NSError?)?.code ?? 0
+      done(code == 3072 ? "cancelled" : "failed", [])
+    })
+  }
+}
+
 // ---- pictures of burst frames ----
 
-/// The app's picture loader finds a photo the way the Photos app lists them: one photo per burst. The other frames
-/// of a burst are drawn here instead, into small files in the cache folder (iOS may clear it; they are remade).
+/// The app's picture loader cannot find a burst's other frames, so they are drawn here instead, into small files in
+/// the cache folder (iOS may clear it; they are remade).
 private final class FrameStore {
   static let shared = FrameStore()
 
@@ -1001,30 +1102,28 @@ private final class FrameStore {
     }
   }
 
-  func frame(id: String, px: Int, done: @escaping (String?) -> Void) {
-    let localId = id.hasPrefix("ph://") ? String(id.dropFirst(5)) : id
+  /// `fresh` draws the picture again even when a file for it is already there ("Try again").
+  func frame(id: String, px: Int, fresh: Bool, done: @escaping (String?) -> Void) {
     let side = min(4096, max(64, px))
-    let name = String(localId.map { ($0.isASCII && ($0.isLetter || $0.isNumber)) || $0 == "-" ? $0 : "_" })
     let folder = dir
-    let file = folder.appendingPathComponent("\(name)-\(side).jpg")
     queue.addOperation {
+      // Photos is asked every time, before any saved picture is handed out: access may have been taken away, or
+      // the photo deleted or hidden, since it was drawn.
+      guard let asset = Library.find([id]).values.first, !asset.isHidden else {
+        done(nil)
+        return
+      }
+      let localId = asset.localIdentifier
+      let name = String(localId.map { ($0.isASCII && ($0.isLetter || $0.isNumber)) || $0 == "-" ? $0 : "_" })
+      // The photo's last-changed time is part of the name, so an edited photo is drawn again.
+      let stamp = Int(asset.modificationDate?.timeIntervalSince1970 ?? 0)
+      let file = folder.appendingPathComponent("\(name)-\(stamp)-\(side).jpg")
       let fm = FileManager.default
-      if fm.fileExists(atPath: file.path) {
+      if fresh {
+        try? fm.removeItem(at: file)
+      } else if fm.fileExists(atPath: file.path) {
         try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: file.path)
         done(file.absoluteString)
-        return
-      }
-      let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
-      guard status == .authorized || status == .limited else {
-        done(nil)
-        return
-      }
-      let fo = PHFetchOptions()
-      fo.includeAllBurstAssets = true
-      fo.includeHiddenAssets = true
-      fo.fetchLimit = 1
-      guard let asset = PHAsset.fetchAssets(withLocalIdentifiers: [localId], options: fo).firstObject else {
-        done(nil)
         return
       }
       let o = PHImageRequestOptions()

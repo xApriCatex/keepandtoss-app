@@ -15,7 +15,7 @@ import { countOf, progress, type Item, type Session } from '@/lib/sessions';
 import { dismissMarksNotice, reload, retrySave, useSessions, useStore } from '@/lib/store';
 import { useScan } from '@/lib/smartclear/scanner';
 import { aboutBytes } from '@/lib/smartclear/size';
-import { useResults } from '@/lib/smartclear/view';
+import { useResults } from '@/lib/smartclear/results';
 import { Icon } from '@/ui/Icon';
 import { useColors } from '@/ui/theme';
 import { Welcome } from '@/ui/Welcome';

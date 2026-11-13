@@ -85,6 +85,15 @@ function indexOf(items: readonly Item[], hidden: ReadonlyMap<string, Item>): Map
 }
 const QUOTA_KEY = 'quota';
 
+/** Photos' own word on these photos right now (burst frames included), or null where it cannot be asked this way
+ *  (the browser preview). A photo that is gone has no entry. */
+function check(ids: readonly string[], deep: boolean): Promise<Map<string, lib.Live> | null> {
+  return lib.check ? lib.check(ids, deep) : Promise.resolve(null);
+}
+const listId = (id: string) => (lib.listId ? lib.listId(id) : id);
+/** Still fair game for the bin: there, and not a favourite, hidden away, a burst's pick or edited. */
+const binnable = (l: lib.Live | undefined) => !!l && !l.fav && !l.away && !l.pick && l.edited !== true;
+
 let state: State = {
   ready: false,
   access: null,
@@ -239,7 +248,7 @@ export async function init() {
   try {
     const raw = await readText(HIDDEN_FILE);
     const list = raw ? JSON.parse(raw) : null;
-    if (Array.isArray(list)) set({ hidden: new Map(list.filter(validItem).map((i: Item) => [i.id, i])) });
+    if (Array.isArray(list)) adoptHidden(list.filter(validItem));
   } catch {}
   const storedRaw = await readSecret(QUOTA_KEY);
   set({ quota: quota.parse(storedRaw) });
@@ -304,13 +313,30 @@ export function reload(): Promise<void> {
       try {
         const askedWith = state.access;
         const items = await lib.loadItems();
+        // The saved burst frames are checked too: one deleted, hidden away or made its burst's own photo since goes.
+        const had = state.hidden;
+        let hidden = had;
+        if (had.size) {
+          const live = await check([...had.keys()], false).catch(() => null);
+          if (state.hidden !== had) hidden = state.hidden;
+          else if (live) {
+            const still = new Map(
+              [...had].filter(([id]) => {
+                const l = live.get(id);
+                return !!l && l.frame && !l.away;
+              }),
+            );
+            if (still.size !== had.size) hidden = still;
+          }
+        }
         // Access changed while reading (limited to full, or taken away): this result is stale, read again.
         if (state.access !== askedWith) {
           again = state.access === 'all' || state.access === 'limited';
           continue;
         }
-        const byId = indexOf(items, state.hidden);
+        const byId = indexOf(items, hidden);
         const next: Partial<State> = { items, byId };
+        if (hidden !== state.hidden) next.hidden = hidden;
         // With full access, a mark for a photo that no longer exists can go. With limited access the
         // photo may just be hidden from us, so the mark stays.
         if (state.access === 'all') {
@@ -320,6 +346,7 @@ export function reload(): Promise<void> {
           if (tossed.length !== state.tossed.length) next.tossed = tossed;
         }
         set({ ...next, loadFailed: false });
+        if (next.hidden) saveHidden();
         if (next.kept || next.tossed) save();
       } catch {
         set({ loadFailed: true });
@@ -413,9 +440,16 @@ export function decideMany(
   return { charged, ids: fresh.map(e => e.id) };
 }
 
+/** Of these photos, the ones Smart Clear must not offer for the bin as Photos has them right now: made a favourite,
+ *  edited, picked for their burst, hidden or deleted since the scan. Empty where Photos cannot be asked this way. */
+export async function protectedNow(ids: readonly string[]): Promise<Set<string>> {
+  const live = await check(ids, true);
+  return new Set(live ? ids.filter(id => !binnable(live.get(id))) : []);
+}
+
 /** Smart Clear's commit: the photos chosen for the bin are checked against Photos right now, since the scan may be
- *  old. One made a favourite, hidden or deleted in Photos since is kept instead (a deleted one is skipped). When
- *  Photos cannot be asked, nothing is decided and the reply says so. */
+ *  old. One made a favourite, edited, picked for its burst, hidden or deleted in Photos since is kept instead (a
+ *  deleted one is skipped). When Photos cannot be asked, nothing is decided and the reply says so. */
 export async function commitSet(
   entries: readonly SetEntry[],
   unlimited: boolean,
@@ -423,11 +457,15 @@ export async function commitSet(
   const toss = [...new Set(entries.filter(e => e.kind === 'toss').map(e => e.id))];
   let ok: Set<string>;
   try {
-    const listed = toss.map(id => state.byId.get(id)).filter((i): i is Item => !!i && !state.hidden.has(i.id));
-    const [favs, shown] = await Promise.all([Promise.all(toss.map(id => lib.isFavorite(id))), lib.stillListed(listed)]);
-    // Burst frames are not in the photo list (iOS lists only the burst's pick), so only the favourite check applies.
-    const inList = new Set(listed.map(i => i.id));
-    ok = new Set(toss.filter((id, n) => !favs[n] && (!inList.has(id) || shown.has(id))));
+    const live = toss.length ? await check(toss, true) : new Map<string, lib.Live>();
+    if (live) ok = new Set(toss.filter(id => binnable(live.get(id))));
+    else {
+      // The preview's way, through the photo list's own library.
+      const listed = toss.map(id => state.byId.get(id)).filter((i): i is Item => !!i && !state.hidden.has(i.id));
+      const [favs, shown] = await Promise.all([Promise.all(toss.map(id => lib.isFavorite(id))), lib.stillListed(listed)]);
+      const inList = new Set(listed.map(i => i.id));
+      ok = new Set(toss.filter((id, n) => !favs[n] && (!inList.has(id) || shown.has(id))));
+    }
   } catch {
     return 'unchecked';
   }
@@ -474,30 +512,54 @@ export async function emptyBin(): Promise<number | 'cancelled' | 'failed'> {
   set({ deleting: true });
   // A delete that throws instead of answering counts as failed: the bin must never stay stuck on "deleting".
   const r = await lib.deleteItems(ids).catch(() => 'failed' as const);
-  if (r !== 'deleted') {
+  if (r === 'cancelled' || r === 'failed') {
     set({ deleting: false });
     return r;
   }
-  const gone = new Set(ids);
+  // Only what Photos really deleted counts. A burst frame it did not delete was not there to delete any more (or
+  // has been hidden away in Photos): it leaves the bin without being counted. Any other photo left over is settled
+  // by the reload below.
+  const gone = new Set(r === 'deleted' ? ids : r);
+  const out = new Set([...gone, ...ids.filter(id => state.hidden.has(id))]);
   const items = state.items.filter(i => !gone.has(i.id));
-  const hidden = new Map([...state.hidden].filter(([id]) => !gone.has(id)));
+  const hidden = new Map([...state.hidden].filter(([id]) => !out.has(id)));
   const hiddenChanged = hidden.size !== state.hidden.size;
   set({
     deleting: false,
-    deleted: state.deleted + ids.length,
-    tossed: state.tossed.filter(id => !gone.has(id)),
+    deleted: state.deleted + gone.size,
+    tossed: state.tossed.filter(id => !out.has(id)),
     items,
     hidden,
     byId: indexOf(items, hidden),
   });
   flush();
   if (hiddenChanged) saveHidden();
-  return ids.length;
+  if (gone.size < ids.length) reload();
+  return gone.size;
 }
 
 function validItem(i: unknown): i is Item {
   const o = i as Item;
   return !!o && typeof o.id === 'string' && typeof o.time === 'number' && typeof o.video === 'boolean';
+}
+
+/** The saved burst frames. Builds 13 to 16 saved them, and the choices made on them, under the scanner's bare names;
+ *  here they take the photo list's names, so those choices are not lost (keep wins a clash). */
+function adoptHidden(list: Item[]) {
+  const renamed = new Map<string, string>();
+  const hidden = new Map<string, Item>();
+  for (const i of list) {
+    const id = listId(i.id);
+    if (id !== i.id) renamed.set(i.id, id);
+    hidden.set(id, id === i.id ? i : { ...i, id });
+  }
+  set({ hidden });
+  if (!renamed.size) return;
+  const to = (id: string) => renamed.get(id) ?? id;
+  const kept = new Set([...state.kept].map(to));
+  set({ kept, tossed: [...new Set(state.tossed.map(to))].filter(id => !kept.has(id)) });
+  saveHidden();
+  save();
 }
 
 function saveHidden() {

@@ -17,11 +17,13 @@ import {
 
 import { FREE_PER_DAY, left as quotaLeft } from "@/lib/quota";
 import { countOf, deck, progress, type Session } from "@/lib/sessions";
-import { kindOf, PILE_INFO, useResults } from "@/lib/smartclear/view";
+import { useResults } from "@/lib/smartclear/results";
+import { kindOf, PILE_INFO } from "@/lib/smartclear/view";
 import {
   dayDate,
   decide,
   getState,
+  protectedNow,
   retrySave,
   unmark,
   useSessions,
@@ -58,14 +60,34 @@ export default function Swipe() {
   // Set during render (React's "adjust state when a prop changes" pattern), so the first frame already has it.
   if (frozen === null && live) setFrozen(live);
   const smartIds = frozen ?? live;
+  // The scan may be days old: a photo made a favourite, edited, hidden or deleted in Photos since leaves the pile.
+  const [stale, setStale] = useState<ReadonlySet<string> | null>(null);
+  useEffect(() => {
+    if (!frozen) return;
+    let on = true;
+    protectedNow(frozen).then(
+      (s) => {
+        if (on && s.size) setStale(s);
+      },
+      () => {},
+    );
+    return () => {
+      on = false;
+    };
+  }, [frozen]);
   const session = useMemo<Session | undefined>(
     () =>
       smartKind
         ? smartIds
-          ? { key, title: PILE_INFO[smartKind].title, ids: [...smartIds], extra: true }
+          ? {
+              key,
+              title: PILE_INFO[smartKind].title,
+              ids: stale ? smartIds.filter((id) => !stale.has(id)) : [...smartIds],
+              extra: true,
+            }
           : undefined
         : months.find((s) => s.key === key),
-    [smartKind, smartIds, months, key],
+    [smartKind, smartIds, stale, months, key],
   );
   const byId = useStore((s) => s.byId);
   const kept = useStore((s) => s.kept);

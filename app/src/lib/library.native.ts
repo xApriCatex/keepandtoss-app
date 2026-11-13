@@ -13,7 +13,10 @@ import {
 } from 'expo-media-library';
 import { Linking } from 'react-native';
 
+import { SmartClear, type Live } from '../../modules/smart-clear';
 import type { Item } from './sessions';
+
+export type { Live };
 
 export type Access = 'undetermined' | 'denied' | 'limited' | 'all';
 
@@ -71,12 +74,36 @@ export async function stillListed(items: readonly Item[]): Promise<Set<string>> 
   return new Set(rows.map(r => r.id));
 }
 
-export type DeleteResult = 'deleted' | 'cancelled' | 'failed';
+/** The name the photo list gives a photo: "ph://" and its library id. */
+export function listId(id: string): string {
+  return imageUri(id);
+}
+
+/** Photos' own word on these photos right now, burst frames included (the photo list's library cannot see those).
+ *  A photo that is gone has no entry. `deep` also reads whether each has been edited. */
+export async function check(ids: readonly string[], deep: boolean): Promise<Map<string, Live> | null> {
+  if (!SmartClear) return null;
+  if (!ids.length) return new Map();
+  const rows = await SmartClear.check([...ids], deep);
+  return new Map(rows.map(r => [r.id, r]));
+}
+
+/** 'deleted': every photo asked for went. A list: only those went (the rest were not there to delete). */
+export type DeleteResult = 'deleted' | 'cancelled' | 'failed' | string[];
 
 /** iOS shows its own "Allow Keep & Toss to delete N photos?" question. 'cancelled' when the person says no there,
  *  'failed' when iOS could not delete them. */
 export async function deleteItems(ids: string[]): Promise<DeleteResult> {
   if (!ids.length) return 'deleted';
+  if (SmartClear) {
+    // The photo list's library cannot find a burst's spare frames, so it would report them deleted and leave them.
+    try {
+      const r = await SmartClear.remove(ids);
+      return r.status === 'deleted' ? r.ids : r.status;
+    } catch {
+      return 'failed';
+    }
+  }
   try {
     await Asset.delete(ids.map(id => new Asset(imageUri(id))));
     return 'deleted';
