@@ -1,0 +1,51 @@
+import { pickAnchor, targetFor } from '../place';
+
+// Rows as Home measures them: top edge inside the scrolling content.
+const rows = [
+  { key: 'a', y: 300 },
+  { key: 'b', y: 500 },
+  { key: 'c', y: 700 },
+  { key: 'd', y: 900 },
+];
+
+describe('pickAnchor', () => {
+  it('holds nothing while the lines above the first set are still showing', () => {
+    expect(pickAnchor(rows, 0, 0)).toBeNull();
+    expect(pickAnchor(rows, 200, 0)).toBeNull();
+    expect(pickAnchor(rows, 300, 0)).toBeNull();
+    // Under a see-through header bar the first set counts as showing only below the bar.
+    expect(pickAnchor(rows, 150, 100)).toBeNull();
+    expect(pickAnchor(rows, 250, 100)).not.toBeNull();
+  });
+
+  it('holds the first set whose top edge is on screen, with its distance from the scroll position', () => {
+    expect(pickAnchor(rows, 320, 0)).toEqual({ key: 'b', delta: 180 });
+    expect(pickAnchor(rows, 500, 0)).toEqual({ key: 'b', delta: 0 });
+    expect(pickAnchor(rows, 420, 100)).toEqual({ key: 'c', delta: 280 });
+  });
+
+  it('holds the last set when every top edge is above the screen', () => {
+    expect(pickAnchor(rows, 950, 0)).toEqual({ key: 'd', delta: -50 });
+  });
+
+  it('does not depend on the order the rows arrive in', () => {
+    expect(pickAnchor([...rows].reverse(), 320, 0)).toEqual({ key: 'b', delta: 180 });
+  });
+
+  it('has nothing to hold in an empty list', () => {
+    expect(pickAnchor([], 100, 0)).toBeNull();
+  });
+});
+
+describe('targetFor', () => {
+  it('puts the row back at the same distance', () => {
+    expect(targetFor(1200, 180, 0, 5000)).toBe(1020);
+  });
+  it('stays inside what can be scrolled', () => {
+    expect(targetFor(100, 180, 0, 5000)).toBe(0);
+    expect(targetFor(100, 180, -90, 5000)).toBe(-80);
+    expect(targetFor(4990, 10, 0, 4000)).toBe(4000);
+    // A list shorter than the screen cannot scroll at all.
+    expect(targetFor(400, 10, 0, -200)).toBe(0);
+  });
+});
