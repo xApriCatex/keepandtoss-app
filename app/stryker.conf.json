@@ -1,0 +1,11 @@
+{
+  "testRunner": "jest",
+  "jest": { "projectType": "custom", "enableFindRelatedTests": true },
+  "mutate": ["src/lib/quota.ts", "src/lib/unlock-common.ts", "src/lib/unlock.native.ts", "src/lib/sessions.ts", "src/lib/smartclear/piles.ts"],
+  "coverageAnalysis": "perTest",
+  "reporters": ["clear-text", "json"],
+  "jsonReporter": { "fileName": "reports/mutation/mutation.json" },
+  "tempDirName": ".stryker-tmp",
+  "concurrency": 3,
+  "timeoutMS": 20000
+}

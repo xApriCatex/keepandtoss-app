@@ -42,3 +42,7 @@ example
 /ios
 /android
 credentials.json
+
+# mutation testing (Stryker) scratch
+.stryker-tmp/
+reports/mutation/
