@@ -38,8 +38,15 @@ const mockNative = {
   load: async () => mockNative.snapshot,
   addListener: () => ({ remove: () => {} }),
 };
-jest.mock('../../../modules/smart-clear', () => ({ SmartClear: mockNative }));
+// A getter, not `{ SmartClear: mockNative }`: jest runs this factory before `mockNative` is set, so a plain value was
+// undefined and this test quietly ran the web demo scan instead of the phone's (found by the blind-spot run, 2026-11-15).
+jest.mock('../../../modules/smart-clear', () => ({
+  get SmartClear() {
+    return mockNative;
+  },
+}));
 jest.mock('react-native', () => ({
+  Platform: { OS: 'ios' },
   AppState: { currentState: 'active', addEventListener: () => ({ remove: () => {} }) },
 }));
 
@@ -62,7 +69,10 @@ it('a scan from the phone lands on the photo list’s ids: every pile shows, and
   };
   expect((mockNative.snapshot.scored as { id: string }[]).every(o => !o.id.startsWith('ph://'))).toBe(true);
 
+  let nativeScans = 0;
+  mockNative.scan = async () => (nativeScans++, 'done');
   expect(await scanner.scan()).toBe('done');
+  expect(nativeScans).toBe(1);
   const s = scanner.getScan();
   const st = store.getState();
 

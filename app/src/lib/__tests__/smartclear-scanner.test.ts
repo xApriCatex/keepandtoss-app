@@ -66,7 +66,13 @@ jest.mock('../../../modules/smart-clear', () => ({
   },
 }));
 let mockAppState: { current: string; cb: ((s: string) => void) | null } = { current: 'active', cb: null };
+let mockOS = 'web';
 jest.mock('react-native', () => ({
+  Platform: {
+    get OS() {
+      return mockOS;
+    },
+  },
   AppState: {
     get currentState() {
       return mockAppState.current;
@@ -104,6 +110,16 @@ it('drops malformed rows and pairs instead of crashing', () => {
     ['a', 'b', 0.1],
     ['c', 'd', 0.2],
   ]);
+});
+
+it('on a phone without the native scanner the scan fails instead of running the made-up preview scan', async () => {
+  mockOS = 'ios';
+  const r = await scanner.scan();
+  mockOS = 'web';
+  expect(r).toBe('failed');
+  expect(scanner.getScan().status).toBe('failed');
+  expect(scanner.getScan().scored).toHaveLength(0);
+  expect(scanner.getScan().pairs).toHaveLength(0);
 });
 
 it('the web preview scan fills every kind of pile and hands hidden burst frames to the store', async () => {

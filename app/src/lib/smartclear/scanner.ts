@@ -1,7 +1,7 @@
 // Runs the phone's scanner and keeps what it found. On the web preview (no native module) a made-up scan of the
 // demo library stands in, so every Smart Clear screen can be clicked through on the PC.
 import { useSyncExternalStore } from 'react';
-import { AppState } from 'react-native';
+import { AppState, Platform } from 'react-native';
 
 import { SmartClear, type Phase, type ScanStatus, type Snapshot } from '../../../modules/smart-clear';
 import * as store from '../store';
@@ -159,7 +159,10 @@ export function scan(force = false): Promise<ScanState['status']> {
   watchApp();
   stopped = false;
   set({ status: 'scanning', phase: 'metadata', done: 0, total: 0 });
-  running = (SmartClear ? nativeScan(force) : demoScan()).finally(() => {
+  // The made-up scan is for the PC preview only. On a phone a missing scanner is a failure, never the demo: the demo
+  // would pair the owner's REAL photos as look-alikes and offer them for deletion.
+  const run = SmartClear ? nativeScan(force) : Platform.OS === 'web' ? demoScan() : noScanner();
+  running = run.finally(() => {
     running = null;
   });
   return running;
@@ -192,6 +195,11 @@ export function cancel() {
   stopped = true;
   if (SmartClear) SmartClear.cancel().catch(() => {});
   else demoCancelled = true;
+}
+
+async function noScanner(): Promise<ScanState['status']> {
+  set({ status: 'failed', phase: null });
+  return 'failed';
 }
 
 // ---- the web preview ----
