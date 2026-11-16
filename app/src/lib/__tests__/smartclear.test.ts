@@ -76,6 +76,10 @@ describe('completeLinkage', () => {
   it('ignores pairs over the cut-off', () => {
     expect(completeLinkage(['a', 'b'], new Map([[k('a', 'b'), 0.31]]), 0.3, 30)).toEqual([]);
   });
+  it('reads only "lower|higher" keys, as before the rewrite (a reversed key is not a match)', () => {
+    expect(completeLinkage(['a', 'b'], new Map([['b|a', 0.1]]), 0.3, 30)).toEqual([]);
+    expect(completeLinkage(['a', 'b'], new Map([['a|b', 0.1]]), 0.3, 30)).toEqual([['a', 'b']]);
+  });
 });
 
 describe('best and keepers', () => {

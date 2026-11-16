@@ -55,7 +55,14 @@ jest.mock('react', () => ({
   },
 }));
 jest.mock('react-native', () => ({ AppState: { addEventListener: () => ({ remove() {} }) } }));
-jest.mock('../storage', () => ({ readSecret: async () => null, writeSecret: async () => {} }));
+// The keychain is a real little store here, so a test can see the cached "owned" note change.
+const mockSecrets = new Map<string, string>();
+jest.mock('../storage', () => ({
+  readSecret: async (k: string) => mockSecrets.get(k) ?? null,
+  writeSecret: async (k: string, v: string) => {
+    mockSecrets.set(k, v);
+  },
+}));
 
 type Unlock = typeof import('../unlock.native');
 function load(setup: Partial<typeof mockKit> = {}): Unlock {
@@ -65,6 +72,7 @@ function load(setup: Partial<typeof mockKit> = {}): Unlock {
     { finished: [], restoreThrows: false, owned: false, onPurchase: null, onError: null },
     setup,
   );
+  mockSecrets.clear();
   let m!: Unlock;
   jest.isolateModules(() => {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -187,4 +195,23 @@ it('only active purchases count (a refunded one is not listed as owned)', async 
   const u = load({ owned: true });
   await u.refresh();
   expect(u.isUnlimited()).toBe(true);
+  expect([...mockSecrets.values()]).toEqual(['1']);
+  // Apple refunds it: the next check finds it gone, locks again and clears the cached note.
+  mockKit.owned = false;
+  await u.refresh();
+  expect(u.isUnlimited()).toBe(false);
+  expect(view(u).status).toBe('free');
+  expect([...mockSecrets.values()]).toEqual(['0']);
+});
+
+it('a refunded purchase stays locked after a restart (the cached note does not reopen it)', async () => {
+  const u = load({ owned: true });
+  await u.refresh();
+  mockKit.owned = false;
+  await u.refresh();
+  const saved = new Map(mockSecrets);
+  const again = load({ owned: false });
+  for (const [k, v] of saved) mockSecrets.set(k, v);
+  await again.startUnlock();
+  expect(again.isUnlimited()).toBe(false);
 });

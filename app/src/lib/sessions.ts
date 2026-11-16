@@ -89,7 +89,10 @@ export function formatDuration(seconds: number | null): string {
 
 // Always the Western calendar, so a photo dated in a Thai or Japanese-calendar phone's format shows the same year as
 // its month heading ("October 2026", not 2569).
-export const dateFmt = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short', year: 'numeric', calendar: 'gregory' });
+export function makeDateFmt(locale?: string) {
+  return new Intl.DateTimeFormat(locale, { day: 'numeric', month: 'short', year: 'numeric', calendar: 'gregory', numberingSystem: 'latn' });
+}
+export const dateFmt = makeDateFmt();
 
 export function formatDate(time: number): string {
   if (!time) return 'No date';
