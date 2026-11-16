@@ -197,3 +197,51 @@ it('a slow "not owned" answer that arrives after a successful Restore does not l
   expect(u.isUnlimited()).toBe(true);
   expect(mockSecrets.unlimited).toBe('1');
 });
+
+// 42t: two ownership checks overlap (launch, then a return to the app); the older one finishes last.
+function overlapping(first: boolean, second: boolean) {
+  const answers: ((v: boolean) => void)[] = [];
+  let calls = 0;
+  const owned = () => {
+    calls++;
+    return calls === 1 ? new Promise<boolean>(r => answers.push(r)) : Promise.resolve(second);
+  };
+  return { owned, answerFirst: () => answers[0](first) };
+}
+
+it('42t: an older "owned" finishing after a newer "not owned" does not land', async () => {
+  const o = overlapping(true, false);
+  const u = load({ owned: o.owned }, null);
+  const launch = u.startUnlock();
+  await new Promise(r => setTimeout(r, 0));
+  mockApp.active.at(-1)!('active');
+  await new Promise(r => setTimeout(r, 0));
+  expect(u.isUnlimited()).toBe(false);
+  o.answerFirst();
+  await launch;
+  expect(u.isUnlimited()).toBe(false);
+});
+
+it('42t: an older "not owned" answering first does not throw away a newer "owned" still on its way', async () => {
+  let answers = 0;
+  const pending: ((v: boolean) => void)[] = [];
+  const u = load(
+    { owned: () => new Promise<boolean>(r => pending.push(r)) },
+    '1',
+  );
+  const launch = u.startUnlock();
+  await new Promise(r => setTimeout(r, 0));
+  mockApp.active.at(-1)!('active');
+  await new Promise(r => setTimeout(r, 0));
+  expect(pending).toHaveLength(2);
+  pending[0](false); // the launch check: a stale "not owned"
+  answers++;
+  await new Promise(r => setTimeout(r, 0));
+  pending[1](true); // the newer check: owned
+  answers++;
+  await launch;
+  await new Promise(r => setTimeout(r, 0));
+  expect(answers).toBe(2);
+  expect(u.isUnlimited()).toBe(true);
+  expect(mockSecrets.unlimited).toBe('1');
+});
