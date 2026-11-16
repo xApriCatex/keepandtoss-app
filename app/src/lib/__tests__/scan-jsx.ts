@@ -174,8 +174,7 @@ export function silentNotices(s: string): string[] {
   const spokenWords = spoken.map(a => stringWords(a));
   const spokenText = spoken.map(a => a.replace(/\s+/g, ' '));
   const out: string[] = [];
-  for (const t of openingTags(s, '[A-Z][\\w.]*')) {
-    if (!/\baccessibilityLiveRegion\s*=/.test(t.text)) continue;
+  for (const t of liveRegionTags(s)) {
     if (/no-announce:/.test(withLinesAbove(s, t))) continue;
     const key = noticeKey(innerOf(s, t));
     const said = key.words.length
@@ -185,6 +184,10 @@ export function silentNotices(s: string): string[] {
   }
   return out;
 }
+
+/** Every element marked as a live region, each read whole from its own opening tag. */
+export const liveRegionTags = (s: string) =>
+  openingTags(s, '[A-Z][\\w.]*').filter(t => /\baccessibilityLiveRegion\s*=/.test(t.text));
 
 /** How many live regions the file marks, counted plainly, so a tag the parser missed shows up as a mismatch. */
 export const liveRegionCount = (s: string) =>

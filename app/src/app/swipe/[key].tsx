@@ -228,6 +228,7 @@ export default function Swipe() {
     >
       <Text
         style={[styles.count, { color: c.muted }]}
+        // no-announce: the position changes with every swipe; spoken each time it would cut over the next card being read.
         accessibilityLiveRegion="polite"
       >
         {left.length

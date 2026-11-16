@@ -62,6 +62,14 @@ function Sessions({ limited }: { limited: boolean }) {
   const lastKey = useLast();
   useAnnounce('save', saveFailed && "Couldn’t save your latest choices. Your iPhone may be full.");
   useAnnounce('library', loadFailed && "Couldn’t refresh your photo library.");
+  useAnnounce('marks-locked', marksLocked && 'Couldn’t open your saved choices, so nothing is saved over them. New choices are kept until they open.');
+  useAnnounce(
+    'marks-notice',
+    marksNotice &&
+      (marksNotice === 'unreadable'
+        ? 'Your earlier choices couldn’t be read, so sorting starts fresh. Your photos are untouched.'
+        : 'A few earlier choices couldn’t be read and were skipped. The rest are as you left them.'),
+  );
   const scanStatus = useScan(x => x.status);
   const smart = useResults(scanStatus === 'done' || scanStatus === 'cancelled');
   const router = useRouter();
