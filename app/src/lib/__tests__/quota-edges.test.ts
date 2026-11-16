@@ -56,3 +56,11 @@ it("a record whose past days are missing or null still keeps today's count, and 
   const q: Quota = { day: '2026-11-16', used: 30, past: { '2026-11-15': 100 } };
   expect(current(q, at('2026-11-16'))).toBe(q);
 });
+
+it('the 14 days kept are the latest by date, whatever order the saved record lists them in', () => {
+  const days = Array.from({ length: 15 }, (_, i) => `2026-10-${String(i + 1).padStart(2, '0')}`);
+  const shuffled = [...days.slice(7), ...days.slice(0, 7)].reverse();
+  const past = Object.fromEntries(shuffled.map(d => [d, 5]));
+  const q = current(parse(JSON.stringify({ day: '2026-10-20', used: 9, past })), at('2026-10-21'));
+  expect(Object.keys(q.past!).sort()).toEqual([...days.slice(2), '2026-10-20']);
+});
