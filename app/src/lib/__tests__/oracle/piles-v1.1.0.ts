@@ -1,30 +1,22 @@
+// The piles.ts that shipped in Keep & Toss 1.1.0, kept unchanged as the referee for oracle-piles.test.ts. Do not edit.
 // Pure logic: turns the scanner's scores and compared pairs into Smart Clear's piles. Tested in
 // src/lib/__tests__/smartclear.test.ts. Safety rules live here, so they are proven on the PC, not only on a phone.
-import { estimate } from './size';
-import * as T from './thresholds';
-import type { Group, GroupKind, Pair, Pile, Reason, Results, Scored, SwipeKind } from './types';
+import { estimate } from '../../smartclear/size';
+import * as T from '../../smartclear/thresholds';
+import type { Group, GroupKind, Pair, Pile, Reason, Results, Scored, SwipeKind } from '../../smartclear/types';
 
 export type MarksLike = { kept: ReadonlySet<string>; tossed: ReadonlySet<string> };
 
+const pairKey = (a: string, b: string) => (a < b ? `${a}|${b}` : `${b}|${a}`);
 
 const HEX16 = /^[0-9a-f]{16}$/i;
 
 /** Bits that differ between two 16-hex-digit hashes; Infinity when either is missing or malformed. */
 export function hashBits(a?: string, b?: string): number {
-  return bitsBetween(hashWords(a), hashWords(b));
-}
-
-/** A hash as four 16-bit numbers, or null when missing or malformed. Read once per photo per rebuild (B9 scale). */
-function hashWords(h?: string): number[] | null {
-  if (!h || !HEX16.test(h)) return null;
-  return [0, 4, 8, 12].map(i => parseInt(h.slice(i, i + 4), 16));
-}
-
-function bitsBetween(a: number[] | null, b: number[] | null): number {
-  if (!a || !b) return Infinity;
+  if (!a || !b || !HEX16.test(a) || !HEX16.test(b)) return Infinity;
   let n = 0;
-  for (let i = 0; i < 4; i++) {
-    let v = a[i] ^ b[i];
+  for (let i = 0; i < 16; i += 4) {
+    let v = parseInt(a.slice(i, i + 4), 16) ^ parseInt(b.slice(i, i + 4), 16);
     while (v) {
       n += v & 1;
       v >>>= 1;
@@ -36,62 +28,41 @@ function bitsBetween(a: number[] | null, b: number[] | null): number {
 /** Complete-linkage clustering: two sets join only if every photo in one is within `max` of every photo in the
  *  other, so A~B~C~D can never chain A and D together. Closest pairs first; sets stop at `cap`. */
 export function completeLinkage(ids: readonly string[], dist: ReadonlyMap<string, number>, max: number, cap: number): string[][] {
-  const n = ids.length;
-  const at = new Map(ids.map((id, x) => [id, x]));
-  const nd = new Map<number, number>();
-  const edges: Edge[] = [];
-  dist.forEach((d, k) => {
-    const bar = k.indexOf('|');
-    const ka = k.slice(0, bar);
-    const kb = k.slice(bar + 1);
-    if (!(ka < kb)) return; // only the "lower|higher" form counts, as before the B9 rewrite
-    const a = at.get(ka);
-    const b = at.get(kb);
-    if (a === undefined || b === undefined) return;
-    nd.set(numKey(a, b, n), d);
-    edges.push({ a, b, d, tie: ids[a] < ids[b] ? ids[a] + ids[b] : ids[b] + ids[a] });
-  });
-  return link(n, new Uint8Array(n).fill(1), byCloseness(edges), nd, max, cap).map(set => set.map(x => ids[x]));
-}
-
-/** A pair by photo number, with its distance and tie-break text worked out once. B9 (2026-11-16): text keys split
- *  and re-joined inside the loops made a 50,000-photo library take seconds, and the piles are rebuilt after every
- *  swipe. Same order and same sets as before: ties still go by the two ids as text. */
-type Edge = { a: number; b: number; d: number; tie: string };
-const numKey = (a: number, b: number, n: number) => (a < b ? a * n + b : b * n + a);
-const byCloseness = (edges: Edge[]) => edges.sort((x, y) => x.d - y.d || (x.tie < y.tie ? -1 : 1));
-
-/** completeLinkage over photos 0..n-1 (only those `allowed`), edges already in closeness order. Sets come out in
- *  the order of their first photo. */
-function link(n: number, allowed: Uint8Array, sorted: readonly Edge[], dist: ReadonlyMap<number, number>, max: number, cap: number): number[][] {
-  const setOf: (number[] | undefined)[] = new Array(n);
-  for (let e = 0; e < sorted.length; e++) {
-    const { a, b, d } = sorted[e];
-    if (d > max || !allowed[a] || !allowed[b]) continue;
-    const A = setOf[a] ?? (setOf[a] = [a]);
-    const B = setOf[b] ?? (setOf[b] = [b]);
+  const allowed = new Set(ids);
+  const edges: [string, string, number][] = [];
+  for (const [k, d] of dist) {
+    if (d > max) continue;
+    const [a, b] = k.split('|');
+    if (allowed.has(a) && allowed.has(b) && a !== b) edges.push([a, b, d]);
+  }
+  edges.sort((x, y) => x[2] - y[2] || (x[0] + x[1] < y[0] + y[1] ? -1 : 1));
+  const setOf = new Map<string, string[]>();
+  for (const id of ids) setOf.set(id, [id]);
+  for (const [a, b] of edges) {
+    const A = setOf.get(a)!;
+    const B = setOf.get(b)!;
     if (A === B || A.length + B.length > cap) continue;
     let ok = true;
-    for (let i = 0; ok && i < A.length; i++) {
-      for (let j = 0; j < B.length; j++) {
-        const dd = dist.get(numKey(A[i], B[j], n));
-        if (dd === undefined || dd > max) {
+    for (const x of A) {
+      for (const y of B) {
+        const d = dist.get(pairKey(x, y));
+        if (d === undefined || d > max) {
           ok = false;
           break;
         }
       }
+      if (!ok) break;
     }
     if (!ok) continue;
-    const merged = A.concat(B);
-    for (let i = 0; i < merged.length; i++) setOf[merged[i]] = merged;
+    const merged = [...A, ...B];
+    for (const id of merged) setOf.set(id, merged);
   }
-  const seen = new Set<number[]>();
-  const out: number[][] = [];
-  for (let x = 0; x < n; x++) {
-    const set = setOf[x];
-    if (set && set.length > 1 && !seen.has(set)) {
-      seen.add(set);
-      out.push(set);
+  const seen = new Set<string[]>();
+  const out: string[][] = [];
+  for (const s of setOf.values()) {
+    if (s.length > 1 && !seen.has(s)) {
+      seen.add(s);
+      out.push(s);
     }
   }
   return out;
@@ -99,15 +70,8 @@ function link(n: number, allowed: Uint8Array, sorted: readonly Edge[], dist: Rea
 
 function keyOf(kind: GroupKind, ids: readonly string[]): string {
   let h = 0x811c9dc5;
-  const s = [...ids].sort().join(',');
-  for (let i = 0; i < s.length; i++) {
-    const c = s.charCodeAt(i);
-    // A character outside the basic plane counted once by its first half, as the old for..of loop did.
-    if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length) {
-      const lo = s.charCodeAt(i + 1);
-      if (lo >= 0xdc00 && lo <= 0xdfff) i++;
-    }
-    h ^= c;
+  for (const ch of [...ids].sort().join(',')) {
+    h ^= ch.charCodeAt(0);
     h = Math.imul(h, 0x01000193) >>> 0;
   }
   return `${kind}:${h.toString(36)}:${ids.length}`;
@@ -205,111 +169,60 @@ function makeGroup(kind: GroupKind, members: Scored[], marks: MarksLike): Group 
   };
 }
 
-/** The scan's pairs, each pair once at its closest distance, in closeness order. The same for every rebuild of one
- *  scan (only the marks change after a swipe), so worked out once per scan: on a 200,000-pair library the sort was
- *  most of a rebuild (B9 scale, 2026-11-16). */
-type Ordered = { x: string; y: string; d: number; tie: string };
-const orderedOf = new WeakMap<readonly Pair[], Ordered[]>();
-function ordered(pairs: readonly Pair[]): Ordered[] {
-  const known = orderedOf.get(pairs);
-  if (known) return known;
-  const closest = new Map<string, Map<string, Ordered>>();
-  const list: Ordered[] = [];
-  for (let i = 0; i < pairs.length; i++) {
-    const [x, y, d] = pairs[i];
-    if (x === y || !Number.isFinite(d)) continue;
-    const lo = x < y ? x : y;
-    const hi = x < y ? y : x;
-    let row = closest.get(lo);
-    if (!row) closest.set(lo, (row = new Map()));
-    const old = row.get(hi);
-    if (old === undefined) {
-      const o = { x, y, d, tie: lo + hi };
-      row.set(hi, o);
-      list.push(o);
-    } else if (d < old.d) old.d = d;
-  }
-  list.sort((p, q) => p.d - q.d || (p.tie < q.tie ? -1 : 1));
-  orderedOf.set(pairs, list);
-  return list;
-}
-
 /** Builds every pile. `pairs` may hold the same pair twice (the closer distance wins). */
 export function buildPiles(scored: readonly Scored[], pairs: readonly Pair[], marks: MarksLike): Results {
-  const __t=[performance.now()]; const __m=(s:string)=>{__t.push(performance.now()); (globalThis as any).__prof=(globalThis as any).__prof||{}; (globalThis as any).__prof[s]=((globalThis as any).__prof[s]||0)+__t[__t.length-1]-__t[__t.length-2];};
   // Photos already in the bin are out of every pile; nothing else is dropped here (keepers may be kept photos).
   const live = scored.filter(s => !marks.tossed.has(s.id));
   const byId = new Map(live.map(s => [s.id, s]));
-  const n = live.length;
-  const at = new Map(live.map((s, x) => [s.id, x]));
-  __m("L243");
-  const dist = new Map<number, number>();
-  // In closeness order; each kind of set below takes its share in the same order.
-  const edges: Edge[] = [];
-  for (const o of ordered(pairs)) {
-    const a = at.get(o.x);
-    const b = at.get(o.y);
-    if (a !== undefined && b !== undefined && a !== b) edges.push({ a, b, d: o.d, tie: o.tie });
-
+  const dist = new Map<string, number>();
+  for (const [a, b, d] of pairs) {
+    if (!byId.has(a) || !byId.has(b) || a === b || !Number.isFinite(d)) continue;
+    const k = pairKey(a, b);
+    const old = dist.get(k);
+    if (old === undefined || d < old) dist.set(k, d);
   }
   const grouped = new Set<string>();
   const groups: Record<GroupKind, Group[]> = { copies: [], bursts: [], similar: [] };
-  const take = (kind: GroupKind, sets: Scored[][]) => {
-    for (const set of sets) {
-      const g = makeGroup(kind, set.filter(s => !grouped.has(s.id)), marks);
+  const take = (kind: GroupKind, sets: string[][]) => {
+    for (const ids of sets) {
+      const free = ids.filter(id => !grouped.has(id));
+      const g = makeGroup(kind, free.map(id => byId.get(id)!), marks);
       if (!g) continue;
       groups[kind].push(g);
       for (const id of g.ids) grouped.add(id);
     }
   };
-  const photos = (sets: number[][]) => sets.map(set => set.map(x => live[x]));
-  const still = (s: Scored) => !s.video && !s.cloud;
 
   // 1. Likely copies: near-identical feature print AND thumbnail hash, any date apart. Photos only.
-  const copyEdges: Edge[] = [];
-  const COPY = T.COPY;
-  const COPY_BITS = T.COPY_HASH_BITS;
-  const words: (number[] | null | undefined)[] = new Array(n);
-  const wordsOf = (x: number) => (words[x] === undefined ? (words[x] = hashWords(live[x].hash)) : words[x]);
-  for (let e = 0; e < edges.length; e++) {
-    const x = edges[e];
-    if (x.d > COPY) break; // closest first: nothing after this is close enough
-    if (bitsBetween(wordsOf(x.a), wordsOf(x.b)) <= COPY_BITS) {
-      copyEdges.push(x);
-      dist.set(numKey(x.a, x.b, n), x.d);
-    }
+  const stills = live.filter(s => !s.video && !s.cloud);
+  const copyDist = new Map<string, number>();
+  for (const [k, d] of dist) {
+    if (d > T.COPY) continue;
+    const [a, b] = k.split('|');
+    const A = byId.get(a)!;
+    const B = byId.get(b)!;
+    if (!A.video && !B.video && hashBits(A.hash, B.hash) <= T.COPY_HASH_BITS) copyDist.set(k, d);
   }
-  take('copies', photos(link(n, Uint8Array.from(live, s => (still(s) ? 1 : 0)), copyEdges, dist, T.COPY, T.MAX_SET)));
-  __m("L279");
+  take('copies', completeLinkage(stills.map(s => s.id), copyDist, T.COPY, T.MAX_SET));
 
   // 2. Bursts: frames sharing a burst id; the picked frame(s) are the keepers.
-  const bursts = new Map<string, Scored[]>();
-  for (const s of live) if (still(s) && s.burst) bursts.set(s.burst, [...(bursts.get(s.burst) ?? []), s]);
+  const bursts = new Map<string, string[]>();
+  for (const s of stills) if (s.burst) bursts.set(s.burst, [...(bursts.get(s.burst) ?? []), s.id]);
   take('bursts', [...bursts.values()]);
-  __m("L284");
 
   // 3. Similar shots: within one shooting session, never screenshots.
-  dist.clear();
-  const simEdges: Edge[] = [];
-  const SIMILAR = T.SIMILAR;
-  const SESSION_MS = T.SESSION_MS;
-  for (let e = 0; e < edges.length; e++) {
-    const x = edges[e];
-    if (x.d > SIMILAR) break;
-    const A = live[x.a].time;
-    const B = live[x.b].time;
-    if (A && B && Math.abs(A - B) <= SESSION_MS) {
-      simEdges.push(x);
-      dist.set(numKey(x.a, x.b, n), x.d);
-    }
+  const similarIds = stills.filter(s => !s.screenshot && !grouped.has(s.id)).map(s => s.id);
+  const simDist = new Map<string, number>();
+  for (const [k, d] of dist) {
+    const [a, b] = k.split('|');
+    const A = byId.get(a)!;
+    const B = byId.get(b)!;
+    if (A.time && B.time && Math.abs(A.time - B.time) <= T.SESSION_MS) simDist.set(k, d);
   }
-  const similarOk = Uint8Array.from(live, s => (still(s) && !s.screenshot && !grouped.has(s.id) ? 1 : 0));
-  take('similar', photos(link(n, similarOk, simEdges, dist, T.SIMILAR, T.MAX_SET)));
-  __m("L302");
+  take('similar', completeLinkage(similarIds, simDist, T.SIMILAR, T.MAX_SET));
 
   // Swipe piles: never protected photos, never photos already in a set.
   const open = live.filter(s => !isProtected(s, marks) && !grouped.has(s.id));
-  __m("L305");
   const inSwipe = new Set<string>();
   const swipe = (kind: SwipeKind, list: Scored[], order: (a: Scored, b: Scored) => number): Pile => {
     const ids = list.filter(s => !inSwipe.has(s.id)).sort(order).map(s => s.id);
@@ -338,7 +251,6 @@ export function buildPiles(scored: readonly Scored[], pairs: readonly Pair[], ma
   const bySize = (a: Scored, b: Scored) => estimate(b) - estimate(a) || a.time - b.time;
   const recordings = swipe('recordings', open.filter(s => s.video && s.screenRec), bySize);
   const big = swipe('bigVideos', open.filter(s => s.video && !s.screenRec && estimate(s) >= T.BIG_VIDEO), bySize);
-  __m("L333");
 
   const groupPile = (kind: GroupKind): Pile => {
     const gs = groups[kind].sort((a, b) => b.bytes - a.bytes || a.key.localeCompare(b.key));
@@ -347,7 +259,6 @@ export function buildPiles(scored: readonly Scored[], pairs: readonly Pair[], ma
   };
 
   const piles = [groupPile('similar'), groupPile('copies'), groupPile('bursts'), blurry, dark, shots, recordings, big]
-  __m("L341");
     .filter(p => p.ids.length)
     .sort((a, b) => b.bytes - a.bytes);
   const all = new Set(piles.flatMap(p => p.ids));
@@ -359,6 +270,5 @@ export function buildPiles(scored: readonly Scored[], pairs: readonly Pair[], ma
     cloud: live.filter(s => s.cloud).length,
     checked: checkable.filter(s => s.hash !== undefined).length,
     checkable: checkable.length,
-  __m("L352");
   };
 }

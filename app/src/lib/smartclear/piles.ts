@@ -127,29 +127,47 @@ const REASON_ORDER: Reason[] = ['faces', 'sharpest', 'overall', 'largest', 'newe
 
 /** The best photo of a set and why. Deterministic: ties go to the newer, then the lower id. */
 export function best(members: readonly Scored[]): { id: string; reason: Reason } {
-  const used: { m: Metric; norm: Map<string, number> }[] = [];
+  // By position in `members`, not by id in a Map: this runs for every set on every rebuild (B9 scale). Same sums in
+  // the same order as before, so the same pick.
+  const k = members.length;
+  const used: { m: Metric; norm: number[] }[] = [];
   for (const m of METRICS) {
-    const vals = members.map(s => m.value(s)).filter((v): v is number => v !== undefined && Number.isFinite(v));
-    if (!vals.length) continue;
-    const lo = Math.min(...vals);
-    const hi = Math.max(...vals);
+    const raw: (number | undefined)[] = new Array(k);
+    let lo = Infinity;
+    let hi = -Infinity;
+    let any = false;
+    for (let i = 0; i < k; i++) {
+      const v = m.value(members[i]);
+      raw[i] = v;
+      if (v !== undefined && Number.isFinite(v)) {
+        any = true;
+        if (v < lo) lo = v;
+        if (v > hi) hi = v;
+      }
+    }
+    if (!any) continue;
     if (hi - lo < 1e-9) continue;
-    const norm = new Map<string, number>();
-    for (const s of members) {
-      const v = m.value(s);
-      norm.set(s.id, v === undefined || !Number.isFinite(v) ? 0 : (v - lo) / (hi - lo));
+    const norm: number[] = new Array(k);
+    for (let i = 0; i < k; i++) {
+      const v = raw[i];
+      norm[i] = v === undefined || !Number.isFinite(v) ? 0 : (v - lo) / (hi - lo);
     }
     used.push({ m, norm });
   }
   const total = used.reduce((t, u) => t + u.m.weight, 0);
-  const score = (s: Scored) => (total ? used.reduce((t, u) => t + u.m.weight * u.norm.get(s.id)!, 0) / total : 0);
-  const ranked = [...members].sort((a, b) => score(b) - score(a) || b.time - a.time || (a.id < b.id ? -1 : 1));
-  const top = ranked[0];
+  const scores = members.map((_, i) => (total ? used.reduce((t, u) => t + u.m.weight * u.norm[i], 0) / total : 0));
+  const order = members.map((_, i) => i);
+  order.sort((x, y) => {
+    const a = members[x];
+    const b = members[y];
+    return scores[y] - scores[x] || b.time - a.time || (a.id < b.id ? -1 : 1);
+  });
+  const top = order[0];
   for (const r of REASON_ORDER) {
     const u = used.find(x => x.m.reason === r);
-    if (u && u.norm.get(top.id) === 1) return { id: top.id, reason: r };
+    if (u && u.norm[top] === 1) return { id: members[top].id, reason: r };
   }
-  return { id: top.id, reason: used.length ? 'overall' : 'newest' };
+  return { id: members[top].id, reason: used.length ? 'overall' : 'newest' };
 }
 
 /** Keepers: every protected photo (picked burst frame, favourite, edited, already kept), else the best one. */
@@ -229,7 +247,7 @@ function ordered(pairs: readonly Pair[]): Ordered[] {
       list.push(o);
     } else if (d < old.d) old.d = d;
   }
-  list.sort((p, q) => p.d - q.d || (p.tie < q.tie ? -1 : 1));
+  list.sort((p, q) => p.d - q.d || (p.tie < q.tie ? 1 : -1));
   orderedOf.set(pairs, list);
   return list;
 }
