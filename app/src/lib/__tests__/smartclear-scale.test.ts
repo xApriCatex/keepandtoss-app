@@ -64,9 +64,9 @@ it(`50,000 photos and ${PAIR_BUDGET} similar pairs: piles rebuild quickly, and s
   const t1 = performance.now();
   buildPiles(scored, pairs, marks);
   const after = performance.now() - t1;
-  // eslint-disable-next-line no-console
   console.log(`buildPiles at 50k: ${first.toFixed(0)} ms, after a swipe ${after.toFixed(0)} ms`);
-  // A phone runs this several times slower than a PC; 1.5 s here keeps a swipe's rebuild well under a second there.
-  expect(first).toBeLessThan(1500);
-  expect(after).toBeLessThan(1500);
+  // Was about 2 s here before the B9 fix (2026-11-16), now about 0.55 s. A phone runs this a few times slower than a
+  // PC, so this cap keeps a worst-case library's rebuild near a second there; the robot run measures the real phone.
+  expect(first).toBeLessThan(900);
+  expect(after).toBeLessThan(900);
 });
