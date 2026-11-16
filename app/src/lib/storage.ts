@@ -17,7 +17,6 @@ export async function writeText(name: string, text: string): Promise<void> {
 }
 
 export async function removeText(name: string): Promise<void> {
-  ls()?.removeItem(`file:${name}`);
 }
 
 export async function readSecret(key: string): Promise<string | null> {
