@@ -4,6 +4,7 @@
 // skipped with a notice and the rest still load.
 const mockFiles: Record<string, string> = {};
 const mockBroken = new Set<string>();
+let mockReadGate: Promise<void> | null = null; // holds every read until opened (a slow first read)
 // What Photos says right now, which may differ from the scan.
 const mockPhotos = { fav: new Set<string>(), hidden: new Set<string>(), fails: false };
 jest.mock('../library', () => ({
@@ -21,12 +22,17 @@ jest.mock('../library', () => ({
 }));
 jest.mock('../storage', () => ({
   readText: async (n: string) => {
+    const v = mockFiles[n] ?? null; // what the disk held when the read began
+    if (mockReadGate) await mockReadGate;
     if (mockBroken.has(n)) throw new Error('read failed');
-    return mockFiles[n] ?? null;
+    return v;
   },
   writeText: async (n: string, t: string) => {
     if (mockBroken.has(`write:${n}`)) throw new Error('disk full');
     mockFiles[n] = t;
+  },
+  removeText: async (n: string) => {
+    for (const k of [n, `${n}.old`, `${n}.tmp`]) delete mockFiles[k];
   },
   readSecret: async (k: string) => mockFiles[`secret:${k}`] ?? null,
   writeSecret: async (k: string, v: string) => {
@@ -185,4 +191,60 @@ it('Smart Clear: when Photos cannot be asked, nothing is decided', async () => {
   expect(await s.commitSet([{ id: 'c', kind: 'toss' }], true)).toBe('unchecked');
   expect(s.getState().tossed).toEqual([]);
   expect(s.getState().kept.size).toBe(0);
+});
+
+// Codex pilot read 2 (2026-11-16): Start over must stay over even when the old file could not be read yet.
+function fresh(files: Record<string, string>): Store {
+  for (const k of Object.keys(mockFiles)) delete mockFiles[k];
+  Object.assign(mockFiles, files);
+  let s!: Store;
+  jest.isolateModules(() => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    s = require('../store');
+  });
+  return s;
+}
+
+it('Start over while the saved file cannot be read: the old choices do not come back once it can', async () => {
+  mockBroken.clear();
+  mockBroken.add('marks.json');
+  const s = fresh({ 'marks.json': good });
+  await s.init();
+  expect(s.getState().marksLocked).toBe(true);
+  s.startOver();
+  mockBroken.delete('marks.json');
+  await s.retrySave();
+  await new Promise(r => setTimeout(r, 0));
+  const st = s.getState();
+  expect(st.marksLocked).toBe(false);
+  expect(st.kept.size).toBe(0);
+  expect(st.tossed).toEqual([]);
+  expect(JSON.parse(mockFiles['marks.json'])).toMatchObject({ kept: [], tossed: [] });
+});
+
+it.each([
+  ['good', good],
+  ['damaged', '{"v":1,"kept":["a"'],
+])('Start over during a slow first read (%s file): nothing old comes back, no damaged copy, no notice', async (_, raw) => {
+  mockBroken.clear();
+  let open!: () => void;
+  mockReadGate = new Promise<void>(r => (open = r));
+  const s = fresh({ 'marks.json': raw });
+  const booting = s.init();
+  s.startOver();
+  mockReadGate = null;
+  open();
+  await booting;
+  await s.retrySave();
+  await new Promise(r => setTimeout(r, 0));
+  const st = s.getState();
+  expect(st.kept.size).toBe(0);
+  expect(st.tossed).toEqual([]);
+  expect(st.marksNotice).toBeNull();
+  expect(mockFiles['marks.unreadable.json']).toBeUndefined();
+  expect(JSON.parse(mockFiles['marks.json'])).toMatchObject({ kept: [], tossed: [] });
+  // Choices made after Start over are saved and survive a later read.
+  s.decide('z', 'keep', true);
+  await s.retrySave();
+  expect(JSON.parse(mockFiles['marks.json']).kept).toEqual(['z']);
 });
