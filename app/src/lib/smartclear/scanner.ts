@@ -168,16 +168,25 @@ export function scan(force = false): Promise<ScanState['status']> {
   return running;
 }
 
+/** Counts reads of the scanner's results. Only the newest read may land: an earlier, slower one finishing after it
+ *  would put an older scan's piles (and burst-frame list) back over the finished one (APP-CHECKLIST 41w). */
+let loads = 0;
+async function loadLatest(native: NonNullable<typeof SmartClear>): Promise<void> {
+  const n = ++loads;
+  const snap = await native.load();
+  if (n === loads) apply(snap, true);
+}
+
 async function nativeScan(force: boolean): Promise<ScanState['status']> {
   const native = SmartClear!;
   const sub = native.addListener('onProgress', p => {
     set({ phase: p.phase, done: p.done, total: p.total });
     // Each finished pass shows its piles at once (screenshots and videos after the first second).
-    if (p.finished) native.load().then(s => apply(s, true)).catch(() => {});
+    if (p.finished) loadLatest(native).catch(() => {});
   });
   try {
     const status = await native.scan(force);
-    apply(await native.load(), true);
+    await loadLatest(native);
     if (status === 'cancelled' && !stopped && AppState.currentState !== 'active') resumeOnReturn = true;
     set({ status, phase: null, finishedAt: status === 'done' ? Date.now() : state.finishedAt });
     return status;

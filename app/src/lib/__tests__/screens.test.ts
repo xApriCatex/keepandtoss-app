@@ -12,12 +12,22 @@ const files = (dir: string): string[] =>
     return statSync(p).isDirectory() ? files(p) : p.endsWith('.tsx') ? [p] : [];
   });
 
+/** True when a screen's scrolling list could hide under the header: it has one, and neither the inset nor a reason. */
+const hidesUnderHeader = (s: string) =>
+  /<(FlatList|ScrollView|SectionList)\b/.test(s) && !/contentInsetAdjustmentBehavior="automatic"|no-header-inset:/.test(s);
+
 describe('screens with scrolling lists', () => {
+  it('41z: the check catches a list without the inset and passes one with it, with a reason, or with no list', () => {
+    expect(hidesUnderHeader('<FlatList data={d} renderItem={r} />')).toBe(true);
+    expect(hidesUnderHeader('<ScrollView contentInsetAdjustmentBehavior="automatic">')).toBe(false);
+    expect(hidesUnderHeader('// no-header-inset: modal without a header\n<ScrollView>')).toBe(false);
+    expect(hidesUnderHeader('<View><Text>Hi</Text></View>')).toBe(false);
+  });
   for (const f of files(root)) {
     const s = readFileSync(f, 'utf8');
     if (!/<(FlatList|ScrollView|SectionList)\b/.test(s)) continue;
     it(`${f.slice(root.length + 1)} clears the iOS header`, () => {
-      expect(/contentInsetAdjustmentBehavior="automatic"|no-header-inset:/.test(s)).toBe(true);
+      expect(hidesUnderHeader(s)).toBe(false);
     });
   }
 });

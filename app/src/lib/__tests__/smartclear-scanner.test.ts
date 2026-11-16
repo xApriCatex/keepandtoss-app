@@ -182,3 +182,33 @@ it('a scan cancelled by going to the background starts again on return; a second
   await jest.advanceTimersByTimeAsync(10_000);
   expect(mockNative.scans).toBe(3);
 });
+
+it('41w: a slow read of an earlier pass that lands after the finished scan does not put the older piles back', async () => {
+  mockNative.on = true;
+  mockAppState.current = 'active';
+  const older = { scored: [{ id: 'old1', time: 1, video: false }], pairs: [], report: { pass: 1 } };
+  const newer = {
+    scored: [
+      { id: 'new1', time: 1, video: false },
+      { id: 'new2', time: 2, video: false },
+    ],
+    pairs: [['new1', 'new2', 0.1]],
+    report: { pass: 2 },
+  };
+  let releaseOlder: (s: Record<string, unknown>) => void = () => {};
+  (mockNative.load as jest.Mock)
+    .mockImplementationOnce(() => new Promise<Record<string, unknown>>(r => (releaseOlder = r)))
+    .mockImplementationOnce(async () => newer);
+  (mockNative.scan as jest.Mock).mockImplementationOnce(async () => {
+    mockNative.scans++;
+    // The first pass finishes: its read starts, and is slow.
+    mockNative.listeners.forEach((l: Listener) => l({ phase: 'compare', done: 10, total: 10, finished: true }));
+    return 'done';
+  });
+  expect(await scanner.scan()).toBe('done');
+  expect(scanner.getScan().scored.map(s => s.id)).toEqual(['ph://new1', 'ph://new2']);
+  releaseOlder(older);
+  await jest.advanceTimersByTimeAsync(10);
+  expect(scanner.getScan().scored.map(s => s.id)).toEqual(['ph://new1', 'ph://new2']);
+  expect(scanner.getScan().report).toEqual({ pass: 2 });
+});
