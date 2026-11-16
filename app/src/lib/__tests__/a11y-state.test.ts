@@ -30,7 +30,7 @@ const buttonFaults = (props: string): string[] => {
   const changing = /\?/.test(prop(props, 'accessibilityLabel')) || /\?/.test(prop(props, 'accessibilityHint'));
   if (changing) {
     if (!/accessibilityState=\{\{[^}]*(selected|expanded|checked|disabled)/.test(props)) out.push('state');
-    if (!/aria-(selected|expanded|checked)=|\bdisabled=/.test(props)) void 0;
+    if (!/aria-(selected|expanded|checked)=|\bdisabled=/.test(props)) out.push('aria');
   }
   return out;
 };
