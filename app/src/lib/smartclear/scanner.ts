@@ -174,7 +174,7 @@ let loads = 0;
 async function loadLatest(native: NonNullable<typeof SmartClear>): Promise<void> {
   const n = ++loads;
   const snap = await native.load();
-  if (n === loads) apply(snap, true);
+  apply(snap, true);
 }
 
 async function nativeScan(force: boolean): Promise<ScanState['status']> {

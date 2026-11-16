@@ -40,12 +40,21 @@ const files = (dir: string): string[] =>
     const p = join(dir, f);
     return statSync(p).isDirectory() ? files(p) : p.endsWith('.tsx') ? [p] : [];
   });
+/** True when a screen marks a live region but never speaks it on iOS and gives no reason. */
+const silentOnIos = (s: string) =>
+  s.includes('accessibilityLiveRegion') && !/useAnnounce\(|announceForAccessibility\(|no-announce:/.test(s);
 describe('screens with live regions', () => {
+  it('41z: the check catches a silent live region and passes a spoken one, a reasoned one, or none', () => {
+    expect(silentOnIos('<Text accessibilityLiveRegion="polite">{msg}</Text>')).toBe(true);
+    expect(silentOnIos('useAnnounce(msg);\n<Text accessibilityLiveRegion="polite">{msg}</Text>')).toBe(false);
+    expect(silentOnIos('// no-announce: the count is read with the button\n<Text accessibilityLiveRegion="polite" />')).toBe(false);
+    expect(silentOnIos('<Text>{msg}</Text>')).toBe(false);
+  });
   for (const f of files(root)) {
     const s = readFileSync(f, 'utf8');
     if (!s.includes('accessibilityLiveRegion')) continue;
     it(`${f.slice(root.length + 1)} speaks its notices on iOS`, () => {
-      expect(/useAnnounce\(|announceForAccessibility\(|no-announce:/.test(s)).toBe(true);
+      expect(silentOnIos(s)).toBe(false);
     });
   }
 });

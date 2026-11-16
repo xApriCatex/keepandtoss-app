@@ -22,24 +22,39 @@ const prop = (props: string, name: string) => (props.match(new RegExp(`${name}=(
 
 const all = [...files(join(src, 'app')), ...files(join(src, 'ui'))];
 
+/** What a button's props leave unsaid: 'disabled' (disabled but not told), 'state' (a toggle with no
+ *  accessibilityState), 'aria' (a toggle with no aria-* twin; react-native-web drops accessibilityState). */
+const buttonFaults = (props: string): string[] => {
+  const out: string[] = [];
+  if (/\bdisabled=/.test(props) && !/accessibilityState=\{\{[^}]*disabled/.test(props)) out.push('disabled');
+  const changing = /\?/.test(prop(props, 'accessibilityLabel')) || /\?/.test(prop(props, 'accessibilityHint'));
+  if (changing) {
+    if (!/accessibilityState=\{\{[^}]*(selected|expanded|checked|disabled)/.test(props)) out.push('state');
+    if (!/aria-(selected|expanded|checked)=|\bdisabled=/.test(props)) out.push('aria');
+  }
+  return out;
+};
+
 describe('accessibility state on buttons (40v)', () => {
   it('finds the buttons it checks', () => {
     expect(all.reduce((n, f) => n + pressables(readFileSync(f, 'utf8')).length, 0)).toBeGreaterThan(15);
+  });
+  it('41z: the check catches a silent disabled button and a silent toggle, and passes correct ones', () => {
+    const faults = (jsx: string) => pressables(jsx).flatMap(buttonFaults);
+    expect(faults('<Pressable disabled={busy} onPress={go}>\n  <Text>Go</Text>')).toEqual(['disabled']);
+    expect(faults("<Pressable accessibilityLabel={on ? 'On' : 'Off'} onPress={flip}>\n  <Text>x</Text>")).toEqual(['state', 'aria']);
+    expect(faults('<Pressable disabled={busy} accessibilityState={{ disabled: busy }} onPress={go}>\n  <Text>Go</Text>')).toEqual([]);
+    expect(
+      faults("<Pressable accessibilityLabel={on ? 'On' : 'Off'} accessibilityState={{ selected: on }} aria-selected={on} onPress={flip}>\n  {x}"),
+    ).toEqual([]);
   });
   for (const f of all) {
     const list = pressables(readFileSync(f, 'utf8'));
     list.forEach((props, i) => {
       const where = `${f.slice(src.length + 1)} button ${i + 1}`;
-      if (/\bdisabled=/.test(props))
-        it(`${where}: a disabled button says so`, () => {
-          expect(/accessibilityState=\{\{[^}]*disabled/.test(props)).toBe(true);
-        });
-      const changing = /\?/.test(prop(props, 'accessibilityLabel')) || /\?/.test(prop(props, 'accessibilityHint'));
-      if (changing)
-        it(`${where}: a toggle says its state`, () => {
-          expect(/accessibilityState=\{\{[^}]*(selected|expanded|checked|disabled)/.test(props)).toBe(true);
-          // react-native-web drops accessibilityState: only aria-* props (and `disabled`) reach the web page.
-          expect(/aria-(selected|expanded|checked)=|disabled=/.test(props)).toBe(true);
+      if (/\bdisabled=/.test(props) || /\?/.test(prop(props, 'accessibilityLabel')) || /\?/.test(prop(props, 'accessibilityHint')))
+        it(`${where}: says its state`, () => {
+          expect(buttonFaults(props)).toEqual([]);
         });
     });
   }
