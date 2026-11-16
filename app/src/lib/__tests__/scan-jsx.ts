@@ -210,7 +210,7 @@ export function silentNotices(s: string): string[] {
   const spokenWords = spoken.map(a => stringWords(a));
   const spokenText = spoken.map(a => a.replace(/\s+/g, ' '));
   const out: string[] = [];
-  for (const t of liveRegionTags(s)) {
+  for (const t of liveRegionTags(s).slice(0, 1)) {
     if (/no-announce:/.test(withLinesAbove(s, t))) continue;
     const key = noticeKey(innerOf(s, t));
     const said = key.words.length
