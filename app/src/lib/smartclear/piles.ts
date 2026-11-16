@@ -11,10 +11,20 @@ const HEX16 = /^[0-9a-f]{16}$/i;
 
 /** Bits that differ between two 16-hex-digit hashes; Infinity when either is missing or malformed. */
 export function hashBits(a?: string, b?: string): number {
-  if (!a || !b || !HEX16.test(a) || !HEX16.test(b)) return Infinity;
+  return bitsBetween(hashWords(a), hashWords(b));
+}
+
+/** A hash as four 16-bit numbers, or null when missing or malformed. Read once per photo per rebuild (B9 scale). */
+function hashWords(h?: string): number[] | null {
+  if (!h || !HEX16.test(h)) return null;
+  return [0, 4, 8, 12].map(i => parseInt(h.slice(i, i + 4), 16));
+}
+
+function bitsBetween(a: number[] | null, b: number[] | null): number {
+  if (!a || !b) return Infinity;
   let n = 0;
-  for (let i = 0; i < 16; i += 4) {
-    let v = parseInt(a.slice(i, i + 4), 16) ^ parseInt(b.slice(i, i + 4), 16);
+  for (let i = 0; i < 4; i++) {
+    let v = a[i] ^ b[i];
     while (v) {
       n += v & 1;
       v >>>= 1;
@@ -89,8 +99,15 @@ function link(n: number, allowed: Uint8Array, sorted: readonly Edge[], dist: Rea
 
 function keyOf(kind: GroupKind, ids: readonly string[]): string {
   let h = 0x811c9dc5;
-  for (const ch of [...ids].sort().join(',')) {
-    h ^= ch.charCodeAt(0);
+  const s = [...ids].sort().join(',');
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    // A character outside the basic plane counted once by its first half, as the old for..of loop did.
+    if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length) {
+      const lo = s.charCodeAt(i + 1);
+      if (lo >= 0xdc00 && lo <= 0xdfff) i++;
+    }
+    h ^= c;
     h = Math.imul(h, 0x01000193) >>> 0;
   }
   return `${kind}:${h.toString(36)}:${ids.length}`;
@@ -188,6 +205,35 @@ function makeGroup(kind: GroupKind, members: Scored[], marks: MarksLike): Group 
   };
 }
 
+/** The scan's pairs, each pair once at its closest distance, in closeness order. The same for every rebuild of one
+ *  scan (only the marks change after a swipe), so worked out once per scan: on a 200,000-pair library the sort was
+ *  most of a rebuild (B9 scale, 2026-11-16). */
+type Ordered = { x: string; y: string; d: number; tie: string };
+const orderedOf = new WeakMap<readonly Pair[], Ordered[]>();
+function ordered(pairs: readonly Pair[]): Ordered[] {
+  const known = orderedOf.get(pairs);
+  if (known) return known;
+  const closest = new Map<string, Map<string, Ordered>>();
+  const list: Ordered[] = [];
+  for (let i = 0; i < pairs.length; i++) {
+    const [x, y, d] = pairs[i];
+    if (x === y || !Number.isFinite(d)) continue;
+    const lo = x < y ? x : y;
+    const hi = x < y ? y : x;
+    let row = closest.get(lo);
+    if (!row) closest.set(lo, (row = new Map()));
+    const old = row.get(hi);
+    if (old === undefined) {
+      const o = { x, y, d, tie: lo + hi };
+      row.set(hi, o);
+      list.push(o);
+    } else if (d < old.d) old.d = d;
+  }
+  list.sort((p, q) => p.d - q.d || (p.tie < q.tie ? -1 : 1));
+  orderedOf.set(pairs, list);
+  return list;
+}
+
 /** Builds every pile. `pairs` may hold the same pair twice (the closer distance wins). */
 export function buildPiles(scored: readonly Scored[], pairs: readonly Pair[], marks: MarksLike): Results {
   // Photos already in the bin are out of every pile; nothing else is dropped here (keepers may be kept photos).
@@ -196,20 +242,13 @@ export function buildPiles(scored: readonly Scored[], pairs: readonly Pair[], ma
   const n = live.length;
   const at = new Map(live.map((s, x) => [s.id, x]));
   const dist = new Map<number, number>();
-  const closest = new Map<number, Edge>();
-  for (let i = 0; i < pairs.length; i++) {
-    const p = pairs[i];
-    const a = at.get(p[0]);
-    const b = at.get(p[1]);
-    const d = p[2];
-    if (a === undefined || b === undefined || a === b || !Number.isFinite(d)) continue;
-    const k = numKey(a, b, n);
-    const old = closest.get(k);
-    if (old === undefined) closest.set(k, { a, b, d, tie: p[0] < p[1] ? p[0] + p[1] : p[1] + p[0] });
-    else if (d < old.d) old.d = d;
+  // In closeness order; each kind of set below takes its share in the same order.
+  const edges: Edge[] = [];
+  for (const o of ordered(pairs)) {
+    const a = at.get(o.x);
+    const b = at.get(o.y);
+    if (a !== undefined && b !== undefined && a !== b) edges.push({ a, b, d: o.d, tie: o.tie });
   }
-  // Sorted once; each kind of set below takes its share in the same order.
-  const edges = byCloseness([...closest.values()]);
   const grouped = new Set<string>();
   const groups: Record<GroupKind, Group[]> = { copies: [], bursts: [], similar: [] };
   const take = (kind: GroupKind, sets: Scored[][]) => {
@@ -225,10 +264,14 @@ export function buildPiles(scored: readonly Scored[], pairs: readonly Pair[], ma
 
   // 1. Likely copies: near-identical feature print AND thumbnail hash, any date apart. Photos only.
   const copyEdges: Edge[] = [];
+  const COPY = T.COPY;
+  const COPY_BITS = T.COPY_HASH_BITS;
+  const words: (number[] | null | undefined)[] = new Array(n);
+  const wordsOf = (x: number) => (words[x] === undefined ? (words[x] = hashWords(live[x].hash)) : words[x]);
   for (let e = 0; e < edges.length; e++) {
     const x = edges[e];
-    if (x.d > T.COPY) break; // closest first: nothing after this is close enough
-    if (hashBits(live[x.a].hash, live[x.b].hash) <= T.COPY_HASH_BITS) {
+    if (x.d > COPY) break; // closest first: nothing after this is close enough
+    if (bitsBetween(wordsOf(x.a), wordsOf(x.b)) <= COPY_BITS) {
       copyEdges.push(x);
       dist.set(numKey(x.a, x.b, n), x.d);
     }
@@ -243,12 +286,14 @@ export function buildPiles(scored: readonly Scored[], pairs: readonly Pair[], ma
   // 3. Similar shots: within one shooting session, never screenshots.
   dist.clear();
   const simEdges: Edge[] = [];
+  const SIMILAR = T.SIMILAR;
+  const SESSION_MS = T.SESSION_MS;
   for (let e = 0; e < edges.length; e++) {
     const x = edges[e];
-    if (x.d > T.SIMILAR) break;
+    if (x.d > SIMILAR) break;
     const A = live[x.a].time;
     const B = live[x.b].time;
-    if (A && B && Math.abs(A - B) <= T.SESSION_MS) {
+    if (A && B && Math.abs(A - B) <= SESSION_MS) {
       simEdges.push(x);
       dist.set(numKey(x.a, x.b, n), x.d);
     }

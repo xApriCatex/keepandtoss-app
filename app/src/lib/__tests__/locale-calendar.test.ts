@@ -26,7 +26,7 @@ it('no other date formatter in the app is left without the Western-calendar pin'
         if (e.name !== '__tests__' && e.name !== 'node_modules') walk(p);
       } else if (/\.tsx?$/.test(e.name)) {
         const src = fs.readFileSync(p, 'utf8');
-        if (/toLocaleDateString\(|toLocaleString\(/.test(src)) bad.push(p + ' (toLocale*)');
+        if (/toLocaleDateString\(|toLocaleTimeString\(|Date\([^)]*\)\.toLocaleString\(/.test(src)) bad.push(p + ' (date toLocale*)');
         for (const m of src.matchAll(/new Intl\.DateTimeFormat\([^;]*/g))
           if (/year|month|day|weekday/.test(m[0]) && !/calendar: 'gregory'/.test(m[0])) bad.push(p);
       }

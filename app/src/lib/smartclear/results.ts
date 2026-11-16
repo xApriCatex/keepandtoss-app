@@ -30,7 +30,7 @@ function pilesFor(i: Inputs, inUse: boolean): Results {
     return last.out;
   // Photos gone from the phone since the scan are left out.
   const here = i.scored.filter(s => i.byId.has(s.id));
-  const out = buildPiles(here, [...i.pairs], { kept: i.kept, tossed: i.tossedSet });
+  const out = buildPiles(here, i.pairs, { kept: i.kept, tossed: i.tossedSet });
   last = { ...i, out };
   return out;
 }
