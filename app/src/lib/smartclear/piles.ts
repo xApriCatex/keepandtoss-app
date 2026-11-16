@@ -32,9 +32,12 @@ export function completeLinkage(ids: readonly string[], dist: ReadonlyMap<string
   const edges: Edge[] = [];
   dist.forEach((d, k) => {
     const bar = k.indexOf('|');
-    const a = at.get(k.slice(0, bar));
-    const b = at.get(k.slice(bar + 1));
-    if (a === undefined || b === undefined || a === b) return;
+    const ka = k.slice(0, bar);
+    const kb = k.slice(bar + 1);
+    if (!(ka < kb)) return; // only the "lower|higher" form counts, as before the B9 rewrite
+    const a = at.get(ka);
+    const b = at.get(kb);
+    if (a === undefined || b === undefined) return;
     nd.set(numKey(a, b, n), d);
     edges.push({ a, b, d, tie: ids[a] < ids[b] ? ids[a] + ids[b] : ids[b] + ids[a] });
   });

@@ -21,6 +21,9 @@ jest.mock('../library', () => ({
   isFavorite: async () => false,
   stillListed: async (items: { id: string }[]) => new Set(items.map(i => i.id)),
 }));
+// Hooks read their value straight away here, so the test sees what the screen would show.
+jest.mock('react', () => ({ ...jest.requireActual('react'), useSyncExternalStore: (_s: unknown, get: () => unknown) => get() }));
+jest.mock('expo-store-review', () => ({ isAvailableAsync: async () => false, requestReview: async () => {} }));
 jest.mock('../storage', () => ({
   readText: async (n: string) => mockFiles[n] ?? null,
   writeText: async (n: string, t: string) => {
@@ -41,10 +44,12 @@ it('choices, the bin, the deleted count, the daily count and the view saved by 1
 
   let store!: typeof import('../store');
   let view!: typeof import('../viewPref');
+  let review!: typeof import('../review');
   jest.isolateModules(() => {
     /* eslint-disable @typescript-eslint/no-require-imports */
     store = require('../store');
     view = require('../viewPref');
+    review = require('../review');
     /* eslint-enable @typescript-eslint/no-require-imports */
   });
   await store.init();
@@ -65,7 +70,9 @@ it('choices, the bin, the deleted count, the daily count and the view saved by 1
   expect(after.kept).toEqual(expect.arrayContaining(['ph://ID0-AAAA/L0/001', 'ph://ID1-AAAA/L0/001', 'ph://ID5-AAAA/L0/001', id]));
   expect(after.tossed).toEqual(['ph://ID4-AAAA/L0/001']);
   expect(after.deleted).toBe(2);
-  expect(view).toBeDefined();
-  expect(mockFiles.view).toBe('list');
-  expect(mockFiles.last).toBe('2026-10');
+  // The saved view, last month and emptied-bin count are what the app now uses, not just still on disk.
+  expect(view.useView()).toBe('list');
+  expect(view.useLast()).toBe('2026-10');
+  await review.noteEmptied();
+  expect(mockFiles.batches).toBe('2'); // 1.0.1 had emptied once; this is the second, not a fresh first
 });
