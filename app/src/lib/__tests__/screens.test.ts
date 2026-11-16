@@ -6,7 +6,7 @@
 import { readdirSync, readFileSync, statSync } from 'fs';
 import { join } from 'path';
 
-import { openingTags, withLinesAbove } from './scan-jsx';
+import { openingTags, ownProps, withLinesAbove } from './scan-jsx';
 
 const src = join(__dirname, '..', '..');
 const files = (dir: string): string[] =>
@@ -22,7 +22,7 @@ const lineOf = (s: string, i: number) => s.slice(0, i).split('\n').length;
 /** The line of each scrolling list in a screen that could hide under the header: no inset and no reason of its own. */
 const hiddenLists = (s: string): number[] =>
   openingTags(s, LIST)
-    .filter(t => !INSET.test(t.text) && !/no-header-inset:/.test(withLinesAbove(s, t)))
+    .filter(t => !INSET.test(ownProps(t.text)) && !/no-header-inset:/.test(withLinesAbove(s, t)))
     .map(t => lineOf(s, t.start));
 
 describe('screens with scrolling lists', () => {
@@ -52,6 +52,10 @@ describe('screens with scrolling lists', () => {
   it('42u: a reason at the top of the file does not cover a list further down', () => {
     const far = '// no-header-inset: a modal\n' + '\n'.repeat(10) + '<ScrollView style={s}>';
     expect(hiddenLists(far)).toEqual([12]);
+  });
+  it('42u: an inset on a list passed inside a prop does not count for the outer list', () => {
+    const nested = '<FlatList data={d} ListHeaderComponent={<ScrollView contentInsetAdjustmentBehavior="automatic" />} />';
+    expect(hiddenLists(nested)).toEqual([1]);
   });
 
   for (const f of files(src).filter(p => !p.includes('__tests__'))) {

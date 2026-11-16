@@ -46,44 +46,36 @@ const files = (dir: string): string[] =>
 describe('screens with live regions', () => {
   it('41z: the check catches a silent live region and passes a spoken one, a reasoned one, or none', () => {
     expect(silentNotices('<Text accessibilityLiveRegion="polite">{msg}</Text>')).toEqual(['msg']);
-    expect(silentNotices('useAnnounce('m', msg);
-<Text accessibilityLiveRegion="polite">{msg}</Text>')).toEqual([]);
-    expect(silentNotices('// no-announce: the count is read with the button
-<Text accessibilityLiveRegion="polite" />')).toEqual([]);
+    expect(silentNotices("useAnnounce('m', msg);\n<Text accessibilityLiveRegion=\"polite\">{msg}</Text>")).toEqual([]);
+    expect(silentNotices('// no-announce: the count is read with the button\n<Text accessibilityLiveRegion="polite" />')).toEqual([]);
     expect(silentNotices('<Text>{msg}</Text>')).toEqual([]);
   });
   it('42u: a second notice in a screen that speaks its first is still judged, each by its own words', () => {
     const screen = [
       "useAnnounce('save', failed && 'Couldn’t save your choices.');",
       '<Text accessibilityLiveRegion="polite">',
-      '  Couldn’t save your choices.{' '}',
-      '  <Text style={{ fontWeight: '700' }}>Try again</Text>',
+      "  Couldn’t save your choices.{' '}",
+      "  <Text style={{ fontWeight: '700' }}>Try again</Text>",
       '</Text>',
       '<View',
       '  style={s}',
       '  accessibilityLiveRegion="polite">',
       '  <Text>Couldn’t open your saved choices.</Text>',
       '</View>',
-    ].join('
-');
-    expect(silentNotices(screen)).toEqual(['Couldn't open your saved']);
-    expect(silentNotices(screen + "
-useAnnounce('open', locked && 'Couldn’t open your saved choices.');")).toEqual([]);
+    ].join('\n');
+    expect(silentNotices(screen)).toEqual(["Couldn't open your saved"]);
+    expect(silentNotices(screen + "\nuseAnnounce('open', locked && 'Couldn’t open your saved choices.');")).toEqual([]);
   });
   it('42u: a notice built from a choice of sentences, or with a value inside, is matched by its words', () => {
     const pick = "<Text accessibilityLiveRegion=\"polite\">{n === 'x' ? 'Your earlier choices were lost.' : 'Some were skipped.'}</Text>";
     expect(silentNotices(pick)).toEqual(['Your earlier choices were']);
-    expect(silentNotices(pick + "
-useAnnounce('n', n && (n === 'x' ? 'Your earlier choices were lost.' : 'Some were skipped.'));")).toEqual([]);
+    expect(silentNotices(pick + "\nuseAnnounce('n', n && (n === 'x' ? 'Your earlier choices were lost.' : 'Some were skipped.'));")).toEqual([]);
     const count = '<Text accessibilityLiveRegion="polite">Set {i + 1} of {n}</Text>';
     expect(silentNotices(count)).toEqual(['Set']);
-    expect(silentNotices(count + '
-AccessibilityInfo.announceForAccessibility(`Set ${i + 1} of ${n}`);')).toEqual([]);
+    expect(silentNotices(count + '\nAccessibilityInfo.announceForAccessibility(`Set ${i + 1} of ${n}`);')).toEqual([]);
   });
   it('42u: a reason far above the element does not cover it', () => {
-    expect(silentNotices('// no-announce: x
-' + '
-'.repeat(8) + '<Text accessibilityLiveRegion="polite">Hi there</Text>')).toEqual(['Hi there']);
+    expect(silentNotices('// no-announce: x\n' + '\n'.repeat(8) + '<Text accessibilityLiveRegion="polite">Hi there</Text>')).toEqual(['Hi there']);
   });
   for (const f of files(root)) {
     const s = readFileSync(f, 'utf8');

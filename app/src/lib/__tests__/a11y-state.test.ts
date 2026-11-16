@@ -8,6 +8,8 @@
 import { readdirSync, readFileSync, statSync } from 'fs';
 import { join } from 'path';
 
+import { closeOf, openingTags } from './scan-jsx';
+
 const src = join(__dirname, '..', '..');
 const files = (dir: string): string[] =>
   readdirSync(dir).flatMap(f => {
@@ -16,9 +18,16 @@ const files = (dir: string): string[] =>
     return statSync(p).isDirectory() ? files(p) : p.endsWith('.tsx') ? [p] : [];
   });
 
-// The props of each <Pressable ...> opening tag: up to the first `>` that is followed by a child on a new line.
-const pressables = (s: string) => [...s.matchAll(/<Pressable\b([\s\S]*?)>\s*\n\s*[<{]/g)].map(m => m[1]);
-const prop = (props: string, name: string) => (props.match(new RegExp(`${name}=(\\{[^\\n]*\\}|"[^"]*")`)) || [])[1] ?? '';
+// 42u: the props of each <Pressable ...> opening tag, read whole to its own `>` even across lines, and each prop's
+// value read to its closing brace, so a label split over several lines is still seen.
+const pressables = (s: string) => openingTags(s, 'Pressable').map(t => t.text.slice('<Pressable'.length));
+const prop = (props: string, name: string): string => {
+  const m = new RegExp(`\\b${name}\\s*=\\s*`).exec(props);
+  if (!m) return '';
+  const at = m.index + m[0].length;
+  if (props[at] === '{') return props.slice(at, closeOf(props, at));
+  return (props.slice(at).match(/^"[^"]*"/) ?? [''])[0];
+};
 
 const all = [...files(join(src, 'app')), ...files(join(src, 'ui'))];
 
@@ -47,6 +56,12 @@ describe('accessibility state on buttons (40v)', () => {
     expect(
       faults("<Pressable accessibilityLabel={on ? 'On' : 'Off'} accessibilityState={{ selected: on }} aria-selected={on} onPress={flip}>\n  {x}"),
     ).toEqual([]);
+  });
+  it('42u: a toggle whose label is split across lines, or whose tag ends on the same line as its child, is still judged', () => {
+    const faults = (jsx: string) => pressables(jsx).flatMap(buttonFaults);
+    expect(faults("<Pressable\n  accessibilityLabel={\n    on\n      ? 'On'\n      : 'Off'\n  }\n  onPress={flip}>\n  <Text>x</Text>")).toEqual(['state', 'aria']);
+    expect(faults("<Pressable onPress={() => go()}><Text>Go</Text></Pressable>\n<Pressable disabled={busy} onPress={go}><Text>Stop</Text></Pressable>")).toEqual(['disabled']);
+    expect(faults("<Pressable\n  accessibilityLabel={\n    on ? 'On' : 'Off'\n  }\n  accessibilityState={{ selected: on }}\n  aria-selected={on}>\n  <Text>x</Text>")).toEqual([]);
   });
   for (const f of all) {
     const list = pressables(readFileSync(f, 'utf8'));

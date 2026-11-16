@@ -4,7 +4,14 @@
 // Shared by the scan tests; not a test file itself (jest only runs *.test.* files).
 
 /** Characters that cannot be seen in an editor but change what a pattern matches (41z: a stray backspace byte). */
-export const INVISIBLE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F­​-‏  ‪-‮⁠-⁤﻿]/;
+const INVISIBLE_RANGES: [number, number][] = [
+  [0x00, 0x08], [0x0b, 0x0c], [0x0e, 0x1f], [0x7f, 0x7f], [0xad, 0xad], [0x200b, 0x200f],
+  [0x2028, 0x2029], [0x202a, 0x202e], [0x2060, 0x2064], [0xfeff, 0xfeff],
+];
+// Built from numbers so this file itself holds none of the characters it looks for.
+export const INVISIBLE = new RegExp(
+  `[${INVISIBLE_RANGES.map(([a, b]) => `${String.fromCodePoint(a)}-${String.fromCodePoint(b)}`).join('')}]`,
+);
 
 /** Index just past the string, template or comment starting at i, or -1 when none starts there. */
 function skipQuoted(s: string, i: number): number {
@@ -187,7 +194,19 @@ export function silentNotices(s: string): string[] {
 
 /** Every element marked as a live region, each read whole from its own opening tag. */
 export const liveRegionTags = (s: string) =>
-  openingTags(s, '[A-Z][\\w.]*').filter(t => /\baccessibilityLiveRegion\s*=/.test(t.text));
+  openingTags(s, '[A-Z][\\w.]*').filter(t => /\baccessibilityLiveRegion\s*=/.test(ownProps(t.text)));
+
+/** A tag's own props with every {…} value emptied, so an element passed inside a prop is not read as the tag's. */
+export function ownProps(tag: string): string {
+  let out = '';
+  for (let i = 0; i < tag.length; i++) {
+    if (tag[i] === '{') {
+      out += '{}';
+      i = closeOf(tag, i) - 1;
+    } else out += tag[i];
+  }
+  return out;
+}
 
 /** How many live regions the file marks, counted plainly, so a tag the parser missed shows up as a mismatch. */
 export const liveRegionCount = (s: string) =>
