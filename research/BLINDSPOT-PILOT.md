@@ -5,17 +5,17 @@ Run 2026-11-15/16 on the code after 1.1.0 build 18 (submitted). Changes since co
 | Pass | Result | Proof |
 |---|---|---|
 | B1 fallbacks on device | Fixed: the scanner quietly used demo data when the native module was missing; now reports "no scanner" | `smartclear-scanner.test.ts`, `scanner.ts` |
-| B2 secrets / logs | Clean | grep of src and the built bundle |
-| B3 tests that prove nothing | Mutation run (Stryker) on quota, unlock: 110 survivors in unlock.native.ts; paywall and quota-edge tests added; rerun pending | `unlock-paywall.test.ts`, `quota-edges.test.ts`, `reports/mutation/strict.json` |
+| B2 secrets / logs | Clean: grep of src and the built bundle; every commit of the app and public-site repos scanned for keys, tokens and key files (none) | `git log --all -p` scan, 2026-11-16 |
+| B3 tests that prove nothing | Mutation run (Stryker) on quota and unlock: paywall, quota-edge and purchase tests added for every real survivor (another product counted as Unlimited, stuck on "checking" with no App Store, a second Restore answered from an old result, a null saved past); rerun to confirm | `unlock-paywall.test.ts`, `unlock-mutants.test.ts`, `quota-edges.test.ts`, `reports/mutation/strict.json` |
 | B4 upgrade from the live version | Fixture written by 1.0.1's own code, loads in 1.1 | `upgrade-v101.test.ts`, `fixtures/saved-v1.0.1.json` |
 | B5 phone-only paths | Covered by the build-18 robot run (34c) | `e2e/` |
 | B6 store products | Clean in every territory | `tools/products_check.py` |
-| B7 region and calendar | Fixed: session titles came out in the Buddhist/Japanese year on such phones; formatter now Gregorian | `sessions.ts`, `locale-calendar.test.ts` |
-| B8 denied / limited access | Covered by existing tests and robot | |
-| B9 scale | Fixed: Smart Clear rebuilt its piles in ~2 s per swipe at 50,000 photos with the scanner's full 200,000 pairs (several times worse on a phone); rewritten to ~0.55 s, proven identical on 40 random libraries | `piles.ts`, `smartclear-scale.test.ts` |
+| B7 region and calendar | Fixed: photo dates (formatDate) came out in the Buddhist/Japanese/Persian year on such phones; formatter pinned to the Gregorian calendar and Western digits, checked in 7 locales, plus a source scan that fails on any unpinned date formatter. Full suite passes in UTC+14, UTC-11, a half-hour zone and a half-hour-DST zone | `sessions.ts`, `locale-calendar.test.ts` |
+| B8 denied / limited access | Partial: covered by existing tests and the robot's limited-access path; denied-then-granted from Settings on a real phone not yet robot-run | |
+| B9 scale | Fixed: with a realistic worst case (50,000 photos, the scanner's full 200,000 pairs including burst sessions, many equal distances and copies across the library, videos and iCloud photos left out as the scanner does) Smart Clear rebuilt its piles in ~0.9-1.1 s per swipe on a PC. Now ~0.3 s (fastest of three); proven to give exactly the 1.1.0 piles on 300 random libraries with duplicate, reversed, self and missing pairs, NaN distances and bad hashes (a one-character change fails 182 of them) | `piles.ts`, `smartclear-scale.test.ts`, `oracle-piles.test.ts` |
 | B10 links and mail | Links clean (ico.org.uk blocks scripts, opens in a browser); support mailbox held (owner sign-in) | `tools/links_check.py` |
-| B11 privacy page vs features | Fixed: page did not mention Smart Clear's on-phone scores or the keychain entry that survives deleting the app | `keepandtoss-site/privacy.html` |
+| B11 privacy page vs features | Fixed: page did not mention Smart Clear's on-phone scores, the keychain entry that survives deleting the app, the burst-frame list and previews, the damaged-save copy, or that older iPhone/iCloud backups keep data; Start over now also removes the damaged-save copy | `keepandtoss-site/privacy.html`, `store.ts startOver` |
 | B12 | n/a | |
 
-Not proven: the Smart Clear timing on a real phone (next robot run measures it). Fixes ship in 1.1.1.
+Not proven: Smart Clear's timing and pile accuracy on a real iPhone (the next robot run measures timing; accuracy on real photos stays unverified). Fixes ship in 1.1.1.
 New checklist rules: APP-CHECKLIST.md 42a-42g.

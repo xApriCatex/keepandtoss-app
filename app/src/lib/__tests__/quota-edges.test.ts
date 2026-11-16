@@ -49,3 +49,10 @@ it('undoing a set gives its decisions back, never below zero, and ignores nonsen
   expect(spendN(q, at('2026-11-11'), -5).used).toBe(30);
   expect(spendN(q, at('2026-11-11'), 2.9).used).toBe(32);
 });
+
+it("a record whose past days are missing or null still keeps today's count, and today's record is used as is", () => {
+  expect(parse('{"day":"2026-11-16","used":30,"past":null}')).toEqual({ day: '2026-11-16', used: 30 });
+  expect(parse('{"day":"2026-11-16","used":30,"past":"x"}')).toEqual({ day: '2026-11-16', used: 30 });
+  const q: Quota = { day: '2026-11-16', used: 30, past: { '2026-11-15': 100 } };
+  expect(current(q, at('2026-11-16'))).toBe(q);
+});

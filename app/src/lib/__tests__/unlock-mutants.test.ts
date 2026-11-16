@@ -11,7 +11,7 @@ const mockKit = {
   ownedIds: [] as string[],
   checkThrows: false,
   restoreGate: null as null | Promise<void>,
-  buyThrows: null as null | { code?: string; message?: string },
+  buyThrows: null as null | 'after-purchase' | { code?: string; message?: string },
   purchaseListeners: 0,
   onPurchase: null as null | ((p: { productId: string }) => Promise<void>),
   onAppState: null as null | ((s: string) => void),
@@ -24,6 +24,10 @@ jest.mock('expo-iap', () => ({
   },
   fetchProducts: async () => [{ id: SKU, displayPrice: '£4.99' }],
   requestPurchase: async () => {
+    if (mockKit.buyThrows === 'after-purchase') {
+      await mockKit.onPurchase!({ productId: SKU }); // Apple's purchase event lands first
+      throw { code: 'unknown', message: 'Sheet closed' };
+    }
     if (mockKit.buyThrows) throw mockKit.buyThrows;
   },
   restorePurchases: async () => {
@@ -157,9 +161,8 @@ it('Restore tapped twice while waiting gets one answer; tapped again later asks 
 });
 
 it('a purchase that already went through is not shown as failed when the sheet then reports an error', async () => {
-  const u = load({ buyThrows: { code: 'unknown', message: 'Sheet closed' } });
+  const u = load({ buyThrows: 'after-purchase' });
   await u.startUnlock();
-  await mockKit.onPurchase!({ productId: SKU }); // Apple's purchase event lands first
   await u.buy();
   expect(u.useUnlock()).toMatchObject({ status: 'owned', error: null, busy: false });
 });
