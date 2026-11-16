@@ -39,3 +39,9 @@ export function pickAnchor(rows: readonly Placed[], scrollY: number, insetTop: n
 export function targetFor(y: number, delta: number, min: number, max: number): number {
   return Math.min(Math.max(y - delta, min), Math.max(min, max));
 }
+
+/** Whether something stamped at `at` (ms) is still inside a `ms`-long window at `now`. A clock moved back
+ *  (now before at) ends the window rather than stretching it forever. */
+export function withinWindow(at: number, now: number, ms: number): boolean {
+  return now >= at && now - at < ms;
+}

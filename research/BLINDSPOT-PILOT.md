@@ -20,3 +20,9 @@ Run 2026-11-15/16 on the code after 1.1.0 build 18 (submitted). Changes since co
 Not proven: Smart Clear's timing and pile accuracy on a real iPhone (the next robot run measures timing; accuracy on real photos stays unverified). Fixes ship in 1.1.1.
 New checklist rules: APP-CHECKLIST.md 42a-42j.
 Codex reads: round 1 (5 findings, all fixed); round 2 (4 findings: Start over undone by a locked or in-flight read, fixed with 3 tests that each fail without their part of the fix; preview wording; a test that passed with its guard removed, strengthened and checked against that mutant; mutation report predating the fixes, rerun).
+
+## Rules 42k-42q
+- 42k money, 42l typed numbers, 42m right-to-left in exports, 42n tax exports: n/a (no money, no number entry, no PDF or export).
+- 42o fixed: the "same place" window in index.tsx used `Date.now() - p.at < 600`, which stays true forever after the clock is moved back. Now `withinWindow` (place.ts) also needs now >= at; test in place.test.ts, fails with the fix removed.
+- 42p pass: no database (JSON files only); the privacy page already names burst previews, the damaged copy and backups and when each is cleared.
+- 42q pass: tests read only under app/src; modules and the oracle fixture are excluded from the test match.

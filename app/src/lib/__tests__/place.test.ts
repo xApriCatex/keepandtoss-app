@@ -1,4 +1,4 @@
-import { pickAnchor, targetFor } from '../place';
+import { pickAnchor, targetFor, withinWindow } from '../place';
 
 // Rows as Home measures them: top edge inside the scrolling content.
 const rows = [
@@ -56,5 +56,17 @@ describe('targetFor', () => {
     expect(targetFor(4990, 10, 0, 4000)).toBe(4000);
     // A list shorter than the screen cannot scroll at all.
     expect(targetFor(400, 10, 0, -200)).toBe(0);
+  });
+});
+
+describe('withinWindow (the 600 ms scroll-restore grace)', () => {
+  it('is open just after the stamp and shut once the time is up', () => {
+    expect(withinWindow(1000, 1000, 600)).toBe(true);
+    expect(withinWindow(1000, 1599, 600)).toBe(true);
+    expect(withinWindow(1000, 1600, 600)).toBe(false);
+  });
+  it('ends when the clock is moved back, instead of staying open', () => {
+    expect(withinWindow(1_000_000, 1_000_000 - 3_600_000, 600)).toBe(false);
+    expect(withinWindow(1000, 999, 600)).toBe(false);
   });
 });

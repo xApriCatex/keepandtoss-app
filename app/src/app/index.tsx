@@ -9,7 +9,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { homeSections, type HomeTile } from '@/lib/home';
 import { chooseMore, imageUri } from '@/lib/library';
 import { useAnnounce } from '@/ui/announce';
-import { pickAnchor, targetFor, type Anchor, type Placed } from '@/lib/place';
+import { pickAnchor, targetFor, withinWindow, type Anchor, type Placed } from '@/lib/place';
 import { onBeforeView, setShowSorted, useLast, useShowSorted, useView } from '@/lib/viewPref';
 import { countOf, progress, type Item, type Session } from '@/lib/sessions';
 import { dismissMarksNotice, reload, retrySave, useSessions, useStore } from '@/lib/store';
@@ -221,7 +221,7 @@ function Sessions({ limited }: { limited: boolean }) {
           // at), so a size change from anything else moves nothing.
           const p = pending.current;
           pending.current = null;
-          if (p && Date.now() - p.at < 600 && Math.abs(h - p.h) < 2) scroll.current?.scrollTo({ y: p.y, animated: false });
+          if (p && withinWindow(p.at, Date.now(), 600) &&Math.abs(h - p.h) < 2) scroll.current?.scrollTo({ y: p.y, animated: false });
         }}>
         <View
           ref={content}
