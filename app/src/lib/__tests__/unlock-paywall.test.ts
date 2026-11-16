@@ -7,7 +7,7 @@ const mockKit = {
   connect: true as boolean,
   products: [{ id: SKU, displayPrice: '£4.99' }] as { id: string; displayPrice: string }[] | null | 'throw',
   fetches: 0,
-  buyThrows: null as null | { code?: string; message?: string },
+  buyThrows: null as null | 'nothing' | { code?: string; message?: string },
   buyRequest: null as unknown,
   finished: [] as unknown[],
   restoreThrows: false,
@@ -24,6 +24,7 @@ jest.mock('expo-iap', () => ({
   },
   requestPurchase: async (r: unknown) => {
     mockKit.buyRequest = r;
+    if (mockKit.buyThrows === 'nothing') throw undefined; // a rejection carrying no value at all
     if (mockKit.buyThrows) throw mockKit.buyThrows;
   },
   restorePurchases: async () => {
@@ -44,6 +45,15 @@ jest.mock('expo-iap', () => ({
   },
   ErrorCode: { UserCancelled: 'user-cancelled' },
 }));
+// The screen reads the state through React's store hook; here the hook just reads it, so tests see what the screen sees.
+const mockHook = { sub: null as null | ((l: () => void) => () => void) };
+jest.mock('react', () => ({
+  useSyncExternalStore: (sub: (l: () => void) => () => void, get: () => unknown, server: () => unknown) => {
+    mockHook.sub = sub;
+    expect(server()).toBe(get());
+    return get();
+  },
+}));
 jest.mock('react-native', () => ({ AppState: { addEventListener: () => ({ remove() {} }) } }));
 jest.mock('../storage', () => ({ readSecret: async () => null, writeSecret: async () => {} }));
 
@@ -62,17 +72,32 @@ function load(setup: Partial<typeof mockKit> = {}): Unlock {
   });
   return m;
 }
+const view = (u: Unlock) => u.useUnlock();
 const NO_STORE = "Couldn't reach the App Store. Check your connection and try again.";
 
 it('a fresh start shows "checking" and "loading", not free or a price', () => {
   const u = load();
-  expect(u.getUnlock()).toMatchObject({ status: 'checking', price: null, product: 'loading', busy: false, error: null });
+  expect(view(u)).toMatchObject({ status: 'checking', price: null, product: 'loading', busy: false, error: null });
+  expect(view(u).unlimited).toBe(false);
+});
+
+it('the screen is told about every change until it stops listening', async () => {
+  const u = load();
+  view(u);
+  let calls = 0;
+  const stop = mockHook.sub!(() => calls++);
+  await u.loadPrice();
+  const seen = calls;
+  expect(seen).toBeGreaterThan(0);
+  stop();
+  await u.buy();
+  expect(calls).toBe(seen);
 });
 
 it('the price shows when the App Store answers, and is not fetched again once known', async () => {
   const u = load();
   await u.loadPrice();
-  expect(u.getUnlock()).toMatchObject({ price: '£4.99', product: 'ready' });
+  expect(view(u)).toMatchObject({ price: '£4.99', product: 'ready' });
   await u.loadPrice();
   expect(mockKit.fetches).toBe(1);
 });
@@ -86,7 +111,7 @@ it.each([
 ])('the paywall says failed, with no price, when %s', async (_, setup) => {
   const u = load(setup);
   await u.loadPrice();
-  expect(u.getUnlock()).toMatchObject({ price: null, product: 'failed' });
+  expect(view(u)).toMatchObject({ price: null, product: 'failed' });
 });
 
 it('Try again after a failed load gets the price once the App Store answers', async () => {
@@ -94,16 +119,16 @@ it('Try again after a failed load gets the price once the App Store answers', as
   await u.loadPrice();
   mockKit.products = [{ id: SKU, displayPrice: '£4.99' }];
   const p = u.loadPrice();
-  expect(u.getUnlock().product).toBe('loading');
+  expect(view(u).product).toBe('loading');
   await p;
-  expect(u.getUnlock()).toMatchObject({ price: '£4.99', product: 'ready' });
+  expect(view(u)).toMatchObject({ price: '£4.99', product: 'ready' });
 });
 
 it('buying asks for this product as a one-time purchase', async () => {
   const u = load();
   await u.buy();
   expect(mockKit.buyRequest).toEqual({ request: { apple: { sku: SKU } }, type: 'in-app' });
-  expect(u.getUnlock().busy).toBe(true); // waits for the App Store's answer
+  expect(view(u).busy).toBe(true); // waits for the App Store's answer
 });
 
 it.each([
@@ -111,22 +136,11 @@ it.each([
   ['cancelled', { buyThrows: { code: 'user-cancelled', message: 'x' } }, null],
   ['refused with a reason', { buyThrows: { code: 'e', message: 'Payment declined' } }, 'Payment declined'],
   ['refused with no reason', { buyThrows: { code: 'e' } }, NO_STORE],
-  ['thrown as nothing', { buyThrows: undefined as unknown as null }, null],
+  ['rejected with no value at all', { buyThrows: 'nothing' as const }, NO_STORE],
 ])('a purchase that does not go through (%s) frees the button and shows the right message', async (_, setup, msg) => {
   const u = load(setup);
-  if ('buyThrows' in setup && setup.buyThrows === undefined) {
-    // A rejection with no value at all still frees the button and falls back to the standard message.
-    mockKit.buyThrows = null;
-    const iap = jest.requireMock('expo-iap') as { requestPurchase: () => Promise<void> };
-    const orig = iap.requestPurchase;
-    iap.requestPurchase = () => Promise.reject(undefined);
-    await u.buy();
-    iap.requestPurchase = orig;
-    expect(u.getUnlock()).toMatchObject({ busy: false, error: NO_STORE });
-    return;
-  }
   await u.buy();
-  expect(u.getUnlock()).toMatchObject({ busy: false, error: msg });
+  expect(view(u)).toMatchObject({ busy: false, error: msg });
   expect(u.isUnlimited()).toBe(false);
 });
 
@@ -134,21 +148,21 @@ it('the App Store\'s error event frees the button: cancel says nothing, other er
   const u = load();
   await u.buy();
   mockKit.onError!({ code: 'user-cancelled', message: 'x' });
-  expect(u.getUnlock()).toMatchObject({ busy: false, error: null });
+  expect(view(u)).toMatchObject({ busy: false, error: null });
   await u.buy();
   mockKit.onError!({ code: 'e', message: 'Not allowed' });
-  expect(u.getUnlock()).toMatchObject({ busy: false, error: 'Not allowed' });
+  expect(view(u)).toMatchObject({ busy: false, error: 'Not allowed' });
   u.clearError();
-  expect(u.getUnlock().error).toBeNull();
+  expect(view(u).error).toBeNull();
   mockKit.onError!({ code: 'e' });
-  expect(u.getUnlock().error).toBe(NO_STORE);
+  expect(view(u).error).toBe(NO_STORE);
 });
 
 it('a finished purchase unlocks, frees the button and is closed with Apple as non-consumable', async () => {
   const u = load();
   await u.buy();
   await mockKit.onPurchase!({ productId: SKU });
-  expect(u.getUnlock()).toMatchObject({ status: 'owned', busy: false, error: null });
+  expect(view(u)).toMatchObject({ status: 'owned', busy: false, error: null, unlimited: true });
   expect(u.isUnlimited()).toBe(true);
   expect(mockKit.finished).toEqual([{ purchase: { productId: SKU }, isConsumable: false }]);
 });
@@ -156,17 +170,17 @@ it('a finished purchase unlocks, frees the button and is closed with Apple as no
 it('Restore shows busy while asking and frees the button after, whatever the answer', async () => {
   const u = load({ owned: true });
   const p = u.restore();
-  expect(u.getUnlock()).toMatchObject({ busy: true, error: null });
+  expect(view(u)).toMatchObject({ busy: true, error: null });
   expect(await p).toBe('restored');
-  expect(u.getUnlock().busy).toBe(false);
+  expect(view(u).busy).toBe(false);
 
   const v = load({ restoreThrows: true });
   expect(await v.restore()).toBe('failed'); // Apple did not sync: never "none found"
-  expect(v.getUnlock().busy).toBe(false);
+  expect(view(v).busy).toBe(false);
 
   const w = load({ connect: false });
   expect(await w.restore()).toBe('failed');
-  expect(w.getUnlock().busy).toBe(false);
+  expect(view(w).busy).toBe(false);
 });
 
 it('only active purchases count (a refunded one is not listed as owned)', async () => {

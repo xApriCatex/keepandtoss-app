@@ -6,7 +6,6 @@ import type { Group, GroupKind, Pair, Pile, Reason, Results, Scored, SwipeKind }
 
 export type MarksLike = { kept: ReadonlySet<string>; tossed: ReadonlySet<string> };
 
-const pairKey = (a: string, b: string) => (a < b ? `${a}|${b}` : `${b}|${a}`);
 
 const HEX16 = /^[0-9a-f]{16}$/i;
 
@@ -27,41 +26,59 @@ export function hashBits(a?: string, b?: string): number {
 /** Complete-linkage clustering: two sets join only if every photo in one is within `max` of every photo in the
  *  other, so A~B~C~D can never chain A and D together. Closest pairs first; sets stop at `cap`. */
 export function completeLinkage(ids: readonly string[], dist: ReadonlyMap<string, number>, max: number, cap: number): string[][] {
-  const allowed = new Set(ids);
-  const edges: [string, string, number][] = [];
-  for (const [k, d] of dist) {
-    if (d > max) continue;
-    const [a, b] = k.split('|');
-    if (allowed.has(a) && allowed.has(b) && a !== b) edges.push([a, b, d]);
-  }
-  edges.sort((x, y) => x[2] - y[2] || (x[0] + x[1] < y[0] + y[1] ? -1 : 1));
-  const setOf = new Map<string, string[]>();
-  for (const id of ids) setOf.set(id, [id]);
-  for (const [a, b] of edges) {
-    const A = setOf.get(a)!;
-    const B = setOf.get(b)!;
+  const n = ids.length;
+  const at = new Map(ids.map((id, x) => [id, x]));
+  const nd = new Map<number, number>();
+  const edges: Edge[] = [];
+  dist.forEach((d, k) => {
+    const bar = k.indexOf('|');
+    const a = at.get(k.slice(0, bar));
+    const b = at.get(k.slice(bar + 1));
+    if (a === undefined || b === undefined || a === b) return;
+    nd.set(numKey(a, b, n), d);
+    edges.push({ a, b, d, tie: ids[a] < ids[b] ? ids[a] + ids[b] : ids[b] + ids[a] });
+  });
+  return link(n, new Uint8Array(n).fill(1), byCloseness(edges), nd, max, cap).map(set => set.map(x => ids[x]));
+}
+
+/** A pair by photo number, with its distance and tie-break text worked out once. B9 (2026-11-16): text keys split
+ *  and re-joined inside the loops made a 50,000-photo library take seconds, and the piles are rebuilt after every
+ *  swipe. Same order and same sets as before: ties still go by the two ids as text. */
+type Edge = { a: number; b: number; d: number; tie: string };
+const numKey = (a: number, b: number, n: number) => (a < b ? a * n + b : b * n + a);
+const byCloseness = (edges: Edge[]) => edges.sort((x, y) => x.d - y.d || (x.tie < y.tie ? -1 : 1));
+
+/** completeLinkage over photos 0..n-1 (only those `allowed`), edges already in closeness order. Sets come out in
+ *  the order of their first photo. */
+function link(n: number, allowed: Uint8Array, sorted: readonly Edge[], dist: ReadonlyMap<number, number>, max: number, cap: number): number[][] {
+  const setOf: (number[] | undefined)[] = new Array(n);
+  for (let e = 0; e < sorted.length; e++) {
+    const { a, b, d } = sorted[e];
+    if (d > max || !allowed[a] || !allowed[b]) continue;
+    const A = setOf[a] ?? (setOf[a] = [a]);
+    const B = setOf[b] ?? (setOf[b] = [b]);
     if (A === B || A.length + B.length > cap) continue;
     let ok = true;
-    for (const x of A) {
-      for (const y of B) {
-        const d = dist.get(pairKey(x, y));
-        if (d === undefined || d > max) {
+    for (let i = 0; ok && i < A.length; i++) {
+      for (let j = 0; j < B.length; j++) {
+        const dd = dist.get(numKey(A[i], B[j], n));
+        if (dd === undefined || dd > max) {
           ok = false;
           break;
         }
       }
-      if (!ok) break;
     }
     if (!ok) continue;
-    const merged = [...A, ...B];
-    for (const id of merged) setOf.set(id, merged);
+    const merged = A.concat(B);
+    for (let i = 0; i < merged.length; i++) setOf[merged[i]] = merged;
   }
-  const seen = new Set<string[]>();
-  const out: string[][] = [];
-  for (const s of setOf.values()) {
-    if (s.length > 1 && !seen.has(s)) {
-      seen.add(s);
-      out.push(s);
+  const seen = new Set<number[]>();
+  const out: number[][] = [];
+  for (let x = 0; x < n; x++) {
+    const set = setOf[x];
+    if (set && set.length > 1 && !seen.has(set)) {
+      seen.add(set);
+      out.push(set);
     }
   }
   return out;
@@ -173,52 +190,68 @@ export function buildPiles(scored: readonly Scored[], pairs: readonly Pair[], ma
   // Photos already in the bin are out of every pile; nothing else is dropped here (keepers may be kept photos).
   const live = scored.filter(s => !marks.tossed.has(s.id));
   const byId = new Map(live.map(s => [s.id, s]));
-  const dist = new Map<string, number>();
-  for (const [a, b, d] of pairs) {
-    if (!byId.has(a) || !byId.has(b) || a === b || !Number.isFinite(d)) continue;
-    const k = pairKey(a, b);
-    const old = dist.get(k);
-    if (old === undefined || d < old) dist.set(k, d);
+  const n = live.length;
+  const at = new Map(live.map((s, x) => [s.id, x]));
+  const dist = new Map<number, number>();
+  const closest = new Map<number, Edge>();
+  for (let i = 0; i < pairs.length; i++) {
+    const p = pairs[i];
+    const a = at.get(p[0]);
+    const b = at.get(p[1]);
+    const d = p[2];
+    if (a === undefined || b === undefined || a === b || !Number.isFinite(d)) continue;
+    const k = numKey(a, b, n);
+    const old = closest.get(k);
+    if (old === undefined) closest.set(k, { a, b, d, tie: p[0] < p[1] ? p[0] + p[1] : p[1] + p[0] });
+    else if (d < old.d) old.d = d;
   }
+  // Sorted once; each kind of set below takes its share in the same order.
+  const edges = byCloseness([...closest.values()]);
   const grouped = new Set<string>();
   const groups: Record<GroupKind, Group[]> = { copies: [], bursts: [], similar: [] };
-  const take = (kind: GroupKind, sets: string[][]) => {
-    for (const ids of sets) {
-      const free = ids.filter(id => !grouped.has(id));
-      const g = makeGroup(kind, free.map(id => byId.get(id)!), marks);
+  const take = (kind: GroupKind, sets: Scored[][]) => {
+    for (const set of sets) {
+      const g = makeGroup(kind, set.filter(s => !grouped.has(s.id)), marks);
       if (!g) continue;
       groups[kind].push(g);
       for (const id of g.ids) grouped.add(id);
     }
   };
+  const photos = (sets: number[][]) => sets.map(set => set.map(x => live[x]));
+  const still = (s: Scored) => !s.video && !s.cloud;
 
   // 1. Likely copies: near-identical feature print AND thumbnail hash, any date apart. Photos only.
-  const stills = live.filter(s => !s.video && !s.cloud);
-  const copyDist = new Map<string, number>();
-  for (const [k, d] of dist) {
-    if (d > T.COPY) continue;
-    const [a, b] = k.split('|');
-    const A = byId.get(a)!;
-    const B = byId.get(b)!;
-    if (!A.video && !B.video && hashBits(A.hash, B.hash) <= T.COPY_HASH_BITS) copyDist.set(k, d);
+  const copyEdges: Edge[] = [];
+  for (let e = 0; e < edges.length; e++) {
+    const x = edges[e];
+    if (x.d > T.COPY) break; // closest first: nothing after this is close enough
+    if (hashBits(live[x.a].hash, live[x.b].hash) <= T.COPY_HASH_BITS) {
+      copyEdges.push(x);
+      dist.set(numKey(x.a, x.b, n), x.d);
+    }
   }
-  take('copies', completeLinkage(stills.map(s => s.id), copyDist, T.COPY, T.MAX_SET));
+  take('copies', photos(link(n, Uint8Array.from(live, s => (still(s) ? 1 : 0)), copyEdges, dist, T.COPY, T.MAX_SET)));
 
   // 2. Bursts: frames sharing a burst id; the picked frame(s) are the keepers.
-  const bursts = new Map<string, string[]>();
-  for (const s of stills) if (s.burst) bursts.set(s.burst, [...(bursts.get(s.burst) ?? []), s.id]);
+  const bursts = new Map<string, Scored[]>();
+  for (const s of live) if (still(s) && s.burst) bursts.set(s.burst, [...(bursts.get(s.burst) ?? []), s]);
   take('bursts', [...bursts.values()]);
 
   // 3. Similar shots: within one shooting session, never screenshots.
-  const similarIds = stills.filter(s => !s.screenshot && !grouped.has(s.id)).map(s => s.id);
-  const simDist = new Map<string, number>();
-  for (const [k, d] of dist) {
-    const [a, b] = k.split('|');
-    const A = byId.get(a)!;
-    const B = byId.get(b)!;
-    if (A.time && B.time && Math.abs(A.time - B.time) <= T.SESSION_MS) simDist.set(k, d);
+  dist.clear();
+  const simEdges: Edge[] = [];
+  for (let e = 0; e < edges.length; e++) {
+    const x = edges[e];
+    if (x.d > T.SIMILAR) break;
+    const A = live[x.a].time;
+    const B = live[x.b].time;
+    if (A && B && Math.abs(A - B) <= T.SESSION_MS) {
+      simEdges.push(x);
+      dist.set(numKey(x.a, x.b, n), x.d);
+    }
   }
-  take('similar', completeLinkage(similarIds, simDist, T.SIMILAR, T.MAX_SET));
+  const similarOk = Uint8Array.from(live, s => (still(s) && !s.screenshot && !grouped.has(s.id) ? 1 : 0));
+  take('similar', photos(link(n, similarOk, simEdges, dist, T.SIMILAR, T.MAX_SET)));
 
   // Swipe piles: never protected photos, never photos already in a set.
   const open = live.filter(s => !isProtected(s, marks) && !grouped.has(s.id));
