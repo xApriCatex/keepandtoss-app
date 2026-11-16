@@ -49,6 +49,7 @@
   },
   "private": true,
   "jest": {
-    "preset": "jest-expo"
+    "preset": "jest-expo",
+    "modulePathIgnorePatterns": ["<rootDir>/.stryker-tmp/"]
   }
 }
