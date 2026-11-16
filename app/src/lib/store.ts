@@ -5,7 +5,7 @@ import { AppState } from 'react-native';
 import * as lib from './library';
 import * as quota from './quota';
 import { buildSessions, type Item, type Session } from './sessions';
-import { readSecret, readText, writeSecret, writeText } from './storage';
+import { readSecret, readText, removeText, writeSecret, writeText } from './storage';
 
 export type State = {
   ready: boolean;
@@ -611,8 +611,10 @@ export function setHidden(list: readonly Item[]) {
   if (next.kept) save();
 }
 
-/** Forgets every keep/toss mark. Deletes nothing. */
+/** Forgets every keep/toss mark, including the copy of a damaged save kept aside (marks.unreadable.json): "start
+ *  over" must not leave old choices on the phone (blind-spot pilot, 2026-11-16). Deletes no photos. */
 export function startOver() {
-  set({ kept: new Set(), tossed: [] });
+  set({ kept: new Set(), tossed: [], marksNotice: null });
   flush();
+  removeText(UNREADABLE_FILE).catch(() => {});
 }

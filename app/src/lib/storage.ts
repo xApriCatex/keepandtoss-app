@@ -16,6 +16,10 @@ export async function writeText(name: string, text: string): Promise<void> {
   ls()?.setItem(`file:${name}`, text);
 }
 
+export async function removeText(name: string): Promise<void> {
+  ls()?.removeItem(`file:${name}`);
+}
+
 export async function readSecret(key: string): Promise<string | null> {
   return ls()?.getItem(`secret:${key}`) ?? null;
 }

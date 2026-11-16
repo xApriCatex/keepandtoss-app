@@ -31,6 +31,14 @@ export async function writeText(name: string, text: string): Promise<void> {
   if (old.exists) old.delete();
 }
 
+/** Removes a file and its leftover copies. Missing files are fine. */
+export async function removeText(name: string): Promise<void> {
+  for (const n of [name, `${name}.old`, `${name}.tmp`]) {
+    const f = new File(Paths.document, n);
+    if (f.exists) f.delete();
+  }
+}
+
 export async function readSecret(key: string): Promise<string | null> {
   try {
     return await SecureStore.getItemAsync(key);

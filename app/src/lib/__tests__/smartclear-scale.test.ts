@@ -79,7 +79,6 @@ function library(): { scored: Scored[]; pairs: Pair[]; truncated: boolean } {
       if (d <= SIMILAR) add(a, b, d);
     }
   }
-  const similar = pairs.length;
   const byFamily = new Map<string, number[]>(); // what the scanner's hash buckets find
   stills.forEach(({ s }, a) => {
     const i = Number(s.id.slice(1));
@@ -91,7 +90,6 @@ function library(): { scored: Scored[]; pairs: Pair[]; truncated: boolean } {
     for (let x = 0; x < list.length; x++)
       for (let y = x + 1; y < list.length; y++)
         if (bits(stills[list[x]].s.hash, stills[list[y]].s.hash) <= 2) add(list[x], list[y], rnd() * COPY);
-  console.log(`similar ${similar}, copies ${pairs.length - similar}`);
   return { scored, pairs, truncated };
 }
 

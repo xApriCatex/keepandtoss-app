@@ -33,6 +33,9 @@ jest.mock('../storage', () => ({
     if (mockLib.diskFull) throw new Error('disk full');
     mockFiles[n] = t;
   },
+  removeText: async (n: string) => {
+    delete mockFiles[n];
+  },
   readSecret: async (k: string) => mockFiles[`secret:${k}`] ?? null,
   writeSecret: async (k: string, v: string) => {
     mockFiles[`secret:${k}`] = v;
@@ -120,9 +123,13 @@ it('an allowed delete empties the bin, counts, and saves', async () => {
   expect(mockLib.deleted).toHaveLength(n);
 });
 
-it('start over forgets marks but deletes nothing', () => {
+it('start over forgets marks but deletes nothing', async () => {
   const count = store.getState().items.length;
+  mockFiles['marks.unreadable.json'] = '{"v":1,"kept":["p1"]';
   store.startOver();
+  await new Promise(r => setTimeout(r, 0));
+  expect(mockFiles['marks.unreadable.json']).toBeUndefined();
+  expect(JSON.parse(mockFiles['marks.json'])).toMatchObject({ kept: [], tossed: [] });
   expect(store.getState().kept.size).toBe(0);
   expect(store.getState().tossed).toHaveLength(0);
   expect(store.getState().items).toHaveLength(count);

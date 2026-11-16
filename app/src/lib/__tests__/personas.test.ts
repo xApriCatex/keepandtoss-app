@@ -28,6 +28,9 @@ jest.mock('../storage', () => ({
   writeText: async (n: string, t: string) => {
     mockFiles[n] = t;
   },
+  removeText: async (n: string) => {
+    delete mockFiles[n];
+  },
   readSecret: async (k: string) => mockFiles[`secret:${k}`] ?? null,
   writeSecret: async (k: string, v: string) => {
     mockFiles[`secret:${k}`] = v;
