@@ -15,6 +15,8 @@ const mockKit = {
   purchaseListeners: 0,
   onPurchase: null as null | ((p: { productId: string }) => Promise<void>),
   onAppState: null as null | ((s: string) => void),
+  /** The store module takes the purchase listener but refuses the next one (its native half is missing). */
+  errorListenerThrows: false,
 };
 jest.mock('expo-iap', () => ({
   initConnection: async () => {
@@ -43,9 +45,12 @@ jest.mock('expo-iap', () => ({
   purchaseUpdatedListener: (f: (p: { productId: string }) => Promise<void>) => {
     mockKit.purchaseListeners++;
     mockKit.onPurchase = f;
+    return { remove: () => void mockKit.purchaseListeners-- };
+  },
+  purchaseErrorListener: () => {
+    if (mockKit.errorListenerThrows) throw new Error('native module missing');
     return { remove() {} };
   },
-  purchaseErrorListener: () => ({ remove() {} }),
   ErrorCode: { UserCancelled: 'user-cancelled' },
 }));
 jest.mock('react', () => ({ useSyncExternalStore: (_s: unknown, get: () => unknown) => get() }));
@@ -70,7 +75,7 @@ function load(setup: Partial<typeof mockKit> = {}): Unlock {
   Object.assign(
     mockKit,
     { connect: true, inits: 0, checks: 0, restores: 0, ownedIds: [], checkThrows: false, restoreGate: null },
-    { buyThrows: null, purchaseListeners: 0, onPurchase: null, onAppState: null },
+    { buyThrows: null, purchaseListeners: 0, onPurchase: null, onAppState: null, errorListenerThrows: false },
     setup,
   );
   mockSecrets.clear();
@@ -118,6 +123,20 @@ it('one App Store connection is shared by the launch check, the price, buying an
   await u.buy();
   await u.restore();
   expect(mockKit.inits).toBe(1);
+  expect(mockKit.purchaseListeners).toBe(1);
+});
+
+// Rule 42w: a store that takes the purchase listener but refuses the next one leaves nothing half set up: the screen
+// says "no store" (never stuck, never a connection broken for good), and a later try that works has one listener.
+it('42w: a store that refuses its listeners half-way counts as no store, and a retry does not pile up listeners', async () => {
+  const u = load({ errorListenerThrows: true });
+  await u.startUnlock();
+  expect(u.useUnlock()).toMatchObject({ status: 'free', product: 'failed' });
+  expect(mockKit.inits).toBe(0);
+  expect(mockKit.purchaseListeners).toBe(0);
+  mockKit.errorListenerThrows = false;
+  mockKit.ownedIds = [SKU];
+  expect(await u.restore()).toBe('restored');
   expect(mockKit.purchaseListeners).toBe(1);
 });
 
