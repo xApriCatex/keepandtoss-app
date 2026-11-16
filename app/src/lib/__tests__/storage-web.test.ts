@@ -8,9 +8,10 @@ const store: Record<string, string> = {};
   removeItem: (k: string) => void delete store[k],
 };
 
-/* eslint-disable import/first -- localStorage must be in place before the module loads */
-import { readText, removeText, writeText } from '../storage';
-/* eslint-enable import/first */
+// The test runner plays an iPhone, so a plain '../storage' import would load the phone file: the browser file is named
+// in full, and only after localStorage is in place.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { readText, removeText, writeText } = require('../storage.ts') as typeof import('../storage');
 
 afterAll(() => {
   delete (globalThis as { localStorage?: unknown }).localStorage;
