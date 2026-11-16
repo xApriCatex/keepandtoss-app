@@ -1,5 +1,4 @@
 // The Unlimited sheet: what it adds, the price from the App Store, buy and restore. Nothing else.
-// no-header-inset: a modal sheet with no header.
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import * as WebBrowser from 'expo-web-browser';
 import { useEffect, useState } from 'react';
@@ -63,7 +62,9 @@ export default function Unlock() {
         style={[styles.close, { backgroundColor: c.card }]}>
         <Icon name="xmark" size={16} color={c.text} />
       </Pressable>
-      <ScrollView contentContainerStyle={[styles.wrap, { paddingBottom: insets.bottom + 24 }]}>
+      <ScrollView
+        // no-header-inset: a modal sheet with no header.
+        contentContainerStyle={[styles.wrap, { paddingBottom: insets.bottom + 24 }]}>
         <Text style={[styles.title, { color: c.text }]} accessibilityRole="header">
           {heading}
         </Text>

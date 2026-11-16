@@ -1,5 +1,4 @@
 // The swiping screen: one set (a month, a quick sort or a Smart Clear pile), top three cards, Toss / Undo / Later / Keep underneath.
-// no-header-inset: its scroll views are the cap and finished panels inside the deck, below the header.
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useHeaderHeight } from "expo-router/react-navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -410,6 +409,7 @@ function Limit({
   const router = useRouter();
   return (
     <ScrollView
+      // no-header-inset: a panel inside the deck, which already sits below the header.
       style={styles.panelScroll}
       contentContainerStyle={[styles.panel, { backgroundColor: c.card }]}
     >
@@ -451,6 +451,7 @@ function Finished({
   const router = useRouter();
   return (
     <ScrollView
+      // no-header-inset: a panel inside the deck, which already sits below the header.
       style={styles.panelScroll}
       contentContainerStyle={[styles.panel, { backgroundColor: c.card }]}
     >

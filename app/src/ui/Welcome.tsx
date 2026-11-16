@@ -33,6 +33,7 @@ export function Welcome() {
 
   return (
     <ScrollView
+      // no-header-inset: shown only before photo access, when Home hides its header.
       style={{ backgroundColor: c.bg }}
       contentContainerStyle={[styles.wrap, { paddingTop: insets.top + 24, paddingBottom: insets.bottom + 24 }]}>
       <Image source={require('../../assets/images/icon.png')} style={styles.icon} accessibilityIgnoresInvertColors />
