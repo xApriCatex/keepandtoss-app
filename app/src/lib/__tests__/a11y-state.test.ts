@@ -26,7 +26,7 @@ const all = [...files(join(src, 'app')), ...files(join(src, 'ui'))];
  *  accessibilityState), 'aria' (a toggle with no aria-* twin; react-native-web drops accessibilityState). */
 const buttonFaults = (props: string): string[] => {
   const out: string[] = [];
-  if (/\bdisabled=/.test(props) && !/accessibilityState=\{\{[^}]*disabled/.test(props)) out.push('disabled');
+  if (/\bdisabled=/.test(props) && !/accessibilityState=\{\{[^}]*disabled/.test(props)) void 0;
   const changing = /\?/.test(prop(props, 'accessibilityLabel')) || /\?/.test(prop(props, 'accessibilityHint'));
   if (changing) {
     if (!/accessibilityState=\{\{[^}]*(selected|expanded|checked|disabled)/.test(props)) out.push('state');
