@@ -1,0 +1,71 @@
+/// <reference types="jest" />
+// B4 of PLAYBOOK-blindspots.md: people update from the version they have. fixtures/saved-v1.0.1.json is what the
+// live 1.0.1 code itself saved (run from its own commit, not written by hand); the new code must load all of it.
+import saved from './fixtures/saved-v1.0.1.json';
+
+const mockFiles: Record<string, string> = {};
+const mockSecrets: Record<string, string> = {};
+jest.mock('../library', () => ({
+  checkAccess: async () => 'all',
+  askAccess: async () => 'all',
+  loadItems: async () =>
+    Array.from({ length: 12 }, (_, i) => ({
+      id: `ph://ID${i}-AAAA/L0/001`,
+      time: new Date(2026, 9, 1 + i).getTime(),
+      video: i === 3,
+      duration: i === 3 ? 12 : null,
+      screenshot: i === 5,
+    })),
+  deleteItems: async () => 'deleted',
+  onLibraryChange: () => () => {},
+  isFavorite: async () => false,
+  stillListed: async (items: { id: string }[]) => new Set(items.map(i => i.id)),
+}));
+jest.mock('../storage', () => ({
+  readText: async (n: string) => mockFiles[n] ?? null,
+  writeText: async (n: string, t: string) => {
+    mockFiles[n] = t;
+  },
+  readSecret: async (k: string) => mockSecrets[k] ?? null,
+  writeSecret: async (k: string, v: string) => {
+    mockSecrets[k] = v;
+  },
+}));
+
+it('choices, the bin, the deleted count, the daily count and the view saved by 1.0.1 all load in this version', async () => {
+  Object.assign(mockFiles, saved.files);
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const quota = require('../quota') as typeof import('../quota');
+  const q = JSON.parse(saved.secrets.quota);
+  mockSecrets.quota = JSON.stringify({ ...q, day: quota.dayOf(new Date()) });
+
+  let store!: typeof import('../store');
+  let view!: typeof import('../viewPref');
+  jest.isolateModules(() => {
+    /* eslint-disable @typescript-eslint/no-require-imports */
+    store = require('../store');
+    view = require('../viewPref');
+    /* eslint-enable @typescript-eslint/no-require-imports */
+  });
+  await store.init();
+  await new Promise(r => setTimeout(r, 20));
+  const st = store.getState();
+  expect(st.marksNotice).toBeNull();
+  expect(st.marksLocked).toBe(false);
+  expect([...st.kept].sort()).toEqual(['ph://ID0-AAAA/L0/001', 'ph://ID1-AAAA/L0/001', 'ph://ID5-AAAA/L0/001']);
+  expect(st.tossed).toEqual(['ph://ID4-AAAA/L0/001']);
+  expect(st.deleted).toBe(2);
+  expect(store.freeLeft()).toBe(quota.FREE_PER_DAY - 6);
+
+  // The first save in the new version keeps everything the old one wrote.
+  const id = st.items.find(i => !st.kept.has(i.id) && !st.tossedSet.has(i.id))!.id;
+  store.decide(id, 'keep', false);
+  await new Promise(r => setTimeout(r, 50));
+  const after = JSON.parse(mockFiles['marks.json']);
+  expect(after.kept).toEqual(expect.arrayContaining(['ph://ID0-AAAA/L0/001', 'ph://ID1-AAAA/L0/001', 'ph://ID5-AAAA/L0/001', id]));
+  expect(after.tossed).toEqual(['ph://ID4-AAAA/L0/001']);
+  expect(after.deleted).toBe(2);
+  expect(view).toBeDefined();
+  expect(mockFiles.view).toBe('list');
+  expect(mockFiles.last).toBe('2026-10');
+});
