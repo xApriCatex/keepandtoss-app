@@ -110,7 +110,11 @@ it('the App Store connects but cannot say what is owned: "free", not stuck on "c
 it('one App Store connection is shared by the launch check, the price, buying and restoring', async () => {
   const u = load();
   await u.startUnlock();
-  await u.startUnlock(); // a second launch call does nothing
+  const checks = mockKit.checks;
+  const price = u.useUnlock().price;
+  await u.startUnlock(); // a second launch call does nothing: no second ownership check
+  expect(mockKit.checks).toBe(checks);
+  expect(u.useUnlock().price).toBe(price);
   await u.buy();
   await u.restore();
   expect(mockKit.inits).toBe(1);
