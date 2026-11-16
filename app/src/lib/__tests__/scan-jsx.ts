@@ -127,7 +127,8 @@ export function stringWords(code: string, onlySpaced = false): string[] {
 
 /**
  * What a notice says first: the leading words of its text (literal JSX text and sentence-like strings, up to the
- * first value that is not a sentence), or, when it has no words, the first expression it shows.
+ * first value that is not a sentence), or, when it opens with a value, that value (a button's label after it is not
+ * the notice's own text).
  */
 export function noticeKey(inner: string): { words: string[]; expr: string | null } {
   const ws: string[] = [];
@@ -140,8 +141,8 @@ export function noticeKey(inner: string): { words: string[]; expr: string | null
         const said = stringWords(code, true);
         if (said.length) ws.push(...said);
         else if (/\S/.test(code) && !/^\s*['"`]\s*['"`]\s*$/.test(code)) {
-          if (ws.length) break;
-          expr ??= code.trim().replace(/\s+/g, ' ');
+          if (!ws.length) expr = code.trim().replace(/\s+/g, ' ');
+          break;
         }
       }
       i = end - 1;
@@ -175,12 +176,37 @@ const contains = (hay: string[], needle: string[]) =>
   needle.length > 0 && hay.some((_, i) => needle.every((w, k) => hay[i + k] === w));
 
 /**
+ * The code a name stands for, when an announce call speaks a variable (`announceForAccessibility(words)`): the
+ * right-hand side of its `const` / `let` declaration in the same file, read to the `;` that ends it. One level only.
+ */
+export function declarationOf(s: string, name: string): string | null {
+  const m = new RegExp(`\\b(?:const|let|var)\\s+${name}\\s*=`).exec(s);
+  if (!m) return null;
+  const from = m.index + m[0].length;
+  for (let i = from; i < s.length; i++) {
+    const q = skipQuoted(s, i);
+    if (q >= 0) { i = q - 1; continue; }
+    if ('({['.includes(s[i])) { i = closeOf(s, i) - 1; continue; }
+    if (s[i] === ';') return s.slice(from, i);
+  }
+  return s.slice(from);
+}
+
+/** Whether a piece of code uses `expr` whole: `msg` is not found inside `message` or `this.msg2`. */
+const usesCode = (code: string, expr: string) =>
+  new RegExp(`(?:^|[^\\w$.])${expr.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w$])`).test(code);
+
+/**
  * The live regions in one screen that iOS never speaks: each element marked accessibilityLiveRegion must have its
- * own words (or its shown value) in a useAnnounce / announceForAccessibility call, or a `no-announce:` reason on
- * the element or just above it. Returns the leading text of each silent one.
+ * own words (or its shown value) in a useAnnounce / announceForAccessibility call (or in the variable such a call
+ * speaks), or a `no-announce:` reason on the element or just above it. Returns the leading text of each silent one.
  */
 export function silentNotices(s: string): string[] {
-  const spoken = callArgs(s, ['useAnnounce', 'announceForAccessibility']);
+  const spoken = callArgs(s, ['useAnnounce', 'announceForAccessibility']).map(a => {
+    const id = /^\s*([A-Za-z_$][\w$]*)\s*$/.exec(a)?.[1];
+    const decl = id ? declarationOf(s, id) : null;
+    return decl === null ? a : `${a} ${decl}`;
+  });
   const spokenWords = spoken.map(a => stringWords(a));
   const spokenText = spoken.map(a => a.replace(/\s+/g, ' '));
   const out: string[] = [];
@@ -189,7 +215,7 @@ export function silentNotices(s: string): string[] {
     const key = noticeKey(innerOf(s, t));
     const said = key.words.length
       ? spokenWords.some(w => contains(w, key.words))
-      : key.expr !== null && spokenText.some(a => a.includes(key.expr!));
+      : key.expr !== null && spokenText.some(a => usesCode(a, key.expr!));
     if (!said) out.push(key.words.join(' ') || key.expr || t.text.slice(0, 60));
   }
   return out;
