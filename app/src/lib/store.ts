@@ -42,6 +42,22 @@ export type State = {
 
 const MARKS_FILE = 'marks.json';
 const UNREADABLE_FILE = 'marks.unreadable.json';
+// Rule 42w: written before Start over removes the damaged copy, and removed once it has gone, so a removal that fails
+// (the phone locked, the file busy) is finished at the next launch.
+const FORGET_NOTE = 'marks.forget-owed';
+
+/** Removes the damaged copy kept aside, noting it on disk first so a removal that fails is tried again at launch. */
+async function forgetDamagedCopy() {
+  try {
+    await writeText(FORGET_NOTE, '1');
+  } catch {}
+  try {
+    await removeText(UNREADABLE_FILE);
+    await removeText(FORGET_NOTE);
+  } catch {
+    // The note stays: the next launch tries again.
+  }
+}
 const MARKS_VERSION = 1;
 
 /** The saved choices, or null when the file is damaged, cut off, not ours, or from a newer version. A bad entry
@@ -199,6 +215,10 @@ const flush = save;
  *  (marksLocked) until a read works, and choices made meanwhile are merged in (the newer choice wins). */
 async function loadMarks(): Promise<boolean> {
   const resetsAtStart = resets;
+  // A damaged copy an earlier Start over could not remove goes first, before a newer copy could take its name.
+  try {
+    if ((await readText(FORGET_NOTE)) !== null) await forgetDamagedCopy();
+  } catch {}
   let unreadable: string | null = null;
   let notice: State['marksNotice'] = null;
   let found: ReturnType<typeof parseMarks> = null;
@@ -227,6 +247,8 @@ async function loadMarks(): Promise<boolean> {
     // Keep the damaged bytes before any save can overwrite them; if that copy cannot be written, saving stays off.
     try {
       await writeText(UNREADABLE_FILE, unreadable);
+      // This newer copy replaced the one owed a removal: the note must not remove it at the next launch.
+      await removeText(FORGET_NOTE).catch(() => {});
     } catch {
       if (!state.marksLocked) set({ marksLocked: true });
       return false;
@@ -234,7 +256,7 @@ async function loadMarks(): Promise<boolean> {
   }
   if (resetPending || resets !== resetsAtStart) {
     // Start over was tapped while the old file was locked or being read: forget what was read, damaged copy included.
-    if (unreadable !== null) await removeText(UNREADABLE_FILE).catch(() => {});
+    if (unreadable !== null) await forgetDamagedCopy();
     if (found) set({ deleted: found.marks.deleted + state.deleted });
     found = null;
     notice = null;
@@ -496,6 +518,7 @@ export async function commitSet(
   unlimited: boolean,
 ): Promise<ReturnType<typeof decideMany> | 'unchecked'> {
   const toss = [...new Set(entries.filter(e => e.kind === 'toss').map(e => e.id))];
+  const resetsAtStart = resets;
   let ok: Set<string>;
   let missing = new Set<string>();
   try {
@@ -513,6 +536,8 @@ export async function commitSet(
   } catch {
     return 'unchecked';
   }
+  // Rule 42w: Start over tapped while Photos was being asked: the choices made before it are dropped, not saved after.
+  if (resets !== resetsAtStart) return { charged: null, ids: [] };
   return decideMany(
     entries
       .filter(e => !missing.has(e.id))
@@ -648,5 +673,5 @@ export function startOver() {
   resets++;
   set({ kept: new Set(), tossed: [], marksNotice: null });
   flush();
-  removeText(UNREADABLE_FILE).catch(() => {});
+  void forgetDamagedCopy();
 }

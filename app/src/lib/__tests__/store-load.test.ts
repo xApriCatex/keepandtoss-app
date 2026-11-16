@@ -32,6 +32,7 @@ jest.mock('../storage', () => ({
     mockFiles[n] = t;
   },
   removeText: async (n: string) => {
+    if (mockBroken.has(`remove:${n}`)) throw new Error('file busy');
     for (const k of [n, `${n}.old`, `${n}.tmp`]) delete mockFiles[k];
   },
   readSecret: async (k: string) => mockFiles[`secret:${k}`] ?? null,
@@ -247,4 +248,60 @@ it.each([
   s.decide('z', 'keep', true);
   await s.retrySave();
   expect(JSON.parse(mockFiles['marks.json']).kept).toEqual(['z']);
+});
+
+// Rule 42w: a damaged copy Start over could not remove is removed at the next launch (a note on disk says so), and a
+// newer damaged copy saved later under the same name is never removed by that retry.
+describe('42w: the damaged copy Start over could not remove', () => {
+  const damaged = '{"v":1,"kept":["a"';
+  const settle = () => new Promise(r => setTimeout(r, 0));
+
+  it('is removed at the next launch, and the note with it', async () => {
+    const s = await boot({ 'marks.json': good, 'marks.unreadable.json': damaged });
+    mockBroken.add('remove:marks.unreadable.json');
+    s.startOver();
+    await settle();
+    expect(mockFiles['marks.unreadable.json']).toBe(damaged);
+    expect(mockFiles['marks.forget-owed']).toBeDefined();
+    mockBroken.clear();
+    const next = fresh({ ...mockFiles }); // the app is closed and opened again
+    await next.init();
+    expect(mockFiles['marks.unreadable.json']).toBeUndefined();
+    expect(mockFiles['marks.forget-owed']).toBeUndefined();
+  });
+
+  it('an ordinary launch keeps a damaged copy kept aside', async () => {
+    const s = fresh({ 'marks.json': good, 'marks.unreadable.json': damaged });
+    await s.init();
+    expect(mockFiles['marks.unreadable.json']).toBe(damaged);
+  });
+
+  it('a newer damaged copy saved since, under the same name, is not removed by the retry', async () => {
+    const s = await boot({ 'marks.json': good, 'marks.unreadable.json': damaged });
+    mockBroken.add('remove:marks.unreadable.json');
+    s.startOver();
+    await settle();
+    // Next launch: still busy, and the saved file is found damaged again, so a new copy is kept aside.
+    const newer = '{"v":1,"kept":["z"';
+    const second = fresh({ ...mockFiles, 'marks.json': newer });
+    await second.init();
+    expect(mockFiles['marks.unreadable.json']).toBe(newer);
+    mockBroken.clear();
+    const third = fresh({ ...mockFiles });
+    await third.init();
+    expect(mockFiles['marks.unreadable.json']).toBe(newer);
+  });
+});
+
+// Rule 42w: a Smart Clear commit still asking Photos when Start over is tapped is dropped, never saved afterwards.
+it('42w: Start over while a Smart Clear commit is still asking Photos: its choices are dropped', async () => {
+  const s = await boot({ 'marks.json': good });
+  s.startOver();
+  await new Promise(r => setTimeout(r, 0));
+  const committing = s.commitSet([{ id: 'z', kind: 'toss' }, { id: 'c', kind: 'keep' }], true); // now asking Photos
+  s.startOver();
+  const r = await committing;
+  expect(r).toEqual({ charged: null, ids: [] });
+  expect(s.getState().tossed).toEqual([]);
+  expect(s.getState().kept.size).toBe(0);
 });

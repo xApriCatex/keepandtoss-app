@@ -33,9 +33,16 @@ export async function writeText(name: string, text: string): Promise<void> {
 
 /** Removes a file and its leftover copies. Missing files are fine. */
 export async function removeText(name: string): Promise<void> {
+  // Rule 42w: each copy is tried on its own, so one that cannot go now does not keep the others; then the failure is
+  // reported, so the caller can try again.
+  let failed: unknown = null;
   for (const n of [name, `${name}.old`, `${name}.tmp`]) {
-    const f = new File(Paths.document, n);
-    if (f.exists) f.delete();
+    try {
+      const f = new File(Paths.document, n);
+      if (f.exists) f.delete();
+    } catch (e) {
+      failed ??= e;
+    }
   }
 }
 
