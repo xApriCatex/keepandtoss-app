@@ -286,6 +286,9 @@ describe('42w: the damaged copy Start over could not remove', () => {
     const second = fresh({ ...mockFiles, 'marks.json': newer });
     await second.init();
     expect(mockFiles['marks.unreadable.json']).toBe(newer);
+    second.decide('a', 'keep', true); // the next save writes a good file over the damaged one
+    await second.retrySave();
+    expect(JSON.parse(mockFiles['marks.json']).kept).toEqual(['a']);
     mockBroken.clear();
     const third = fresh({ ...mockFiles });
     await third.init();

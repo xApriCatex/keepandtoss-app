@@ -44,6 +44,7 @@ export async function removeText(name: string): Promise<void> {
       failed ??= e;
     }
   }
+  if (failed) throw failed;
 }
 
 export async function readSecret(key: string): Promise<string | null> {
