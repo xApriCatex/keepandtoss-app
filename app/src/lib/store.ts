@@ -157,6 +157,7 @@ let storedQuota: string | null = null;
 // Set by Start over until the emptied marks are on disk: a read of the old file (one that was locked, or one already
 // running when Start over was tapped) must not bring the forgotten choices back.
 let resetPending = false;
+let resets = 0; // counts Start overs, so a read that began before one is thrown away
 function save() {
   pending = true;
   if (writing || state.marksLocked) return;
@@ -197,6 +198,7 @@ const flush = save;
  *  aside on the phone. A file that is there but cannot be read is not "no saved choices": saving stays off
  *  (marksLocked) until a read works, and choices made meanwhile are merged in (the newer choice wins). */
 async function loadMarks(): Promise<boolean> {
+  const resetsAtStart = resets;
   let unreadable: string | null = null;
   let notice: State['marksNotice'] = null;
   let found: ReturnType<typeof parseMarks> = null;
@@ -230,7 +232,7 @@ async function loadMarks(): Promise<boolean> {
       return false;
     }
   }
-  if (resetPending) {
+  if (resetPending || resets !== resetsAtStart) {
     // Start over was tapped while the old file was locked or being read: forget what was read, damaged copy included.
     if (unreadable !== null) await removeText(UNREADABLE_FILE).catch(() => {});
     if (found) set({ deleted: found.marks.deleted + state.deleted });
@@ -627,6 +629,7 @@ export function setHidden(list: readonly Item[]) {
  *  over" must not leave old choices on the phone (blind-spot pilot, 2026-11-16). Deletes no photos. */
 export function startOver() {
   resetPending = true;
+  resets++;
   set({ kept: new Set(), tossed: [], marksNotice: null });
   flush();
   removeText(UNREADABLE_FILE).catch(() => {});
