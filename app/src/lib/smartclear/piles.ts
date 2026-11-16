@@ -247,7 +247,7 @@ function ordered(pairs: readonly Pair[]): Ordered[] {
       list.push(o);
     } else if (d < old.d) old.d = d;
   }
-  list.sort((p, q) => p.d - q.d || (p.tie < q.tie ? 1 : -1));
+  list.sort((p, q) => p.d - q.d || (p.tie < q.tie ? -1 : 1));
   orderedOf.set(pairs, list);
   return list;
 }
