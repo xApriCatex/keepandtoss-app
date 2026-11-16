@@ -26,3 +26,9 @@ Codex reads: round 1 (5 findings, all fixed); round 2 (4 findings: Start over un
 - 42o fixed: the "same place" window in index.tsx used `Date.now() - p.at < 600`, which stays true forever after the clock is moved back. Now `withinWindow` (place.ts) also needs now >= at; test in place.test.ts, fails with the fix removed.
 - 42p pass: no database (JSON files only); the privacy page already names burst previews, the damaged copy and backups and when each is cleared.
 - 42q pass: tests read only under app/src; modules and the oracle fixture are excluded from the test match.
+
+## Rules 41w-41z
+- 41w fixed: the Smart Clear scanner reads its results after each finished pass and again at the end; a slow earlier read landing last put an older scan's piles and burst-frame list back over the finished one. Only the newest read now lands (`loadLatest` in smartclear/scanner.ts); test in smartclear-scanner.test.ts fails with the fix removed. Store work (reload, empty bin, commit set, start over) was already guarded.
+- 41x pass: the free allowance is checked against the whole set, not each photo; no setting narrows a range.
+- 41y n/a: no import, paste or command line; the only ways in are the photo library and the scanner's JSON, both read defensively.
+- 41z fixed: the source scans (40v button states, live regions, Western-calendar pin, header inset) now each have a test with a bad case they must catch and a good one they must pass; each fails with its detector disabled. The 40v toggle check held a stray backspace byte instead of `\b`, so its `disabled=` escape never matched; fixed. The screenshot validator (e2e/check_shots.py) gained test_check_shots.py: blank or missing screenshots fail, coloured ones pass. Blind spot left: the header-inset scan judges a whole file, so a second list in the same file is not checked.
