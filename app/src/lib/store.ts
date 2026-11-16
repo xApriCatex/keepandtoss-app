@@ -154,6 +154,9 @@ export function useSessions(): Session[] {
 let writing: Promise<void> | null = null;
 let pending = false;
 let storedQuota: string | null = null;
+// Set by Start over until the emptied marks are on disk: a read of the old file (one that was locked, or one already
+// running when Start over was tapped) must not bring the forgotten choices back.
+let resetPending = false;
 function save() {
   pending = true;
   if (writing || state.marksLocked) return;
@@ -161,8 +164,10 @@ function save() {
     while (pending && !state.marksLocked) {
       pending = false;
       const q = state.quota ? JSON.stringify(state.quota) : null;
+      const afterReset = resetPending;
       try {
         await writeText(MARKS_FILE, JSON.stringify({ v: 1, kept: [...state.kept], tossed: state.tossed, deleted: state.deleted }));
+        if (afterReset) resetPending = false;
         if (q !== null && q !== storedQuota) {
           storedQuota = q;
           await writeSecret(QUOTA_KEY, q);
@@ -224,6 +229,13 @@ async function loadMarks(): Promise<boolean> {
       if (!state.marksLocked) set({ marksLocked: true });
       return false;
     }
+  }
+  if (resetPending) {
+    // Start over was tapped while the old file was locked or being read: forget what was read, damaged copy included.
+    if (unreadable !== null) await removeText(UNREADABLE_FILE).catch(() => {});
+    if (found) set({ deleted: found.marks.deleted + state.deleted });
+    found = null;
+    notice = null;
   }
   if (found) {
     const f = found.marks;
@@ -614,6 +626,7 @@ export function setHidden(list: readonly Item[]) {
 /** Forgets every keep/toss mark, including the copy of a damaged save kept aside (marks.unreadable.json): "start
  *  over" must not leave old choices on the phone (blind-spot pilot, 2026-11-16). Deletes no photos. */
 export function startOver() {
+  resetPending = true;
   set({ kept: new Set(), tossed: [], marksNotice: null });
   flush();
   removeText(UNREADABLE_FILE).catch(() => {});
