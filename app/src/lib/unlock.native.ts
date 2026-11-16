@@ -78,7 +78,7 @@ export async function refresh() {
   }
   const yes = await owns();
   // A purchase or restore since this check began, or a newer check that has already answered: this one is stale.
-  if (seen !== changes) return;
+  if (seen !== changes || n < answered) return;
   if (yes !== null) answered = n;
   if (yes) {
     set({ status: 'owned', busy: false, error: null });
