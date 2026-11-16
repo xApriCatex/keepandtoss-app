@@ -280,9 +280,14 @@ export async function init() {
   });
   tick();
   lib.onLibraryChange(() => reload());
+  const n = ++accessReads;
   const access = await lib.checkAccess().catch(() => 'denied' as const);
-  set({ access });
-  if (access === 'all' || access === 'limited') await reload();
+  // A newer reading (a return to the app, the permission prompt) has already landed: keep it.
+  if (n > accessLanded) {
+    accessLanded = n;
+    set({ access });
+  }
+  if (state.access === 'all' || state.access === 'limited') await reload();
   set({ ready: true });
 }
 
@@ -299,8 +304,17 @@ function tick() {
   (midnight as { unref?: () => void }).unref?.();
 }
 
+// 42t: readings of photo access can overlap (start-up, every return to the app, the permission prompt), so each
+// is numbered when it starts and lands only if nothing started later has landed already: a slow early "denied"
+// cannot wipe the library after a newer "all", and the prompt's answer is not undone by a check begun under it.
+let accessReads = 0;
+let accessLanded = 0;
+
 async function refreshAccess() {
+  const n = ++accessReads;
   const access = await lib.checkAccess().catch(() => state.access);
+  if (n < accessLanded) return;
+  accessLanded = n;
   if (access !== state.access) {
     // Access taken away in Settings: forget what we could see, so no stale photo stays on screen or can be sorted.
     if (access === 'all' || access === 'limited') set({ access });
@@ -311,6 +325,8 @@ async function refreshAccess() {
 
 export async function requestAccess() {
   const access = await lib.askAccess().catch(() => 'denied' as const);
+  // The person's answer is the newest word: it outranks every check begun while the prompt was open.
+  accessLanded = ++accessReads;
   set({ access });
   if (access === 'all' || access === 'limited') await reload();
   return access;

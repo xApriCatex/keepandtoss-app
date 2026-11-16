@@ -12,6 +12,11 @@ export { PRIVACY, SITE, SKU, type RestoreResult, type UnlockState } from './unlo
 // Bumped on every change of entitlement (a purchase, a restore, a revoke), so an ownership check that started
 // earlier cannot undo a newer answer: a slow "not owned" arriving after a Restore must not lock the user out.
 let changes = 0;
+// 42t: ownership checks overlap (launch, every return to the app). Each is numbered when it starts; only one newer
+// than the last that answered may land, so an older "owned" cannot undo a newer "not owned" (or the reverse), and
+// one check's answer never throws away a newer check still on its way.
+let checks = 0;
+let answered = 0;
 
 let iap: typeof IAP | null = null;
 try {
@@ -65,17 +70,21 @@ async function owns(): Promise<boolean | null> {
 
 
 export async function refresh() {
+  const n = ++checks;
   const seen = changes;
   if (!(await connect())) {
     if (state.status === 'checking') set({ status: 'free' });
     return;
   }
   const yes = await owns();
-  if (seen !== changes) return;
-  if (yes) grant();
-  else if (yes === false && state.status === 'owned') {
+  // A purchase or restore since this check began, or a newer check that has already answered: this one is stale.
+  if (seen !== changes || n < answered) return;
+  if (yes !== null) answered = n;
+  if (yes) {
+    set({ status: 'owned', busy: false, error: null });
+    writeSecret(CACHE_KEY, '1');
+  } else if (yes === false && state.status === 'owned') {
     // A refund or revoked family share removes it from the list: only then do we lock again.
-    changes++;
     set({ status: 'free' });
     writeSecret(CACHE_KEY, '0');
   } else if (state.status === 'checking') set({ status: 'free' });
