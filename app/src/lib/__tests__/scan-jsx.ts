@@ -146,8 +146,11 @@ export function noticeKey(inner: string): { words: string[]; expr: string | null
       }
       i = end - 1;
     } else if (inner[i] === '<') {
+      // Only a tag that opens right here is skipped whole; a closing tag (</Text>) is skipped to its own '>', not to
+      // the end of the next opening tag further on (which would jump over the words between them).
       const t = openingTags(inner.slice(i), '[A-Za-z][\\w.]*')[0];
-      i += t ? t.text.length - 1 : inner.indexOf('>', i) - i;
+      const gt = inner.indexOf('>', i);
+      i = t && t.start === 0 ? i + t.text.length - 1 : gt < 0 ? inner.length : gt;
     } else {
       const next = inner.slice(i).search(/[{<]/);
       const chunk = next < 0 ? inner.slice(i) : inner.slice(i, i + next);
