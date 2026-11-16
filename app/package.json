@@ -50,7 +50,7 @@
   "private": true,
   "jest": {
     "preset": "jest-expo",
-    "testPathIgnorePatterns": ["/node_modules/", "/__tests__/oracle/"],
+    "testPathIgnorePatterns": ["/node_modules/", "/__tests__/oracle/", "/__tests__/scan-jsx.ts$"],
     "modulePathIgnorePatterns": ["<rootDir>/.stryker-tmp/"]
   }
 }
