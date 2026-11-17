@@ -21,16 +21,38 @@ jest.mock('expo-file-system', () => ({
       if (mockLocked.has(this.name)) throw new Error('file busy');
       delete mockDisk[this.name];
     }
+    create() {
+      mockDisk[this.name] = '';
+    }
+    // Like expo-file-system 58: the write and the move finish later (rule 43d).
+    async write(t: string) {
+      await new Promise(r => setTimeout(r, 5));
+      mockDisk[this.name] = t;
+    }
+    async move(to: { name: string }) {
+      await new Promise(r => setTimeout(r, 1));
+      mockDisk[to.name] = mockDisk[this.name];
+      delete mockDisk[this.name];
+      this.name = to.name;
+    }
   },
 }));
 jest.mock('expo-secure-store', () => ({}));
 
 /* eslint-disable import/first -- the mocks above must be registered before the module loads */
-import { readText, removeText } from '../storage.native';
+import { readText, removeText, writeText } from '../storage.native';
 
 beforeEach(() => {
   for (const k of Object.keys(mockDisk)) delete mockDisk[k];
   mockLocked.clear();
+});
+
+// Rule 43d: the save waits for the phone to finish writing before it swaps the file in.
+it('43d: a save waits for the write and the moves, so the new text is what reads back, with no spare copies', async () => {
+  await writeText('marks.json', 'one');
+  await writeText('marks.json', 'two');
+  expect(await readText('marks.json')).toBe('two');
+  expect(Object.keys(mockDisk)).toEqual(['marks.json']);
 });
 
 it('no file: null', async () => {

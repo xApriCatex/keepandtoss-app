@@ -26,7 +26,7 @@ export default function Unlock() {
   const targetCount = target ? countOf(target.ids, byId) : '';
 
   useEffect(() => {
-    loadPrice();
+    void loadPrice();
     return () => clearError();
   }, []);
 

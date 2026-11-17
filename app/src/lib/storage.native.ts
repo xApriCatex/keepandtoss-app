@@ -20,14 +20,14 @@ export async function writeText(name: string, text: string): Promise<void> {
   const tmp = new File(Paths.document, `${name}.tmp`);
   if (tmp.exists) tmp.delete();
   tmp.create();
-  tmp.write(text);
+  await tmp.write(text);
   const f = new File(Paths.document, name);
   const old = new File(Paths.document, `${name}.old`);
   if (f.exists) {
     if (old.exists) old.delete();
-    f.move(old);
+    await f.move(old);
   }
-  tmp.move(new File(Paths.document, name));
+  await tmp.move(new File(Paths.document, name));
   if (old.exists) old.delete();
 }
 

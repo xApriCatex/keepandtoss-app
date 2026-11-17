@@ -294,10 +294,10 @@ export async function init() {
   AppState.addEventListener('change', s => {
     if (s !== 'active') flush();
     else {
-      if (state.marksLocked) loadMarks();
+      if (state.marksLocked) void loadMarks();
       else if (state.saveFailed) save();
       tick();
-      refreshAccess();
+      void refreshAccess();
     }
   });
   tick();
@@ -341,7 +341,7 @@ async function refreshAccess() {
     // Access taken away in Settings: forget what we could see, so no stale photo stays on screen or can be sorted.
     if (access === 'all' || access === 'limited') set({ access });
     else set({ access, items: [], byId: new Map(), hidden: new Map() });
-    if (access === 'all' || access === 'limited') reload();
+    if (access === 'all' || access === 'limited') void reload();
   }
 }
 
@@ -606,7 +606,7 @@ export async function emptyBin(): Promise<number | 'cancelled' | 'failed'> {
   });
   flush();
   if (hiddenChanged) saveHidden();
-  if (gone.size < ids.length) reload();
+  if (gone.size < ids.length) void reload();
   return gone.size;
 }
 

@@ -82,9 +82,9 @@ export default function Swipe() {
           if (on) setStale((was) => was ?? NONE);
         },
       );
-    ask();
+    void ask();
     const sub = AppState.addEventListener("change", (s) => {
-      if (s === "active") ask();
+      if (s === "active") void ask();
     });
     return () => {
       on = false;

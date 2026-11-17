@@ -24,8 +24,8 @@ export default function Layout() {
   const hasBin = useStore(s => s.tossed.some(id => s.byId.has(id)));
 
   useEffect(() => {
-    init();
-    startUnlock();
+    void init();
+    void startUnlock();
   }, []);
 
   useEffect(() => {

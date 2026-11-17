@@ -143,7 +143,7 @@ function watchApp() {
     if (s === 'active' && resumeOnReturn) {
       resumeOnReturn = false;
       const again = () => {
-        if (!stopped) scan();
+        if (!stopped) void scan();
       };
       if (running) running.then(again, again);
       else again();

@@ -47,7 +47,7 @@ export default function Bin() {
     if (typeof n === 'number' && n > 0) {
       haptic.done();
       setDone(label);
-      noteEmptied();
+      void noteEmptied();
     } else if (n === 'failed') setFailed(true);
     // 'cancelled': the person said no to iOS. Nothing to say; the bin is as it was.
   };

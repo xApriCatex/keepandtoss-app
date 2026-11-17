@@ -32,7 +32,7 @@ export default function SmartClear() {
 
   // Opening Smart Clear looks for anything new since the last scan (photos already looked at are not looked at again).
   useEffect(() => {
-    scan();
+    void scan();
   }, []);
 
   const scanning = status === 'scanning';
