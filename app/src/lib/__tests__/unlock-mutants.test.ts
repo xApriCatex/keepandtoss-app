@@ -56,6 +56,7 @@ jest.mock('expo-iap', () => ({
 jest.mock('react', () => ({ useSyncExternalStore: (_s: unknown, get: () => unknown) => get() }));
 jest.mock('react-native', () => ({
   AppState: {
+    currentState: 'active',
     addEventListener: (_e: string, f: (s: string) => void) => {
       mockKit.onAppState = f;
       return { remove() {} };

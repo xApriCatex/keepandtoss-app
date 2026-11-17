@@ -54,7 +54,7 @@ jest.mock('react', () => ({
     return get();
   },
 }));
-jest.mock('react-native', () => ({ AppState: { addEventListener: () => ({ remove() {} }) } }));
+jest.mock('react-native', () => ({ AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) } }));
 // The keychain is a real little store here, so a test can see the cached "owned" note change.
 const mockSecrets = new Map<string, string>();
 jest.mock('../storage', () => ({
