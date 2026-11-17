@@ -1,5 +1,6 @@
 // Asking for a rating: Apple's own prompt, only after someone has emptied the bin a second (and a fifth) time,
 // so they have seen the app work. iOS itself shows it at most three times a year.
+import { AppState } from 'react-native';
 import * as StoreReview from 'expo-store-review';
 
 import { readText, writeText } from './storage';
@@ -31,6 +32,12 @@ export async function askIfDue() {
   if (!due) return;
   due = false;
   try {
-    if (await StoreReview.isAvailableAsync()) await StoreReview.requestReview();
+    if (!(await StoreReview.isAvailableAsync())) return;
+    // Rule 43l: the person may have left the app while we asked; never prompt in the background. Kept for next time.
+    if (AppState.currentState !== 'active') {
+      due = true;
+      return;
+    }
+    await StoreReview.requestReview();
   } catch {}
 }

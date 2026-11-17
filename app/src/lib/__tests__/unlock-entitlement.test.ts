@@ -39,9 +39,12 @@ jest.mock('expo-iap', () => ({
   purchaseErrorListener: () => ({ remove() {} }),
   ErrorCode: { UserCancelled: 'user-cancelled' },
 }));
-const mockApp = { active: [] as ((s: string) => void)[] };
+const mockApp = { active: [] as ((s: string) => void)[], current: 'active' };
 jest.mock('react-native', () => ({
   AppState: {
+    get currentState() {
+      return mockApp.current;
+    },
     addEventListener: (_: string, f: (s: string) => void) => {
       mockApp.active.push(f);
       return { remove() {} };
@@ -113,6 +116,22 @@ it('a purchase that fails or is cancelled gives nothing', async () => {
   await u.buy();
   expect(u.isUnlimited()).toBe(false);
   expect(mockSecrets.unlimited).toBeUndefined();
+});
+
+it('no purchase sheet opens once the person has left the app (rule 43l)', async () => {
+  const u = load({}, null);
+  await u.startUnlock();
+  const before = mockCalls.buy;
+  mockApp.current = 'background';
+  try {
+    await u.buy();
+  } finally {
+    mockApp.current = 'active';
+  }
+  expect(mockCalls.buy).toBe(before);
+  await u.buy(); // not left stuck as busy: back in the app, Buy works
+
+  expect(mockCalls.buy).toBe(before + 1);
 });
 
 it('a check that started before a purchase does not undo it', async () => {

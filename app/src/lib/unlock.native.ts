@@ -178,6 +178,11 @@ export async function buy() {
     set({ busy: false, error: NO_STORE });
     return;
   }
+  // Rule 43l: the store may take a while to connect; never open the purchase sheet once the person has left the app.
+  if (AppState.currentState !== 'active') {
+    set({ busy: false });
+    return;
+  }
   try {
     await iap.requestPurchase({ request: { apple: { sku: SKU } }, type: 'in-app' });
   } catch (e) {
