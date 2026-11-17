@@ -43,8 +43,6 @@ jest.mock('../storage', () => ({
 }));
 
 /* eslint-disable import/first -- the mocks above must be registered before the store loads */
-
-/* eslint-disable import/first -- the mocks above must be registered before the store loads */
 import * as store from '../store';
 import { FREE_PER_DAY, dayOf } from '../quota';
 
