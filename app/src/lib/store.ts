@@ -439,8 +439,10 @@ export function decide(id: string, kind: 'keep' | 'toss', unlimited: boolean): f
   if (state.access !== 'all' && state.access !== 'limited') return { charged: null };
   let charged: string | null = null;
   if (!unlimited) {
-    if (freeLeft() <= 0) return false;
-    const q = quota.spend(state.quota, new Date());
+    // One reading of the clock for the check and the charge (rule 43t): midnight between them cannot split them.
+    const now = new Date();
+    if (freeLeft(now) <= 0) return false;
+    const q = quota.spend(state.quota, now);
     charged = q.day;
     set({ quota: q });
   }
@@ -457,8 +459,9 @@ export function unmark(id: string, charged: string | null) {
   const kept = new Set(state.kept);
   kept.delete(id);
   set({ kept, tossed: state.tossed.filter(t => t !== id) });
-  if (charged && charged === quota.dayOf(new Date())) {
-    const q = quota.refund(state.quota, new Date());
+  const now = new Date(); // one reading for the check and the refund (rule 43t)
+  if (charged && charged === quota.dayOf(now)) {
+    const q = quota.refund(state.quota, now);
     set({ quota: q });
   }
   save();
@@ -486,9 +489,10 @@ export function decideMany(
   if (!fresh.length) return { charged: null, ids: [] };
   let charged: string | null = null;
   if (!unlimited) {
-    const left = freeLeft();
+    const now = new Date(); // one reading for the check and the charge (rule 43t)
+    const left = freeLeft(now);
     if (left < fresh.length) return { need: fresh.length, left };
-    const q = quota.spendN(state.quota, new Date(), fresh.length);
+    const q = quota.spendN(state.quota, now, fresh.length);
     charged = q.day;
     set({ quota: q });
   }
@@ -555,8 +559,9 @@ export function unmarkMany(commit: SetCommit) {
   const kept = new Set(state.kept);
   for (const id of ids) kept.delete(id);
   set({ kept, tossed: state.tossed.filter(t => !drop.has(t)) });
-  if (commit.charged && commit.charged === quota.dayOf(new Date())) {
-    const q = quota.refundN(state.quota, new Date(), ids.length);
+  const now = new Date(); // one reading for the check and the refund (rule 43t)
+  if (commit.charged && commit.charged === quota.dayOf(now)) {
+    const q = quota.refundN(state.quota, now, ids.length);
     set({ quota: q });
   }
   save();

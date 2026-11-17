@@ -119,3 +119,10 @@ export function countOf(ids: readonly string[], byId: ReadonlyMap<string, Item>)
   if (v === n) return videos(n);
   return `${n.toLocaleString('en-US')} photos and videos`;
 }
+
+/** What the bin says after Delete (rule 43s): the bin's own wording when Photos deleted all of it, otherwise the
+ *  number really deleted ("3 of 5 items"), never the count that was asked for. */
+export function deletedLabel(deleted: number, asked: number, whole: string): string {
+  if (deleted >= asked) return whole;
+  return `${deleted.toLocaleString('en-US')} of ${asked.toLocaleString('en-US')} items`;
+}

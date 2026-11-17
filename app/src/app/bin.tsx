@@ -5,7 +5,7 @@ import { useEffect, useId, useMemo, useState } from 'react';
 import { FlatList, Modal, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { countOf, formatDate, formatDuration, type Item } from '@/lib/sessions';
+import { countOf, deletedLabel, formatDate, formatDuration, type Item } from '@/lib/sessions';
 import { askIfDue, noteEmptied } from '@/lib/review';
 import { emptyBin, rescue, useStore } from '@/lib/store';
 import { Button } from '@/ui/Button';
@@ -43,10 +43,12 @@ export default function Bin() {
   const del = async () => {
     setFailed(false);
     const label = count;
+    const asked = ids.length;
     const n = await emptyBin();
     if (typeof n === 'number' && n > 0) {
       haptic.done();
-      setDone(label);
+      // Rule 43s: the message names what Photos really deleted, not what was in the bin when Delete was tapped.
+      setDone(deletedLabel(n, asked, label));
       void noteEmptied();
     } else if (n === 'failed') setFailed(true);
     // 'cancelled': the person said no to iOS. Nothing to say; the bin is as it was.
