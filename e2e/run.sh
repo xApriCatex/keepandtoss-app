@@ -65,9 +65,17 @@ wait_trashed() {
 wait_trashed -eq 0 "before the run" || { echo "ROBOT RUN FAILED"; exit 1; }
 echo "Photo library: $(sqlite3 -readonly "$DB" 'select count(*) from ZASSET' 2>/dev/null) photos in all"
 
+# The flows, in order (APP-CHECKLIST 43ag): every one must exist and run, and a flow file not in this list fails
+# the run, so a deleted or added flow can never vanish or slip in silently.
+FLOWS="01-sort-and-delete 02-smart-clear 03-similar-and-delete 04-finger-swipes"
 FAILED=0
-for FLOW in "$HERE"/flows/*.yaml; do
-  F="$(basename "$FLOW" .yaml)"
+for X in "$HERE"/flows/*.yaml; do
+  case " $FLOWS " in *" $(basename "$X" .yaml) "*) ;; *) echo "FAILED: flow $(basename "$X") is not in the list in run.sh"; FAILED=1 ;; esac
+done
+TRASHED=2
+for F in $FLOWS; do
+  FLOW="$HERE/flows/$F.yaml"
+  if [ ! -f "$FLOW" ]; then echo "FAILED: flow $F.yaml is missing"; FAILED=1; continue; fi
   if [ "${SKIP_03:-0}" = 1 ] && [ "${F#03-}" != "$F" ]; then echo "==== $F ==== SKIPPED: it needs the scan that 02 could not finish"; continue; fi
   echo "==== $F ===="
   maestro --device "$UDID" test "$FLOW" \
@@ -79,7 +87,9 @@ for FLOW in "$HERE"/flows/*.yaml; do
     echo "FAILED: $F (exit $CODE)."
     xcrun simctl io "$UDID" screenshot "$OUT/$F-at-failure.png" >/dev/null 2>&1 || true
     # Where the app's own code stood when the flow gave up (a stalled scan shows here as the line it waits on).
-    PID="$(pgrep -f "$NAME.app/$NAME" | head -1)"
+    python3 "$HERE/failure_report.py" "$OUT/$F" "$UDID" || true
+    # The program sits inside a bundle named after the app id (.../<app id>-123.app/<name>).
+    PID="$(pgrep -f "\.app/$NAME\$" | head -1)"
     if [ -n "$PID" ]; then
       sample "$PID" 3 -file "$OUT/$F-where-the-app-stood.txt" 2>&1 | tail -2 || true
       grep -n -i -E "smartclear|vision|VN[A-Z]|semaphore|PHImage|PHPhoto|requestImage|Aesthetic" "$OUT/$F-where-the-app-stood.txt" | head -40 || true
@@ -98,7 +108,10 @@ for FLOW in "$HERE"/flows/*.yaml; do
   case "$F" in
     01-*) wait_trashed -eq 2 "after the first delete" || { FAILED=1; break; } ;;
     02-*) wait_trashed -eq 2 "after only looking at Smart Clear" || { FAILED=1; break; } ;;
-    03-*) wait_trashed -eq 6 "after the Smart Clear delete" || { FAILED=1; break; } ;;
+    03-*) TRASHED=6; wait_trashed -eq 6 "after the Smart Clear delete" || { FAILED=1; break; } ;;
+    # Swiping only sorts into the app's own bin: nothing more reaches Recently Deleted (6, or 2 if 03 was skipped).
+    04-*) wait_trashed -eq "$TRASHED" "after sorting by finger swipes" || FAILED=1 ;;
+    *) echo "FAILED: flow $F has no check of the photo library after it"; FAILED=1 ;;
   esac
 done
 
