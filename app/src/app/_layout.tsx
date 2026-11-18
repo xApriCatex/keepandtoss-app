@@ -50,6 +50,9 @@ export default function Layout() {
               title: titleOf((route.params as { key?: string } | undefined)?.key),
               headerTransparent: true,
               headerRight: hasBin ? () => <BinChip /> : undefined,
+              // From iOS 26 a sideways swipe anywhere on a pushed page goes back; here sideways swipes keep and toss
+              // photos, so back is the edge swipe or the Back button only (APP-CHECKLIST 43at).
+              fullScreenGestureEnabled: false,
             })}
           />
           <Stack.Screen name="smart/index" options={{ title: 'Smart Clear' }} />
