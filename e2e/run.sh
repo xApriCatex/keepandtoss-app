@@ -3,6 +3,7 @@
 #   e2e/run.sh <path to the built .app> [output folder]
 # Needs: Xcode, Maestro on PATH, python3 with Pillow.
 set -uo pipefail
+RUN_STARTED="$(date '+%Y-%m-%d %H:%M:%S')"  # the app log is read from here, however long the run takes
 APP="$1"
 OUT="${2:-e2e-out}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -148,7 +149,7 @@ for F in $FLOWS; do
   python3 "$HERE/check_trash.py" "$DB" "$F" || { FAILED=1; case "$F" in 01-*|01b-*) break ;; esac; }
 done
 
-xcrun simctl spawn "$UDID" log show --last 30m --style compact \
+xcrun simctl spawn "$UDID" log show --start "$RUN_STARTED" --style compact \
   --predicate "processImagePath CONTAINS \"$NAME\"" > "$OUT/app.log" 2>/dev/null || true
 grep -n -i -E "smartclear|fatal|exception|crash" "$OUT/app.log" | tail -40 || true
 # Crash reports written since this run began (they can land a few seconds late).
