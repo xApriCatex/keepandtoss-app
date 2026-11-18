@@ -4,7 +4,11 @@ totals kept passes a count check; it fails this one.
 
     python3 check_same.py dump <database> <snapshot.json> [--query "<sql>" ...]
     python3 check_same.py same <database> <snapshot.json> [--query "<sql>" ...]
+    python3 check_same.py same <database> <snapshot.json> [--query "<sql>" ...] [--drop <value> ...]
     python3 check_same.py --selftest
+
+--drop leaves out, on both sides, every row whose first column is that value: after deleting one item, the item
+itself is dropped and every other row must still be exactly as before, field by field (APP-CHECKLIST 43as).
 
 With no --query, every table of the database is read whole (every column, every row). With --query, only what those
 queries return is compared (for a database another program also writes, such as the simulator's photo library).
@@ -37,8 +41,16 @@ def read(db, queries=None):
         con.close()
 
 
-def compare(before, now):
+def drop_rows(rows, drop):
+    """The rows without those whose first column is one of the values in drop."""
+    if not drop:
+        return rows
+    return {q: [r for r in v if not (json.loads(r) or [None])[0] in drop] for q, v in rows.items()}
+
+
+def compare(before, now, drop=()):
     """The differences, as lines; empty when every row of every table or query is exactly as before."""
+    before, now = drop_rows(before, drop), drop_rows(now, drop)
     bad = []
     for q in sorted(set(before) | set(now)):
         a, b = before.get(q), now.get(q)
@@ -54,7 +66,7 @@ def compare(before, now):
     return bad
 
 
-def run(cmd, db, snap, queries):
+def run(cmd, db, snap, queries, drop=()):
     try:
         rows = read(db, queries)
     except sqlite3.Error as e:
@@ -73,11 +85,15 @@ def run(cmd, db, snap, queries):
     except (OSError, ValueError) as e:
         print('FAILED: no snapshot to compare with (%s)' % e)
         return 1
-    bad = compare(before, rows)
+    bad = compare(before, rows, drop)
+    kept = sum(len(v) for v in drop_rows(rows, drop).values())
+    if drop and kept == 0:
+        bad.append('nothing left to compare once %s are left out' % ', '.join(drop))
     if bad:
         print('FAILED: the stored data changed: ' + '; '.join(bad))
         return 1
-    print('Stored data: every field of all %d rows in %d tables is exactly as before (ok)' % (total, len(rows)))
+    print('Stored data: every field of all %d rows in %d tables is exactly as before%s (ok)' % (
+        kept, len(rows), ' (left out: %s)' % ', '.join(drop) if drop else ''))
     return 0
 
 
@@ -142,7 +158,27 @@ def selftest():
         con.close()
         if not compare(json.loads(snapq), read(str(db), q)):
             wrong.append('a change inside the query fails')
-    n = len(changes) + 4
+        # --drop (43as): one item deleted, its row left out; a neighbour changed alongside it must still fail.
+        db = Path(d) / 'drop.db'
+        con = sqlite3.connect(db)
+        con.executescript(schema)
+        con.close()
+        snapd = json.loads(json.dumps(read(str(db))))
+        con = sqlite3.connect(db)
+        con.executescript("delete from entry where id = 'e2'")
+        con.commit()
+        con.close()
+        if compare(snapd, read(str(db)), ('e2',)):
+            wrong.append('one item deleted and left out passes')
+        if not compare(snapd, read(str(db))):
+            wrong.append('one item deleted, not left out, fails')
+        con = sqlite3.connect(db)
+        con.executescript("update entry set title = 'Mrs Patil' where id = 'e1'")
+        con.commit()
+        con.close()
+        if not compare(snapd, read(str(db)), ('e2',)):
+            wrong.append('a neighbour changed beside the deleted item fails')
+    n = len(changes) + 7
     if wrong:
         print('FAILED: check_same.py misjudged: ' + '; '.join(wrong))
         return 1
@@ -159,7 +195,8 @@ def main():
         return 2
     cmd, db, snap, rest = args[0], args[1], args[2], args[3:]
     queries = [rest[i + 1] for i in range(len(rest) - 1) if rest[i] == '--query']
-    return run(cmd, db, snap, queries)
+    drop = tuple(rest[i + 1] for i in range(len(rest) - 1) if rest[i] == '--drop')
+    return run(cmd, db, snap, queries, drop)
 
 
 if __name__ == '__main__':

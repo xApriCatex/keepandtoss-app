@@ -86,6 +86,11 @@ for F in $FLOWS; do
   if [ ! -f "$FLOW" ]; then echo "FAILED: flow $F.yaml is missing"; FAILED=1; continue; fi
   if [ "${SKIP_03:-0}" = 1 ] && [ "${F#03-}" != "$F" ]; then echo "==== $F ==== SKIPPED: it needs the scan that 02 could not finish"; continue; fi
   echo "==== $F ===="
+  # APP-CHECKLIST 43as: before each flow that deletes (01b, 03) or only sorts (04), a snapshot of every photo's fields;
+  # afterwards every photo the flow did not delete must be exactly as before, field by field, not only counted.
+  case "$F" in
+    01b-*|03-*|04-*) python3 "$HERE/check_same.py" dump "$DB" "$OUT/before-$F.json" --query "$SAME_Q" || { FAILED=1; break; } ;;
+  esac
   maestro --device "$UDID" test "$FLOW" \
     --test-output-dir="$OUT/$F" --debug-output="$OUT/$F/debug" --flatten-debug-output \
     --format=JUNIT --output="$OUT/$F.xml"
@@ -116,11 +121,20 @@ for F in $FLOWS; do
   case "$F" in
     01-*) wait_trashed -eq 0 "after saying Don't Allow" || { FAILED=1; break; }
       python3 "$HERE/check_same.py" same "$DB" "$OUT/before-dont-allow.json" --query "$SAME_Q" || { FAILED=1; break; } ;;
-    01b-*) wait_trashed -eq 2 "after the first delete" || { FAILED=1; break; } ;;
+    01b-*) wait_trashed -eq 2 "after the first delete" || { FAILED=1; break; }
+      python3 "$HERE/check_same.py" same "$DB" "$OUT/before-$F.json" --query "$SAME_Q" --drop kt-02.jpg --drop kt-03.jpg || { FAILED=1; break; } ;;
     02-*) wait_trashed -eq 2 "after only looking at Smart Clear" || { FAILED=1; break; } ;;
-    03-*) TRASHED=6; wait_trashed -eq 6 "after the Smart Clear delete" || { FAILED=1; break; } ;;
+    03-*) TRASHED=6; wait_trashed -eq 6 "after the Smart Clear delete" || { FAILED=1; break; }
+      # The look-alikes this flow deleted (the app picks which one of each set to keep; check_trash.py judges that).
+      DROP=""
+      for N in $(sqlite3 -readonly "$DB" "select lower(x.ZORIGINALFILENAME) from ZASSET a join ZADDITIONALASSETATTRIBUTES x on x.ZASSET = a.Z_PK where a.ZTRASHEDSTATE = 1 and lower(x.ZORIGINALFILENAME) between 'kt-11.jpg' and 'kt-16.jpg'"); do
+        DROP="$DROP --drop $N"
+      done
+      # shellcheck disable=SC2086
+      python3 "$HERE/check_same.py" same "$DB" "$OUT/before-$F.json" --query "$SAME_Q" $DROP || FAILED=1 ;;
     # Swiping only sorts into the app's own bin: nothing more reaches Recently Deleted (6, or 2 if 03 was skipped).
-    04-*) wait_trashed -eq "$TRASHED" "after sorting by finger swipes" || FAILED=1 ;;
+    04-*) wait_trashed -eq "$TRASHED" "after sorting by finger swipes" || FAILED=1
+      python3 "$HERE/check_same.py" same "$DB" "$OUT/before-$F.json" --query "$SAME_Q" || FAILED=1 ;;
     *) echo "FAILED: flow $F has no check of the photo library after it"; FAILED=1 ;;
   esac
   python3 "$HERE/check_trash.py" "$DB" "$F" || { FAILED=1; case "$F" in 01-*|01b-*) break ;; esac; }
