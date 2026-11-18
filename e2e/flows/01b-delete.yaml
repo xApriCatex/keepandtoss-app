@@ -1,0 +1,32 @@
+# The bin from flow 01, opened again after a restart, and this time the delete is allowed. run.sh then reads iOS's
+# own photo database: exactly the two photos tossed in 01 (by name) are in Recently Deleted. Runs after 01.
+appId: app.keepandtoss
+name: The bin survives a restart and really deletes
+---
+- launchApp:
+    permissions:
+      photos: allow
+- extendedWaitUntil:
+    visible: "Bin, 2.*"
+    timeout: 120000
+- tapOn: "Bin, 2.*"
+- extendedWaitUntil:
+    visible:
+      id: "photo-ok"
+    timeout: 30000
+- extendedWaitUntil:
+    notVisible:
+      id: "photo-wait"
+    timeout: 30000
+- assertNotVisible:
+    id: "photo-failed"
+- tapOn: "Delete 2.*"
+- extendedWaitUntil:
+    visible: "Delete"
+    timeout: 60000
+- tapOn: "Delete"
+- extendedWaitUntil:
+    visible: "2 photos moved to Recently Deleted"
+    timeout: 30000
+- takeScreenshot: 05-deleted
+- tapOn: "Done"

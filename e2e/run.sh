@@ -43,6 +43,8 @@ echo "Simulator: $UDID"
 xcrun simctl boot "$UDID" 2>/dev/null || true
 xcrun simctl bootstatus "$UDID" -b | tail -2
 
+# The checks that judge the run are first tried on hand-made samples, some of which must fail (APP-CHECKLIST 43ad).
+python3 "$HERE/test_check_trash.py" || { echo "ROBOT RUN FAILED: check_trash.py misjudges its samples"; exit 1; }
 python3 "$HERE/make_photos.py" "$OUT/photos" || exit 1
 xcrun simctl addmedia "$UDID" "$OUT"/photos/*.jpg || exit 1
 xcrun simctl install "$UDID" "$APP" || exit 1
@@ -67,7 +69,7 @@ echo "Photo library: $(sqlite3 -readonly "$DB" 'select count(*) from ZASSET' 2>/
 
 # The flows, in order (APP-CHECKLIST 43ag): every one must exist and run, and a flow file not in this list fails
 # the run, so a deleted or added flow can never vanish or slip in silently.
-FLOWS="01-sort-and-delete 02-smart-clear 03-similar-and-delete 04-finger-swipes"
+FLOWS="01-sort-and-delete 01b-delete 02-smart-clear 03-similar-and-delete 04-finger-swipes"
 FAILED=0
 for X in "$HERE"/flows/*.yaml; do
   case " $FLOWS " in *" $(basename "$X" .yaml) "*) ;; *) echo "FAILED: flow $(basename "$X") is not in the list in run.sh"; FAILED=1 ;; esac
@@ -96,23 +98,25 @@ for F in $FLOWS; do
     else
       echo "The app was not running when the flow failed (processes with its name: $(pgrep -fl "$NAME" | head -3))."
     fi
-    # 01 sets up everything; 03 needs 02's scan. The finger-swipe flow stands alone and still runs.
+    # 01 and 01b set up everything; 03 needs 02's scan. The finger-swipe flow stands alone and still runs.
     case "$F" in
-      01-*) break ;;
+      01-*|01b-*) break ;;
       02-*) SKIP_03=1 ;;
     esac
     continue
   fi
-  # What iOS itself says after each flow. Flow 01 bins and deletes exactly two; 03 deletes two look-alikes
-  # from each of the two June sets on top of those: six.
+  # What iOS itself says after each flow. Flow 01 bins two and says no to the delete, 01b deletes exactly those two;
+  # 03 deletes two look-alikes from each of the two June sets on top of those: six. Then which photos, by name (43aj).
   case "$F" in
-    01-*) wait_trashed -eq 2 "after the first delete" || { FAILED=1; break; } ;;
+    01-*) wait_trashed -eq 0 "after saying Don't Allow" || { FAILED=1; break; } ;;
+    01b-*) wait_trashed -eq 2 "after the first delete" || { FAILED=1; break; } ;;
     02-*) wait_trashed -eq 2 "after only looking at Smart Clear" || { FAILED=1; break; } ;;
     03-*) TRASHED=6; wait_trashed -eq 6 "after the Smart Clear delete" || { FAILED=1; break; } ;;
     # Swiping only sorts into the app's own bin: nothing more reaches Recently Deleted (6, or 2 if 03 was skipped).
     04-*) wait_trashed -eq "$TRASHED" "after sorting by finger swipes" || FAILED=1 ;;
     *) echo "FAILED: flow $F has no check of the photo library after it"; FAILED=1 ;;
   esac
+  python3 "$HERE/check_trash.py" "$DB" "$F" || { FAILED=1; case "$F" in 01-*|01b-*) break ;; esac; }
 done
 
 xcrun simctl spawn "$UDID" log show --last 30m --style compact \

@@ -1,7 +1,7 @@
-# First launch, photo access, home, sorting a month with Keep, Toss and Undo, the bin, and a real delete.
+# First launch, photo access, home, sorting a month with Keep, Toss and Undo, the bin, and saying no to the delete.
 # Test photos: e2e/make_photos.py (March 2025 has three ordinary photos).
 appId: app.keepandtoss
-name: Sort a month and really delete
+name: Sort a month, then say no to the delete
 ---
 - launchApp:
     clearState: true
@@ -76,12 +76,14 @@ name: Sort a month and really delete
 - takeScreenshot: 04-bin
 - tapOn: "Delete 2.*"
 # iOS's own question. On a slow simulator it can take a while to come up; it must come without a second tap.
+# First say no (APP-CHECKLIST 43am): the bin must stay as it was. run.sh then checks iOS deleted nothing, before
+# flow 01b says yes (43al: a check made after the real delete could not tell which answer did the work).
 - extendedWaitUntil:
-    visible: "Delete"
+    visible: "Don.t Allow"
     timeout: 60000
-- tapOn: "Delete"
+- tapOn: "Don.t Allow"
 - extendedWaitUntil:
-    visible: "2 photos moved to Recently Deleted"
-    timeout: 30000
-- takeScreenshot: 05-deleted
-- tapOn: "Done"
+    notVisible: "Don.t Allow"
+    timeout: 15000
+- assertVisible: "Delete 2.*"
+- assertNotVisible: "2 photos moved to Recently Deleted"

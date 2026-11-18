@@ -2,6 +2,9 @@
 // On the phone, a saved file that is there but cannot be read must not look like "nothing saved".
 const mockDisk: Record<string, string | 'unreadable'> = {};
 const mockLocked = new Set<string>(); // files the phone will not let go of yet
+// Rule 43ak: the disk refuses the Nth step of a save (create, write, move aside, move in), 0 = never.
+const mockFail = { at: 0, step: 0 };
+const mockStep = () => { if (mockFail.at && ++mockFail.step === mockFail.at) throw new Error('disk full'); };
 jest.mock('expo-file-system', () => ({
   Paths: { document: 'doc' },
   File: class {
@@ -22,15 +25,18 @@ jest.mock('expo-file-system', () => ({
       delete mockDisk[this.name];
     }
     create() {
+      mockStep();
       mockDisk[this.name] = '';
     }
     // Like expo-file-system 58: the write and the move finish later (rule 43d).
     async write(t: string) {
       await new Promise(r => setTimeout(r, 5));
+      mockStep();
       mockDisk[this.name] = t;
     }
     async move(to: { name: string }) {
       await new Promise(r => setTimeout(r, 1));
+      mockStep();
       mockDisk[to.name] = mockDisk[this.name];
       delete mockDisk[this.name];
       this.name = to.name;
@@ -45,6 +51,7 @@ import { readText, removeText, writeText } from '../storage.native';
 beforeEach(() => {
   for (const k of Object.keys(mockDisk)) delete mockDisk[k];
   mockLocked.clear();
+  Object.assign(mockFail, { at: 0, step: 0 });
 });
 
 // Rule 43d: the save waits for the phone to finish writing before it swaps the file in.
@@ -81,4 +88,21 @@ it('42w: a removal that fails on the main file still removes the copies, and say
   mockLocked.clear();
   await removeText('marks.unreadable.json');
   expect(Object.keys(mockDisk)).toEqual([]);
+});
+
+// Rule 43ak: refusing only the first step never tests the later ones. Each step of a save is refused in turn (the
+// second move, after the old file was already moved aside, is the one that matters): the old marks or the new ones
+// read back whole, never a mix or nothing, the caller is told (it throws), and the next save works.
+it('43ak: a save refused at any step leaves the old or the new marks whole, says so, and the next save works', async () => {
+  for (let at = 1; at <= 4; at++) {
+    for (const k of Object.keys(mockDisk)) delete mockDisk[k];
+    await writeText('marks.json', 'one');
+    Object.assign(mockFail, { at, step: 0 });
+    await expect(writeText('marks.json', 'two')).rejects.toThrow('disk full');
+    mockFail.at = 0;
+    expect(['one', 'two']).toContain(await readText('marks.json'));
+    await writeText('marks.json', 'three');
+    expect(await readText('marks.json')).toBe('three');
+    expect(Object.keys(mockDisk)).toEqual(['marks.json']);
+  }
 });
