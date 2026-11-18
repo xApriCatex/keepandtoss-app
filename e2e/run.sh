@@ -45,6 +45,7 @@ xcrun simctl bootstatus "$UDID" -b | tail -2
 
 # The checks that judge the run are first tried on hand-made samples, some of which must fail (APP-CHECKLIST 43ad).
 python3 "$HERE/test_check_trash.py" || { echo "ROBOT RUN FAILED: check_trash.py misjudges its samples"; exit 1; }
+python3 "$HERE/check_same.py" --selftest || { echo "ROBOT RUN FAILED: check_same.py misjudges its samples"; exit 1; }
 python3 "$HERE/make_photos.py" "$OUT/photos" || exit 1
 xcrun simctl addmedia "$UDID" "$OUT"/photos/*.jpg || exit 1
 xcrun simctl install "$UDID" "$APP" || exit 1
@@ -66,6 +67,11 @@ wait_trashed() {
 }
 wait_trashed -eq 0 "before the run" || { echo "ROBOT RUN FAILED"; exit 1; }
 echo "Photo library: $(sqlite3 -readonly "$DB" 'select count(*) from ZASSET' 2>/dev/null) photos in all"
+# APP-CHECKLIST 43ao: flow 01 ends by saying Don't Allow to the delete. Afterwards every photo's identity, date,
+# trash, hidden and favourite fields must be exactly as before it, not just the Recently Deleted count. Only these
+# columns are compared: iOS itself keeps rewriting others (analysis, modification dates) in the background.
+SAME_Q="select lower(x.ZORIGINALFILENAME), a.ZUUID, a.ZTRASHEDSTATE, a.ZTRASHEDDATE, a.ZHIDDEN, a.ZFAVORITE, a.ZDATECREATED from ZASSET a join ZADDITIONALASSETATTRIBUTES x on x.ZASSET = a.Z_PK"
+python3 "$HERE/check_same.py" dump "$DB" "$OUT/before-dont-allow.json" --query "$SAME_Q" || { echo "ROBOT RUN FAILED"; exit 1; }
 
 # The flows, in order (APP-CHECKLIST 43ag): every one must exist and run, and a flow file not in this list fails
 # the run, so a deleted or added flow can never vanish or slip in silently.
@@ -108,7 +114,8 @@ for F in $FLOWS; do
   # What iOS itself says after each flow. Flow 01 bins two and says no to the delete, 01b deletes exactly those two;
   # 03 deletes two look-alikes from each of the two June sets on top of those: six. Then which photos, by name (43aj).
   case "$F" in
-    01-*) wait_trashed -eq 0 "after saying Don't Allow" || { FAILED=1; break; } ;;
+    01-*) wait_trashed -eq 0 "after saying Don't Allow" || { FAILED=1; break; }
+      python3 "$HERE/check_same.py" same "$DB" "$OUT/before-dont-allow.json" --query "$SAME_Q" || { FAILED=1; break; } ;;
     01b-*) wait_trashed -eq 2 "after the first delete" || { FAILED=1; break; } ;;
     02-*) wait_trashed -eq 2 "after only looking at Smart Clear" || { FAILED=1; break; } ;;
     03-*) TRASHED=6; wait_trashed -eq 6 "after the Smart Clear delete" || { FAILED=1; break; } ;;
