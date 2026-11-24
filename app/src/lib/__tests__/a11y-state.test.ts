@@ -76,7 +76,7 @@ describe('accessibility state on buttons (40v)', () => {
   it('the grid/list switch and the Smart Clear tile mark what is chosen', () => {
     const header = readFileSync(join(src, 'ui', 'HeaderButtons.tsx'), 'utf8');
     const pile = readFileSync(join(src, 'app', 'smart', '[pile].tsx'), 'utf8');
-    expect(header).toMatch(/accessibilityState=\{\{ selected: view === 'list' \}\}/);
+    expect(header).toMatch(/accessibilityState=\{\{ selected: view === 'list', disabled: forced \}\}/);
     expect(pile).toMatch(/accessibilityState=\{\{ selected: binned \}\}/);
     expect(header).toMatch(/aria-selected=\{view === 'list'\}/);
     expect(pile).toMatch(/aria-selected=\{binned\}/);
