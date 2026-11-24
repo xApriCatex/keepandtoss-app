@@ -15,6 +15,8 @@ const mockStore = {
   sessions: [] as { key: string; title: string; ids: string[]; extra: boolean }[],
   check: null as null | (() => Promise<ReadonlySet<string>>),
 };
+// The newest card's swipe callback, so a test can finish a swipe already on its way (round 3).
+const mockCard = { onDecide: null as null | ((id: string, k: string) => void) };
 const mockItem = (id: string) => ({ id, time: new Date(2026, 9, 5, 12).getTime(), video: false, duration: null, screenshot: false });
 function mockSet(next: Partial<State>) {
   mockStore.state = { ...mockStore.state, ...next };
@@ -86,10 +88,13 @@ jest.mock('expo-router/react-navigation', () => ({ useHeaderHeight: () => 0 }));
 jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }) }));
 jest.mock('expo-web-browser', () => ({ openBrowserAsync: async () => {} }));
 
-const mockUnlock = { unlimited: false };
+const mockUnlock = { unlimited: false, price: '£4.99' as string | null, product: 'ready' as string };
 jest.mock('@/lib/unlock', () => ({
-  useUnlock: () => ({ unlimited: mockUnlock.unlimited, price: '£4.99', busy: false, product: 'ready' }),
+  useUnlock: () => ({ unlimited: mockUnlock.unlimited, price: mockUnlock.price, busy: false, product: mockUnlock.product, error: null }),
   isUnlimited: () => mockUnlock.unlimited,
+  buy: jest.fn(),
+  loadPrice: jest.fn(async () => {}),
+  clearError: jest.fn(),
   restore: jest.fn(),
   PRIVACY: 'https://example.invalid/privacy',
   SITE: 'https://example.invalid/',
@@ -117,7 +122,10 @@ jest.mock('@/ui/SwipeCard', () => {
   const { forwardRef } = require('react');
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { Text } = require('react-native');
-  const SwipeCard = forwardRef(({ item }: { item: { id: string } }, _r: unknown) => <Text>card {item.id}</Text>);
+  const SwipeCard = forwardRef(({ item, onDecide }: { item: { id: string }; onDecide: (id: string, k: string) => void }, _r: unknown) => {
+    mockCard.onDecide = onDecide;
+    return <Text>card {item.id}</Text>;
+  });
   SwipeCard.displayName = 'SwipeCard';
   return { SwipeCard };
 });
@@ -154,6 +162,9 @@ beforeEach(() => {
   mockStore.sessions = [{ key: '2026-10', title: 'October 2026', ids: ['a', 'b', 'c'], extra: false }];
   mockStore.check = null;
   mockUnlock.unlimited = false;
+  mockUnlock.price = '£4.99';
+  mockUnlock.product = 'ready';
+  mockCard.onDecide = null;
   Object.assign(mockScan, { status: 'done', scored: [], pairs: [] });
   mockResults.piles = [];
   for (const k of Object.keys(mockParams)) delete mockParams[k];
@@ -295,4 +306,104 @@ describe('Missing Smart Clear pile: a message and Back once the library is ready
     await draw(<S />);
     expect(screen.queryByText('Nothing left here')).toBeNull();
   });
+});
+
+// ---- round 3 (Codex re-read 2, reports/qa-sweep-2026-11-24-keepandtoss-reread2.md); each failed on 5c28054 ----
+describe('H1 / 43br, round 3: the cards stay off until the newest recheck has answered', () => {
+  function listen() {
+    const subs: ((s: string) => void)[] = [];
+    const spy = jest.spyOn(AppState, 'addEventListener').mockImplementation(((_t: string, fn: (s: string) => void) => {
+      subs.push(fn);
+      return { remove: () => {} };
+    }) as never);
+    return { send: (s: string) => subs.forEach(f => f(s)), spy };
+  }
+  async function pile() {
+    mockParams.key = 'smart-blurry';
+    mockResults.piles = [{ kind: 'blurry', ids: ['a', 'b'] }];
+    const S = Swipe();
+    await draw(<S />);
+    return () => screen.getByTestId('btn-toss').props.accessibilityState.disabled;
+  }
+  const asks: ((s: ReadonlySet<string>) => void)[] = [];
+  beforeEach(() => {
+    asks.length = 0;
+  });
+  const holdAnswers = () => {
+    mockStore.check = () => new Promise(r => asks.push(r));
+  };
+
+  it('two trips to the background: the first answer does not turn the cards back on', async () => {
+    const app = listen();
+    const toss = await pile();
+    holdAnswers();
+    await act(async () => app.send('background'));
+    await act(async () => app.send('active'));
+    await act(async () => app.send('background'));
+    await act(async () => app.send('active'));
+    expect(asks).toHaveLength(2);
+    await act(async () => asks[0](new Set()));
+    expect(toss()).toBe(true);
+    await act(async () => asks[1](new Set()));
+    expect(toss()).toBeFalsy();
+    app.spy.mockRestore();
+  });
+
+  it('a return with no "left" event before it still waits for the answer', async () => {
+    const app = listen();
+    const toss = await pile();
+    holdAnswers();
+    await act(async () => app.send('active'));
+    expect(toss()).toBe(true);
+    await act(async () => asks[0](new Set()));
+    expect(toss()).toBeFalsy();
+    app.spy.mockRestore();
+  });
+
+  it('a swipe already on its way when the app leaves the front is dealt back, not decided', async () => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const store = require('@/lib/store') as { decide: jest.Mock };
+    store.decide.mockClear();
+    const app = listen();
+    await pile();
+    // Give the card stage its size, so the cards are drawn.
+    await act(async () => {
+      for (const node of screen.UNSAFE_root.findAll(x => typeof x.props.onLayout === 'function' && typeof x.type !== 'string'))
+        fireEvent(node, 'layout', { nativeEvent: { layout: { x: 0, y: 0, width: 400, height: 700 } } });
+    });
+    expect(screen.queryAllByText(/^card /).length).toBeGreaterThan(0);
+    holdAnswers();
+    const finish = mockCard.onDecide!;
+    await act(async () => {
+      app.send('background');
+      finish('a', 'toss'); // lands before the screen has redrawn
+    });
+    expect(store.decide).not.toHaveBeenCalled();
+    app.spy.mockRestore();
+  });
+});
+
+describe('H4 / 43bq, round 3: no buy button for a price being fetched again', () => {
+  const Unlock = () => require('@/app/unlock').default; // eslint-disable-line @typescript-eslint/no-require-imports
+
+  it('a price still on screen while the new one loads shows no "Get Unlimited" with it', async () => {
+    mockUnlock.product = 'loading';
+    const U = Unlock();
+    await draw(<U />);
+    expect(screen.queryByText(/Get Unlimited · £4.99/)).toBeNull();
+    expect(screen.queryByText(/£4.99, once/)).toBeNull();
+  });
+
+  it('the price and button show once the fetch has answered', async () => {
+    const U = Unlock();
+    await draw(<U />);
+    expect(screen.getByText(/Get Unlimited · £4.99/)).toBeTruthy();
+  });
+});
+
+it('round 3: a failed save is named first, even while a file is also unreadable', () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { saveMessage } = require('@/ui/SaveBanner') as typeof import('@/ui/SaveBanner');
+  expect(saveMessage({ ...base(), saveFailed: true, hiddenLocked: true })).toBe(SAVE_FAILED);
+  expect(saveMessage({ ...base(), hiddenLocked: true })).toBe(READ_LOCKED);
 });

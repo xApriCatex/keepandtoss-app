@@ -242,9 +242,11 @@ function save() {
   // Checked before the loop starts: a loop that ended at once would clear `writing` before it was even set.
   if (writing || (!canWriteHidden() && !canWriteMarks())) return;
   writing = (async () => {
+    // An index write that failed is not tried again in this run (Try again does), but the ordinary choices carry on.
+    let indexFailed = false;
     while (pending) {
       pending = false;
-      const writeHidden = canWriteHidden();
+      const writeHidden = canWriteHidden() && !indexFailed;
       const writeMarks = canWriteMarks();
       if (!writeHidden && !writeMarks) break;
       // One snapshot for the whole pass, taken before any write (round 3, rule 43bp): the index, the marks and the
@@ -263,7 +265,8 @@ function save() {
           await writeText(HIDDEN_FILE, hiddenText);
         } catch {
           hiddenDirty = true;
-          failed = true;
+          indexFailed = true;
+          if (!state.saveFailed) set({ saveFailed: true });
         }
       }
       // Each file on its own (round 3): an index that could not be written never stops the ordinary choices.
@@ -285,7 +288,7 @@ function save() {
         if (!state.saveFailed) set({ saveFailed: true });
         break;
       }
-      if (state.saveFailed && !pending) set({ saveFailed: false });
+      if (state.saveFailed && !pending && !indexFailed) set({ saveFailed: false });
     }
     writing = null;
   })();
