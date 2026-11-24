@@ -235,6 +235,7 @@ export function dismissMarksNotice() {
 }
 export async function retrySave() {
   if (state.marksLocked) await loadMarks();
+  if (quotaUnread) await readQuota();
   save();
   return writing;
 }

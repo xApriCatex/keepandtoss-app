@@ -50,7 +50,10 @@ jest.mock('../storage', () => ({
   removeText: async (n: string) => {
     for (const k of [n, `${n}.old`, `${n}.tmp`]) delete mockFiles[k];
   },
-  readSecret: async (k: string) => mockFiles[`secret:${k}`] ?? null,
+  readSecret: async (k: string) => {
+    if (mockBroken.has(`read:secret:${k}`)) throw new Error('keychain read failed');
+    return mockFiles[`secret:${k}`] ?? null;
+  },
   writeSecret: async (k: string, v: string) => {
     if (mockBroken.has(`secret:${k}`)) throw new Error('keychain refused');
     mockFiles[`secret:${k}`] = v;
@@ -182,4 +185,32 @@ it('M2: a set charges by the entitlement in force when it commits, not when it s
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { FREE_PER_DAY } = require('../quota') as typeof import('../quota');
   expect(s.freeLeft()).toBe(FREE_PER_DAY - 1);
+});
+
+it('40b: a keychain read that fails at start never resets the daily count; a later read merges, keeping the larger', async () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const quota = require('../quota') as typeof import('../quota');
+  const day = quota.dayOf(new Date());
+  const saved = JSON.stringify({ day, used: 60 });
+  const s = await boot({ 'secret:quota': saved }, ['read:secret:quota']);
+  expect(s.decide('a', 'keep', false)).toBeTruthy();
+  await settle();
+  // The unread count is not written over the saved one.
+  expect(mockFiles['secret:quota']).toBe(saved);
+  mockBroken.delete('read:secret:quota');
+  await s.retrySave();
+  await settle();
+  expect(quota.current(s.getState().quota, new Date()).used).toBe(60);
+  expect(JSON.parse(mockFiles['secret:quota']).used).toBe(60);
+});
+
+it('40b: quota.merge keeps the larger count for every day', () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const quota = require('../quota') as typeof import('../quota');
+  const now = new Date(2026, 10, 24, 12);
+  const a = { day: '2026-11-24', used: 3, past: { '2026-11-23': 90 } };
+  const b = { day: '2026-11-24', used: 60, past: { '2026-11-23': 10, '2026-11-22': 5 } };
+  expect(quota.merge(a, b, now)).toEqual({ day: '2026-11-24', used: 60, past: { '2026-11-23': 90, '2026-11-22': 5 } });
+  expect(quota.merge(null, b, now)).toBe(b);
+  expect(quota.merge(a, null, now)).toBe(a);
 });
