@@ -180,6 +180,25 @@ export function useSessions(): Session[] {
 let writing: Promise<void> | null = null;
 let pending = false;
 let storedQuota: string | null = null;
+// Rule 40b: true while the keychain could not be read. The count is not written (it would replace the real one)
+// until a later read succeeds and the two are merged.
+let quotaUnread = false;
+async function readQuota(): Promise<void> {
+  let raw: string | null;
+  try {
+    raw = await readSecret(QUOTA_KEY);
+  } catch {
+    quotaUnread = true;
+    return;
+  }
+  const stored = quota.parse(raw);
+  const wasUnread = quotaUnread;
+  quotaUnread = false;
+  storedQuota = raw && stored ? JSON.stringify(stored) : null;
+  const merged = wasUnread ? quota.merge(state.quota, stored, new Date()) : stored;
+  set({ quota: merged });
+  if (wasUnread) save();
+}
 // Set by Start over until the emptied marks are on disk: a read of the old file (one that was locked, or one already
 // running when Start over was tapped) must not bring the forgotten choices back.
 let resetPending = false;
@@ -197,7 +216,7 @@ function save() {
         if (afterReset) resetPending = false;
         // Remembered as stored only once the keychain took it: a refused write is tried again with the next save
         // (M1, 2026-11-24: marking it stored first gave the swipe back after a restart).
-        if (q !== null && q !== storedQuota) {
+        if (q !== null && q !== storedQuota && !quotaUnread) {
           await writeSecret(QUOTA_KEY, q);
           storedQuota = q;
         }
@@ -324,13 +343,12 @@ export async function init() {
   if (started) return;
   started = true;
   await loadMarks(); // the saved burst frames too
-  const storedRaw = await readSecret(QUOTA_KEY);
-  set({ quota: quota.parse(storedRaw) });
-  storedQuota = state.quota ? JSON.stringify(state.quota) : null;
+  await readQuota();
   AppState.addEventListener('change', s => {
     if (s !== 'active') flush();
     else {
       if (state.marksLocked) void loadMarks();
+      if (quotaUnread) void readQuota();
       else if (state.saveFailed) save();
       tick();
       void refreshAccess();

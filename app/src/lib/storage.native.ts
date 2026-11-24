@@ -47,12 +47,18 @@ export async function removeText(name: string): Promise<void> {
   if (failed) throw failed;
 }
 
+/** Rule 40b: a keychain read that fails is tried three times, then throws. It is never returned as "nothing stored",
+ *  which would let the next write replace the real value (today's used free decisions). */
 export async function readSecret(key: string): Promise<string | null> {
-  try {
-    return await SecureStore.getItemAsync(key);
-  } catch {
-    return null;
+  let last: unknown = null;
+  for (let i = 0; i < 3; i++) {
+    try {
+      return await SecureStore.getItemAsync(key);
+    } catch (e) {
+      last = e;
+    }
   }
+  throw last;
 }
 
 /** Throws when the keychain refuses (C3, M1): the caller must know the value was not kept, so it can try again. */

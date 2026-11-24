@@ -39,6 +39,19 @@ export function refund(q: Quota | null, now: Date): Quota {
   return { ...c, used: Math.max(0, c.used - 1) };
 }
 
+/** Two counts of the same allowance (one read late after a failed keychain read): every day keeps the larger count,
+ *  so a failed read never hands back decisions already spent. */
+export function merge(a: Quota | null, b: Quota | null, now: Date): Quota | null {
+  if (!a) return b;
+  if (!b) return a;
+  const ca = current(a, now);
+  const cb = current(b, now);
+  const past: Record<string, number> = { ...(cb.past ?? {}) };
+  for (const [k, n] of Object.entries(ca.past ?? {})) past[k] = Math.max(n, past[k] ?? 0);
+  const used = Math.max(ca.used, cb.used);
+  return Object.keys(past).length ? { day: ca.day, used, past } : { day: ca.day, used };
+}
+
 export function parse(raw: string | null): Quota | null {
   if (!raw) return null;
   try {
