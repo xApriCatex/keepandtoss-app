@@ -38,7 +38,19 @@ export type State = {
    *  damaged bytes could not be kept aside. Saving stays off so nothing on disk is overwritten; choices made
    *  meanwhile are kept in memory and merged in when a later read works (on return to the app, or Try again). */
   marksLocked: boolean;
+  /** The saved burst-frame index (hidden.json) is there but could not be read, or is damaged. Decided per file (C1,
+   *  round 2): ordinary choices still save; the index is not written over, and no mark is dropped as "gone" while
+   *  it is unread. Cleared by a read that works, or by a full-access scan, which lists every frame afresh. */
+  hiddenLocked: boolean;
+  /** Today's free count could not be read from the keychain (rule 40b). Free decisions pause until it is read. */
+  quotaUnread: boolean;
 };
+
+/** One state for "something saved could not be read or written" (rule 43bm): the save warning and its Try again show
+ *  on every screen whenever this is true, whichever file it is. */
+export function saveBlocked(s: State): boolean {
+  return s.saveFailed || s.marksLocked || s.hiddenLocked || s.quotaUnread;
+}
 
 const MARKS_FILE = 'marks.json';
 const UNREADABLE_FILE = 'marks.unreadable.json';
@@ -137,6 +149,8 @@ let state: State = {
   saveFailed: false,
   marksNotice: null,
   marksLocked: false,
+  hiddenLocked: false,
+  quotaUnread: false,
 };
 const listeners = new Set<() => void>();
 
@@ -180,45 +194,72 @@ export function useSessions(): Session[] {
 let writing: Promise<void> | null = null;
 let pending = false;
 let storedQuota: string | null = null;
-// Rule 40b: true while the keychain could not be read. The count is not written (it would replace the real one)
-// until a later read succeeds and the two are merged.
-let quotaUnread = false;
-async function readQuota(): Promise<void> {
+// Rule 40b: while the keychain could not be read (state.quotaUnread) the count is not written (it would replace the
+// real one) and free decisions pause. Round 2 (rule 43bn): one read at a time, and each read lands only if no other
+// read has landed since it began (`quotaGen`), so an older empty snapshot can never reset a newer count. A read that
+// works after a failed one adds whatever was spent meanwhile to the stored count (never the larger of the two).
+let quotaGen = 0;
+let quotaReading: Promise<void> | null = null;
+function readQuota(): Promise<void> {
+  if (!quotaReading) quotaReading = doReadQuota().finally(() => (quotaReading = null));
+  return quotaReading;
+}
+async function doReadQuota(): Promise<void> {
+  const gen = quotaGen;
   let raw: string | null;
   try {
     raw = await readSecret(QUOTA_KEY);
   } catch {
-    quotaUnread = true;
+    if (gen === quotaGen && !state.quotaUnread) set({ quotaUnread: true });
     return;
   }
+  if (gen !== quotaGen) return; // a newer read has landed: this snapshot is older
+  quotaGen++;
   const stored = quota.parse(raw);
-  const wasUnread = quotaUnread;
-  quotaUnread = false;
+  const wasUnread = state.quotaUnread;
   storedQuota = raw && stored ? JSON.stringify(stored) : null;
-  const merged = wasUnread ? quota.merge(state.quota, stored, new Date()) : stored;
-  set({ quota: merged });
+  const merged = wasUnread ? quota.addSpent(stored, state.quota, new Date()) : stored;
+  set({ quota: merged, quotaUnread: false });
   if (wasUnread) save();
 }
 // Set by Start over until the emptied marks are on disk: a read of the old file (one that was locked, or one already
 // running when Start over was tapped) must not bring the forgotten choices back.
 let resetPending = false;
 let resets = 0; // counts Start overs, so a read that began before one is thrown away
+/** The burst-frame index has changes not on disk yet. Written by the save loop, before the marks, so a frame's
+ *  mark is never on disk without the frame in the index (C2, round 2). */
+let hiddenDirty = false;
 function save() {
   pending = true;
-  if (writing || state.marksLocked) return;
+  if (writing) return;
   writing = (async () => {
-    while (pending && !state.marksLocked) {
+    while (pending) {
       pending = false;
+      // Decided per file: a locked marks file stops only the marks; an unread index stops only the index.
+      const writeHidden = hiddenDirty && hiddenRead;
+      const writeMarks = !state.marksLocked;
+      if (!writeHidden && !writeMarks) break;
       const q = state.quota ? JSON.stringify(state.quota) : null;
       const afterReset = resetPending;
       try {
-        await writeText(MARKS_FILE, JSON.stringify({ v: 1, kept: [...state.kept], tossed: state.tossed, deleted: state.deleted }));
-        if (afterReset) resetPending = false;
-        // Remembered as stored only once the keychain took it: a refused write is tried again with the next save
-        // (M1, 2026-11-24: marking it stored first gave the swipe back after a restart).
-        if (q !== null && q !== storedQuota && !quotaUnread) {
-          await writeSecret(QUOTA_KEY, q);
-          storedQuota = q;
+        if (writeHidden) {
+          hiddenDirty = false;
+          try {
+            await writeText(HIDDEN_FILE, JSON.stringify([...state.hidden.values()]));
+          } catch (e) {
+            hiddenDirty = true;
+            throw e;
+          }
+        }
+        if (writeMarks) {
+          await writeText(MARKS_FILE, JSON.stringify({ v: 1, kept: [...state.kept], tossed: state.tossed, deleted: state.deleted }));
+          if (afterReset) resetPending = false;
+          // Remembered as stored only once the keychain took it: a refused write is tried again with the next save
+          // (M1, 2026-11-24: marking it stored first gave the swipe back after a restart).
+          if (q !== null && q !== storedQuota && !state.quotaUnread) {
+            await writeSecret(QUOTA_KEY, q);
+            storedQuota = q;
+          }
         }
         if (state.saveFailed && !pending) set({ saveFailed: false });
       } catch {
@@ -234,8 +275,8 @@ export function dismissMarksNotice() {
   set({ marksNotice: null });
 }
 export async function retrySave() {
-  if (state.marksLocked) await loadMarks();
-  if (quotaUnread) await readQuota();
+  if (state.marksLocked || state.hiddenLocked) await loadMarks();
+  if (state.quotaUnread) await readQuota();
   save();
   return writing;
 }
@@ -250,9 +291,37 @@ function loadMarks(): Promise<boolean> {
   return marksRead;
 }
 
-/** The saved burst frames have been read (or there were none). Until then saving stays off (41a): a frame's mark
- *  would look like a mark for a photo that is gone, and be dropped and saved over. */
+/** The saved burst frames have been read (or there were none). Until then the index is not written over and no
+ *  mark is dropped as belonging to a photo that is gone (41a): a frame's mark would look like one. */
 let hiddenRead = false;
+/** The saved choices have been read (or there were none): a second read (Try again for the index) must not merge
+ *  them, and their deletion count, in twice. */
+let marksLoaded = false;
+
+/** Reads the saved burst-frame index. A file that cannot be read, or that is cut off or damaged (`[`), is
+ *  unreadable, never "no frames" (C2, round 2): hiddenLocked, until a read works or a full-access scan heals it. */
+async function readHidden(): Promise<void> {
+  if (hiddenRead) return;
+  let list: unknown;
+  try {
+    const raw = await readText(HIDDEN_FILE);
+    try {
+      list = raw === null ? [] : JSON.parse(raw);
+    } catch {
+      list = undefined;
+    }
+  } catch {
+    list = undefined;
+  }
+  if (hiddenRead) return; // a full-access scan listed every frame meanwhile: this older copy is not needed
+  if (!Array.isArray(list)) {
+    if (!state.hiddenLocked) set({ hiddenLocked: true });
+    return;
+  }
+  hiddenRead = true;
+  adoptHidden(list.filter(validItem));
+  if (state.hiddenLocked) set({ hiddenLocked: false });
+}
 
 /** Reads the saved choices, checked whole before anything changes: the main file first, then the copy a save leaves
  *  aside on the phone. A file that is there but cannot be read is not "no saved choices": saving stays off
@@ -263,23 +332,9 @@ async function readMarks(): Promise<boolean> {
   try {
     if ((await readText(FORGET_NOTE)) !== null) await forgetDamagedCopy();
   } catch {}
-  // The saved burst frames first (C2, 2026-11-24): a failed read of them locks saving like a failed read of the marks.
-  if (!hiddenRead) {
-    let list: unknown = null;
-    try {
-      const raw = await readText(HIDDEN_FILE);
-      try {
-        list = raw ? JSON.parse(raw) : null;
-      } catch {
-        list = null; // damaged: the next scan writes it again
-      }
-    } catch {
-      if (!state.marksLocked) set({ marksLocked: true });
-      return false;
-    }
-    hiddenRead = true;
-    if (Array.isArray(list)) adoptHidden(list.filter(validItem));
-  }
+  // The saved burst frames first (C2). Their own lock (hiddenLocked) never stops the ordinary choices from saving.
+  await readHidden();
+  if (marksLoaded) return true;
   let unreadable: string | null = null;
   let notice: State['marksNotice'] = null;
   let found: ReturnType<typeof parseMarks> = null;
@@ -331,6 +386,7 @@ async function readMarks(): Promise<boolean> {
     const tossed = [...f.tossed.filter(id => !memKept.has(id) && !memTossed.has(id)), ...state.tossed];
     set({ kept, tossed, deleted: f.deleted + state.deleted });
   }
+  marksLoaded = true;
   // Marks read late (the first read failed) may still carry burst frames' old names.
   const named = renameMarks();
   const wasLocked = state.marksLocked;
@@ -348,8 +404,8 @@ export async function init() {
   AppState.addEventListener('change', s => {
     if (s !== 'active') flush();
     else {
-      if (state.marksLocked) void loadMarks();
-      if (quotaUnread) void readQuota();
+      if (state.marksLocked || state.hiddenLocked) void loadMarks();
+      if (state.quotaUnread) void readQuota();
       else if (state.saveFailed) save();
       tick();
       void refreshAccess();
@@ -394,7 +450,9 @@ async function refreshAccess() {
   accessLanded = n;
   if (access !== state.access) {
     // Access taken away in Settings: forget what we could see, so no stale photo stays on screen or can be sorted.
-    if (access === 'all' || access === 'limited') set({ access });
+    if (access === 'all') set({ access });
+    // Limited now: no saved frame shows until Photos says it is shared (fails closed, H2 round 2).
+    else if (access === 'limited') hideAllFrames({ access });
     // The saved frame index stays (C2): emptied here, the next full-access read would drop the frames' marks.
     else set({ access, items: [], byId: new Map() });
     if (access === 'all' || access === 'limited') void reload();
@@ -405,7 +463,8 @@ export async function requestAccess() {
   const access = await lib.askAccess().catch(() => 'denied' as const);
   // The person's answer is the newest word: it outranks every check begun while the prompt was open.
   accessLanded = ++accessReads;
-  set({ access });
+  if (access === 'limited' && state.access !== 'limited') hideAllFrames({ access });
+  else set({ access });
   if (access === 'all' || access === 'limited') await reload();
   return access;
 }
@@ -444,12 +503,14 @@ export function reload(): Promise<void> {
             if (still.size !== had.size) hidden = still;
           }
         } else if (had.size && askedWith === 'limited') {
-          // H2: the index and its marks stay, but only the frames shared now are shown. Photos could not be asked:
-          // none is shown (better a frame missing from the Bin for now than one the person did not share).
-          const live = await check([...had.keys()], false).catch(() => undefined);
+          // H2: the index and its marks stay, but only the frames shared now are shown. Photos could not be asked,
+          // or there is no way to ask (null): none is shown (better a frame missing from the Bin for now than one
+          // the person did not share). Fails closed (rule 43bo).
+          const live = await check([...had.keys()], false).catch(() => null);
+          // The index changed meanwhile: its own update already put any unconfirmed frame out of view.
           if (state.hidden !== had) hide = unshared;
-          else if (live === undefined) hide = new Set(had.keys());
-          else if (live) hide = new Set([...had.keys()].filter(id => !live.get(id)?.frame || live.get(id)!.away));
+          else if (!live) hide = new Set(had.keys());
+          else hide = new Set([...had.keys()].filter(id => !live.get(id)?.frame || live.get(id)!.away));
         }
         // Access changed while reading (limited to full, or taken away): this result is stale, read again.
         if (state.access !== askedWith) {
@@ -466,8 +527,9 @@ export function reload(): Promise<void> {
         const next: Partial<State> = { items, byId };
         if (hidden !== state.hidden) next.hidden = hidden;
         // With full access, a mark for a photo that no longer exists can go. With limited access the
-        // photo may just be hidden from us, so the mark stays.
-        if (state.access === 'all') {
+        // photo may just be hidden from us, so the mark stays; and while the frame index is unread a frame's mark
+        // looks like one for a gone photo, so it stays too (41a).
+        if (state.access === 'all' && hiddenRead) {
           const kept = new Set([...state.kept].filter(id => byId.has(id)));
           const tossed = state.tossed.filter(id => byId.has(id));
           if (kept.size !== state.kept.size) next.kept = kept;
