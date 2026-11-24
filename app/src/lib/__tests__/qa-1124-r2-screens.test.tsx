@@ -368,8 +368,7 @@ describe('H1 / 43br, round 3: the cards stay off until the newest recheck has an
     await pile();
     // Give the card stage its size, so the cards are drawn.
     await act(async () => {
-      for (const node of screen.UNSAFE_root.findAll(x => typeof x.props.onLayout === 'function' && typeof x.type !== 'string'))
-        fireEvent(node, 'layout', { nativeEvent: { layout: { x: 0, y: 0, width: 400, height: 700 } } });
+      fireEvent(screen.getByTestId('swipe-stage'), 'layout', { nativeEvent: { layout: { x: 0, y: 0, width: 400, height: 700 } } });
     });
     expect(screen.queryAllByText(/^card /).length).toBeGreaterThan(0);
     holdAnswers();

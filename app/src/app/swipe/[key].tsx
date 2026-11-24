@@ -294,6 +294,7 @@ export default function Swipe() {
 
       <View
         style={styles.stage}
+        testID="swipe-stage"
         onLayout={(e) => setStageH(e.nativeEvent.layout.height)}
       >
         {capped ? (
