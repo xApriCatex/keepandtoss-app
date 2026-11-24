@@ -16,7 +16,12 @@ const mockStore = {
   check: null as null | (() => Promise<ReadonlySet<string>>),
 };
 // The newest card's swipe callback, so a test can finish a swipe already on its way (round 3).
-const mockCard = { onDecide: null as null | ((id: string, k: string) => void) };
+const mockCard = {
+  onDecide: null as null | ((id: string, k: string) => void),
+  seen: (f: (id: string, k: string) => void) => {
+    mockCard.onDecide = f;
+  },
+};
 const mockItem = (id: string) => ({ id, time: new Date(2026, 9, 5, 12).getTime(), video: false, duration: null, screenshot: false });
 function mockSet(next: Partial<State>) {
   mockStore.state = { ...mockStore.state, ...next };
@@ -123,7 +128,7 @@ jest.mock('@/ui/SwipeCard', () => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { Text } = require('react-native');
   const SwipeCard = forwardRef(({ item, onDecide }: { item: { id: string }; onDecide: (id: string, k: string) => void }, _r: unknown) => {
-    mockCard.onDecide = onDecide;
+    mockCard.seen(onDecide);
     return <Text>card {item.id}</Text>;
   });
   SwipeCard.displayName = 'SwipeCard';

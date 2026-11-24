@@ -1,6 +1,5 @@
 /// <reference types="jest" />
 // Codex re-read 2026-11-24, round 3 (C3, H4, N1): purchase copies and the price. Each test failed on 5c28054.
-const SKU = 'app.keepandtoss.unlimited';
 const mockKit = {
   owned: false as boolean | 'throw',
   price: '$4.99',
