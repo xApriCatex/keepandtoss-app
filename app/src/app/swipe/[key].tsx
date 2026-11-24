@@ -31,7 +31,7 @@ import {
   useStore,
 } from "@/lib/store";
 import { setLast } from "@/lib/viewPref";
-import { useUnlock } from "@/lib/unlock";
+import { isUnlimited, useUnlock } from "@/lib/unlock";
 import { Button } from "@/ui/Button";
 import { Icon } from "@/ui/Icon";
 import { SaveBanner } from "@/ui/SaveBanner";
@@ -94,8 +94,8 @@ export default function Swipe() {
       return protectedNow(frozen).then(
         (s) => {
           if (!on) return;
-          const st = getState();
-          const out = [...s].filter((id) => !st.kept.has(id) && !st.tossedSet.has(id));
+          // Re-read 4: a protected photo already decided leaves the pile too, so Undo cannot bring it back with Toss on.
+          const out = [...s];
           for (const id of out) blockedRef.current.stale.add(id);
           if (me === asked) {
             blockedRef.current.failed = false;
@@ -212,7 +212,8 @@ export default function Swipe() {
     // A card already on its way when the cards went inactive: not decided, dealt back instead.
     const b = blockedRef.current;
     const held = !!smartKind && (recheckRef.current || b.failed || b.stale.has(id));
-    const r = recheck || held ? false : decide(id, kind, unlimited);
+    // Unlimited read now, not from the last drawing: a swipe begun before a purchase or refund uses the answer of now.
+    const r = recheck || held ? false : decide(id, kind, isUnlimited());
     if (!r) {
       setBack({ id, kind });
       setDeal((n) => n + 1);

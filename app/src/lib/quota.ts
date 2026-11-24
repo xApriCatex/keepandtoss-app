@@ -52,19 +52,31 @@ export function addSpent(stored: Quota | null, spent: Quota | null, now: Date): 
   return Object.keys(past).length ? { day: cs.day, used, past } : { day: cs.day, used };
 }
 
+/** A real calendar day written the way dayOf writes it ("2026-02-30" is not one). */
+function realDay(s: unknown): s is string {
+  if (typeof s !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  const [y, m, d] = s.split('-').map(Number);
+  return dayOf(new Date(y, m - 1, d, 12)) === s;
+}
+const count = (n: unknown): n is number => Number.isInteger(n) && (n as number) >= 0;
+
 export function parse(raw: string | null): Quota | null {
   if (!raw) return null;
   try {
     const v = JSON.parse(raw);
-    // Round 4 (rule 43bn): a made-up day or a negative count is damaged, not a fresh allowance.
-    if (typeof v?.day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v.day) && Number.isFinite(v?.used) && v.used >= 0) {
-      const past: Record<string, number> = {};
-      if (v.past && typeof v.past === 'object') {
-        for (const [k, n] of Object.entries(v.past)) if (Number.isFinite(n)) past[k] = Math.max(0, Math.floor(n as number));
+    // Round 4 (rule 43bn): anything this app would never write (a made-up or impossible day, a negative or fractional
+    // count, today or any past day included) is damaged, not a fresh allowance.
+    if (!realDay(v?.day) || !count(v?.used)) return null;
+    const past: Record<string, number> = {};
+    if (v.past !== undefined) {
+      if (!v.past || typeof v.past !== 'object' || Array.isArray(v.past)) return null;
+      for (const [k, n] of Object.entries(v.past)) {
+        if (!realDay(k) || !count(n)) return null;
+        past[k] = n;
       }
-      const q: Quota = { day: v.day, used: Math.max(0, Math.floor(v.used)) };
-      return Object.keys(past).length ? { ...q, past } : q;
     }
+    const q: Quota = { day: v.day, used: v.used };
+    return Object.keys(past).length ? { ...q, past } : q;
   } catch {}
   return null;
 }

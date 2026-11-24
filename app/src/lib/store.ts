@@ -584,6 +584,7 @@ export function reload(): Promise<void> {
         unshared = hide;
         const byId = indexOf(items, hidden);
         const next: Partial<State> = { items, byId };
+        let gone: Set<string> | null = null;
         if (hidden !== state.hidden) next.hidden = hidden;
         // With full access, a mark for a photo that no longer exists can go. With limited access the
         // photo may just be hidden from us, so the mark stays; and while the frame index is unread a frame's mark
@@ -604,17 +605,14 @@ export function reload(): Promise<void> {
             }
             // No way to ask (live null) or no answer: nothing is removed (rule 43bt).
             if (live) {
-              const gone = new Set(missing.filter(id => !live.has(id)));
-              const kept = new Set([...state.kept].filter(id => !gone.has(id)));
-              const tossed = state.tossed.filter(id => !gone.has(id));
-              if (kept.size !== state.kept.size) next.kept = kept;
-              if (tossed.length !== state.tossed.length) next.tossed = tossed;
+              gone = new Set(missing.filter(id => !live.has(id)));
+              if (gone.size) next.kept = next.tossed = undefined; // worked out again below, from the marks of that moment
             }
           }
         }
         // Removing frames or marks: Photos is asked whether access is still full first (round 4). Changed to limited in
         // Settings before the app heard, the limited list makes every unshared photo look gone.
-        if (next.hidden || next.kept || next.tossed) {
+        if (next.hidden || gone?.size) {
           const now = await lib.checkAccess().catch(() => null);
           if (now !== 'all' || accessEpoch !== epoch || state.hidden !== (next.hidden ? had : state.hidden)) {
             delete next.hidden;
@@ -622,12 +620,26 @@ export function reload(): Promise<void> {
             delete next.tossed;
             next.byId = indexOf(items, state.hidden);
             if (now && now !== 'all') void refreshAccess();
+            gone = null;
             if (accessEpoch !== epoch) {
               again = state.access === 'all' || state.access === 'limited';
               continue;
             }
           }
         }
+        // Round 4 re-read: the marks are taken as they are now, after the last wait, minus only what Photos said is
+        // gone. Built before the wait, a photo rescued meanwhile went back into the Bin (and to delete).
+        delete next.kept;
+        delete next.tossed;
+        if (gone?.size) {
+          const g = gone;
+          const kept = new Set([...state.kept].filter(id => !g.has(id)));
+          const tossed = state.tossed.filter(id => !g.has(id));
+          if (kept.size !== state.kept.size) next.kept = kept;
+          if (tossed.length !== state.tossed.length) next.tossed = tossed;
+        }
+        // A newer frame list arrived during the wait: the Bin is drawn from it, not from the one read before.
+        if (!next.hidden && state.hidden !== hidden) next.byId = indexOf(items, state.hidden);
         set({ ...next, loadFailed: false });
         if (next.hidden) saveHidden();
         if (next.kept || next.tossed) save();
