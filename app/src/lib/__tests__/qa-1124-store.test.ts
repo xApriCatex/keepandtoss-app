@@ -1,0 +1,185 @@
+/// <reference types="jest" />
+// Codex QA sweep 2026-11-24, store findings C2, H2, C4, H3, M1, M2: each test failed before its fix.
+const T0 = new Date(2026, 9, 5, 12).getTime();
+const mockFiles: Record<string, string> = {};
+const mockBroken = new Set<string>(); // a name (read), 'write:<name>' or 'secret:<key>' (keychain write)
+let mockReadGate: Promise<void> | null = null;
+const mockLib = {
+  access: 'all' as 'all' | 'limited' | 'denied',
+  items: ['a', 'b', 'c'],
+  frames: new Set<string>(['f1']), // spare burst frames still on the phone
+  shared: null as Set<string> | null, // with limited access: what is shared (null = everything)
+  onCheck: null as null | (() => void),
+};
+const mockItem = (id: string) => ({ id, time: T0, video: false, duration: null, screenshot: false });
+
+jest.mock('../library', () => ({
+  checkAccess: async () => mockLib.access,
+  askAccess: async () => mockLib.access,
+  loadItems: async () =>
+    mockLib.items.filter(id => mockLib.access !== 'limited' || !mockLib.shared || mockLib.shared.has(id)).map(mockItem),
+  deleteItems: async () => 'deleted',
+  onLibraryChange: () => () => {},
+  listId: (id: string) => id,
+  check: async (ids: readonly string[]) => {
+    await Promise.resolve();
+    mockLib.onCheck?.();
+    const m = new Map();
+    for (const id of ids) {
+      const frame = mockLib.frames.has(id);
+      if (!frame && !mockLib.items.includes(id)) continue;
+      if (mockLib.access === 'limited' && mockLib.shared && !mockLib.shared.has(id)) continue;
+      m.set(id, { id, fav: false, away: false, pick: false, frame, edited: false });
+    }
+    return m;
+  },
+  isFavorite: async () => false,
+  stillListed: async (l: { id: string }[]) => new Set(l.map(i => i.id)),
+}));
+jest.mock('../storage', () => ({
+  readText: async (n: string) => {
+    const v = mockFiles[n] ?? null;
+    if (mockReadGate) await mockReadGate;
+    if (mockBroken.has(n)) throw new Error('read failed');
+    return v;
+  },
+  writeText: async (n: string, t: string) => {
+    if (mockBroken.has(`write:${n}`)) throw new Error('disk full');
+    mockFiles[n] = t;
+  },
+  removeText: async (n: string) => {
+    for (const k of [n, `${n}.old`, `${n}.tmp`]) delete mockFiles[k];
+  },
+  readSecret: async (k: string) => mockFiles[`secret:${k}`] ?? null,
+  writeSecret: async (k: string, v: string) => {
+    if (mockBroken.has(`secret:${k}`)) throw new Error('keychain refused');
+    mockFiles[`secret:${k}`] = v;
+  },
+}));
+
+type Store = typeof import('../store');
+function fresh(): Store {
+  let s!: Store;
+  jest.isolateModules(() => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    s = require('../store');
+  });
+  return s;
+}
+async function boot(files: Record<string, string>, broken: string[] = []): Promise<Store> {
+  for (const k of Object.keys(mockFiles)) delete mockFiles[k];
+  mockBroken.clear();
+  for (const b of broken) mockBroken.add(b);
+  mockReadGate = null;
+  Object.assign(mockLib, { access: 'all', items: ['a', 'b', 'c'], frames: new Set(['f1']), shared: null, onCheck: null });
+  Object.assign(mockFiles, files);
+  const s = fresh();
+  await s.init();
+  return s;
+}
+const settle = () => new Promise(r => setTimeout(r, 20));
+const marks = (tossed: string[], deleted = 0) => JSON.stringify({ v: 1, kept: [], tossed, deleted });
+const frameFile = (time = T0) => JSON.stringify([{ ...mockItem('f1'), time }]);
+const diskTossed = () => (JSON.parse(mockFiles['marks.json']) as { tossed: string[] }).tossed;
+
+describe('C2: a saved burst frame keeps its decision', () => {
+  it('a failed read of hidden.json stops saving, so the frame’s mark is not erased; a later read brings it back', async () => {
+    const s = await boot({ 'marks.json': marks(['f1', 'a']), 'hidden.json': frameFile() }, ['hidden.json']);
+    await settle();
+    expect(s.getState().marksLocked).toBe(true);
+    expect(diskTossed()).toEqual(['f1', 'a']);
+    expect(mockFiles['hidden.json']).toBe(frameFile());
+    mockBroken.delete('hidden.json');
+    await s.retrySave();
+    await settle();
+    expect(s.getState().marksLocked).toBe(false);
+    expect(s.binIds()).toEqual(expect.arrayContaining(['f1', 'a']));
+    expect(diskTossed()).toEqual(expect.arrayContaining(['f1', 'a']));
+  });
+
+  it('a scan made with limited access does not replace the full frame index', async () => {
+    const s = await boot({ 'marks.json': marks(['f1']), 'hidden.json': frameFile() });
+    expect(s.binIds()).toEqual(['f1']);
+    mockLib.access = 'limited';
+    mockLib.shared = new Set(['a']);
+    await s.requestAccess();
+    s.setHidden([]); // the limited scan sees no frames
+    mockLib.access = 'all';
+    mockLib.shared = null;
+    await s.requestAccess();
+    await settle();
+    expect(s.binIds()).toEqual(['f1']);
+    expect(diskTossed()).toEqual(['f1']);
+  });
+});
+
+it('H2: with limited access the Bin shows only shared items and the saved marks stay', async () => {
+  const s = await boot({ 'marks.json': marks(['f1', 'a']), 'hidden.json': frameFile() });
+  expect(s.binIds()).toEqual(['f1', 'a']);
+  mockLib.access = 'limited';
+  mockLib.shared = new Set(['a']); // the burst is not shared
+  await s.requestAccess();
+  await settle();
+  expect(s.binIds()).toEqual(['a']);
+  expect(s.getState().tossed).toEqual(['f1', 'a']);
+  expect(diskTossed()).toEqual(['f1', 'a']);
+  // Sharing it again brings it back.
+  mockLib.shared = new Set(['a', 'f1']);
+  await s.reload();
+  expect(s.binIds()).toEqual(['f1', 'a']);
+});
+
+it('C4: a saved frame with an out-of-range date shows "No date" instead of crashing the Bin', async () => {
+  const s = await boot({ 'marks.json': marks(['f1']), 'hidden.json': frameFile(1e20) });
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { formatDate } = require('../sessions') as typeof import('../sessions');
+  expect(formatDate(1e20)).toBe('No date');
+  expect(formatDate(NaN)).toBe('No date');
+  const it = s.getState().byId.get('f1')!;
+  expect(() => formatDate(it.time)).not.toThrow();
+  expect(formatDate(it.time)).toBe('No date');
+  expect(s.binIds()).toEqual(['f1']);
+});
+
+it('H3: two taps on Try again while the saved file opens count the deletions once', async () => {
+  const s = await boot({ 'marks.json': marks([], 7) }, ['marks.json']);
+  expect(s.getState().marksLocked).toBe(true);
+  mockBroken.delete('marks.json');
+  let open!: () => void;
+  mockReadGate = new Promise<void>(r => (open = r));
+  const one = s.retrySave();
+  const two = s.retrySave();
+  open();
+  mockReadGate = null;
+  await Promise.all([one, two]);
+  await settle();
+  expect(s.getState().deleted).toBe(7);
+  expect(JSON.parse(mockFiles['marks.json']).deleted).toBe(7);
+});
+
+it('M1: a daily count the keychain refused is written on the retry, so a restart does not give the swipe back', async () => {
+  const s = await boot({}, ['secret:quota']);
+  expect(s.decide('a', 'keep', false)).toBeTruthy();
+  await settle();
+  expect(s.getState().saveFailed).toBe(true);
+  mockBroken.delete('secret:quota');
+  await s.retrySave();
+  await settle();
+  expect(s.getState().saveFailed).toBe(false);
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const quota = require('../quota') as typeof import('../quota');
+  expect(quota.left(quota.parse(mockFiles['secret:quota'] ?? null), new Date())).toBe(quota.FREE_PER_DAY - 1);
+});
+
+it('M2: a set charges by the entitlement in force when it commits, not when it started', async () => {
+  const s = await boot({});
+  let unlimited = true;
+  mockLib.onCheck = () => {
+    unlimited = false; // a refund lands while Photos is being asked
+  };
+  const r = await s.commitSet([{ id: 'a', kind: 'toss' }], () => unlimited);
+  expect(r && typeof r === 'object' && 'ids' in r && r.charged).toBeTruthy();
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { FREE_PER_DAY } = require('../quota') as typeof import('../quota');
+  expect(s.freeLeft()).toBe(FREE_PER_DAY - 1);
+});
