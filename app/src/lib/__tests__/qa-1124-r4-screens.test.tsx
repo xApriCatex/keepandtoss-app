@@ -191,6 +191,9 @@ async function draw(el: ReactElement) {
 
 afterEach(() => cleanup());
 
+// Drawing the swipe screen the first time (cold cache) can pass jest's 5 s default.
+jest.setTimeout(30000);
+
 // ---- round 4 (Codex re-read 3, reports/qa-sweep-2026-11-24-keepandtoss-reread3.md); each failed on b2d809c ----
 describe('H1 / 43br, round 4: leaving again outdates a pending answer; a swipe begun before never lands on a protected card', () => {
   function listen() {
