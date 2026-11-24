@@ -71,7 +71,7 @@ export default function Unlock() {
         {!unlimited && (
           <Text style={[styles.lead, { color: c.text }]}>
             {target ? `${targetCount}, ready to sort. ` : ''}
-            {price ? `${price}, once. No subscription.` : 'One-time purchase. No subscription.'}
+            {price && product === 'ready' ? `${price}, once. No subscription.` : 'One-time purchase. No subscription.'}
           </Text>
         )}
         {unlimited ? (
@@ -95,7 +95,7 @@ export default function Unlock() {
             <Text style={[styles.body, { color: c.muted, marginBottom: 16 }]}>
               Deleting is always free, with or without Unlimited.
             </Text>
-            {price ? (
+            {price && product === 'ready' ? (
               <Button label={`Get Unlimited · ${price}`} busy={busy} onPress={buy} />
             ) : product === 'failed' ? (
               <Button label="Try again" kind="secondary" onPress={loadPrice} hint="Asks the App Store for the price again" />

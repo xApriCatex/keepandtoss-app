@@ -72,30 +72,47 @@ export default function Swipe() {
   // H1, round 2 (rule 41c): from the moment the app leaves the front until Photos has answered again on return, the
   // cards are inactive: a photo made a favourite meanwhile cannot be tossed on the old answer.
   const [rechecking, setRechecking] = useState(false);
+  // Round 3: the same flag, set at once (a swipe already in flight reads it before the screen redraws).
+  const recheckRef = useRef(false);
   useEffect(() => {
     if (!frozen) return;
     let on = true;
-    const ask = () =>
-      protectedNow(frozen).then(
+    // Only the newest question's answer turns the cards back on (round 3): an answer to an older one (an earlier
+    // return to the app) still adds what it protects, but says nothing about photos changed since.
+    let asked = 0;
+    const hold = () => {
+      recheckRef.current = true;
+      setRechecking(true);
+    };
+    const ask = () => {
+      const me = ++asked;
+      return protectedNow(frozen).then(
         (s) => {
           if (!on) return;
-          setRechecking(false);
+          if (me === asked) {
+            recheckRef.current = false;
+            setRechecking(false);
+            setCheckFailed(false);
+          }
           const st = getState();
           const out = [...s].filter((id) => !st.kept.has(id) && !st.tossedSet.has(id));
-          setCheckFailed(false);
           setStale((was) => (was && out.every((id) => was.has(id)) ? was : new Set([...(was ?? []), ...out])));
         },
         // Photos could not be asked: the pile pauses until it can be.
         () => {
-          if (!on) return;
+          if (!on || me !== asked) return;
+          recheckRef.current = false;
           setRechecking(false);
           setCheckFailed(true);
         },
       );
+    };
     void ask();
+    // Inactive from the moment the app leaves the front, and on any return (even one with no "left" event before
+    // it), until the newest answer is in.
     const sub = AppState.addEventListener("change", (s) => {
+      hold();
       if (s === "active") void ask();
-      else setRechecking(true);
     });
     return () => {
       on = false;
@@ -183,7 +200,7 @@ export default function Swipe() {
   const onDecide = (id: string, kind: Decision) => {
     setFlying((f) => (f === id ? null : f));
     // A card already on its way when the cards went inactive: not decided, dealt back instead.
-    const r = recheck ? false : decide(id, kind, unlimited);
+    const r = recheck || (!!smartKind && recheckRef.current) ? false : decide(id, kind, unlimited);
     if (!r) {
       setBack({ id, kind });
       setDeal((n) => n + 1);

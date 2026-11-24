@@ -215,12 +215,16 @@ async function doReadQuota(): Promise<void> {
   }
   if (gen !== quotaGen) return; // a newer read has landed: this snapshot is older
   quotaGen++;
-  const stored = quota.parse(raw);
+  const now = new Date();
+  // A record that is there but cut off or damaged is not "nothing used today" (round 3, rule 43bn): today counts as
+  // used up (tomorrow starts fresh as usual), and the record is written over with that.
+  const damaged = !!raw && !quota.parse(raw);
+  const stored = damaged ? { day: quota.dayOf(now), used: quota.FREE_PER_DAY } : quota.parse(raw);
   const wasUnread = state.quotaUnread;
-  storedQuota = raw && stored ? JSON.stringify(stored) : null;
-  const merged = wasUnread ? quota.addSpent(stored, state.quota, new Date()) : stored;
+  storedQuota = raw && !damaged && stored ? JSON.stringify(stored) : null;
+  const merged = wasUnread ? quota.addSpent(stored, state.quota, now) : stored;
   set({ quota: merged, quotaUnread: false });
-  if (wasUnread) save();
+  if (wasUnread || damaged) save();
 }
 // Set by Start over until the emptied marks are on disk: a read of the old file (one that was locked, or one already
 // running when Start over was tapped) must not bring the forgotten choices back.
@@ -243,20 +247,29 @@ function save() {
       const writeHidden = canWriteHidden();
       const writeMarks = canWriteMarks();
       if (!writeHidden && !writeMarks) break;
+      // One snapshot for the whole pass, taken before any write (round 3, rule 43bp): the index, the marks and the
+      // daily count on disk always come from the same moment, so a frame tossed while the index was being written
+      // never reaches the marks file without its index entry.
       const q = state.quota ? JSON.stringify(state.quota) : null;
+      const hiddenText = writeHidden ? JSON.stringify([...state.hidden.values()]) : '';
+      const marksText = writeMarks
+        ? JSON.stringify({ v: 1, kept: [...state.kept], tossed: state.tossed, deleted: state.deleted })
+        : '';
       const afterReset = resetPending;
-      try {
-        if (writeHidden) {
-          hiddenDirty = false;
-          try {
-            await writeText(HIDDEN_FILE, JSON.stringify([...state.hidden.values()]));
-          } catch (e) {
-            hiddenDirty = true;
-            throw e;
-          }
+      let failed = false;
+      if (writeHidden) {
+        hiddenDirty = false;
+        try {
+          await writeText(HIDDEN_FILE, hiddenText);
+        } catch {
+          hiddenDirty = true;
+          failed = true;
         }
-        if (writeMarks) {
-          await writeText(MARKS_FILE, JSON.stringify({ v: 1, kept: [...state.kept], tossed: state.tossed, deleted: state.deleted }));
+      }
+      // Each file on its own (round 3): an index that could not be written never stops the ordinary choices.
+      if (writeMarks) {
+        try {
+          await writeText(MARKS_FILE, marksText);
           if (afterReset) resetPending = false;
           // Remembered as stored only once the keychain took it: a refused write is tried again with the next save
           // (M1, 2026-11-24: marking it stored first gave the swipe back after a restart).
@@ -264,12 +277,15 @@ function save() {
             await writeSecret(QUOTA_KEY, q);
             storedQuota = q;
           }
+        } catch {
+          failed = true;
         }
-        if (state.saveFailed && !pending) set({ saveFailed: false });
-      } catch {
+      }
+      if (failed) {
         if (!state.saveFailed) set({ saveFailed: true });
         break;
       }
+      if (state.saveFailed && !pending) set({ saveFailed: false });
     }
     writing = null;
   })();
@@ -318,12 +334,14 @@ async function readHidden(): Promise<void> {
     list = undefined;
   }
   if (hiddenRead) return; // a full-access scan listed every frame meanwhile: this older copy is not needed
-  if (!Array.isArray(list)) {
+  // A row that is not a whole frame (a missing field) means the file is damaged too (round 3): dropping the row would
+  // drop that frame's decision.
+  if (!Array.isArray(list) || !list.every(validItem)) {
     if (!state.hiddenLocked) set({ hiddenLocked: true });
     return;
   }
   hiddenRead = true;
-  adoptHidden(list.filter(validItem));
+  adoptHidden(list);
   if (state.hiddenLocked) set({ hiddenLocked: false });
 }
 
@@ -383,7 +401,13 @@ async function readMarks(): Promise<boolean> {
   }
   const madeMeanwhile = state.kept.size > 0 || state.tossed.length > 0;
   if (found) {
-    const f = found.marks;
+    // Old burst-frame names are renamed before the merge (round 3), so a choice made here under the new name is newer
+    // than the file's choice under the old one, and wins.
+    const f = {
+      kept: new Set([...found.marks.kept].map(nameOf)),
+      tossed: [...new Set(found.marks.tossed.map(nameOf))],
+      deleted: found.marks.deleted,
+    };
     const memKept = state.kept;
     const memTossed = new Set(state.tossed);
     const kept = new Set([...f.kept].filter(id => !memTossed.has(id)));
@@ -456,8 +480,9 @@ async function refreshAccess() {
   if (access !== state.access) {
     // Access taken away in Settings: forget what we could see, so no stale photo stays on screen or can be sorted.
     if (access === 'all') set({ access });
-    // Limited now: no saved frame shows until Photos says it is shared (fails closed, H2 round 2).
-    else if (access === 'limited') hideAllFrames({ access });
+    // Limited now: nothing from the full list shows until the limited list and Photos' answer are in (fails closed,
+    // H2 rounds 2 and 3): neither a saved frame nor an ordinary photo that may not be shared.
+    else if (access === 'limited') hideAllFrames({ access, items: [] });
     // The saved frame index stays (C2): emptied here, the next full-access read would drop the frames' marks.
     else set({ access, items: [], byId: new Map() });
     if (access === 'all' || access === 'limited') void reload();
@@ -468,7 +493,7 @@ export async function requestAccess() {
   const access = await lib.askAccess().catch(() => 'denied' as const);
   // The person's answer is the newest word: it outranks every check begun while the prompt was open.
   accessLanded = ++accessReads;
-  if (access === 'limited' && state.access !== 'limited') hideAllFrames({ access });
+  if (access === 'limited' && state.access !== 'limited') hideAllFrames({ access, items: [] });
   else set({ access });
   if (access === 'all' || access === 'limited') await reload();
   return access;
@@ -534,11 +559,26 @@ export function reload(): Promise<void> {
         // With full access, a mark for a photo that no longer exists can go. With limited access the
         // photo may just be hidden from us, so the mark stays; and while the frame index is unread a frame's mark
         // looks like one for a gone photo, so it stays too (41a).
+        // Round 3 (rule 43bp): only a photo Photos itself says is gone loses its mark. A burst frame missing from the
+        // index (a damaged or older index, a scan cut short) is still on the phone, so its mark stays for the next
+        // scan to show it again. Photos could not be asked: nothing goes this time.
         if (state.access === 'all' && hiddenRead) {
-          const kept = new Set([...state.kept].filter(id => byId.has(id)));
-          const tossed = state.tossed.filter(id => byId.has(id));
-          if (kept.size !== state.kept.size) next.kept = kept;
-          if (tossed.length !== state.tossed.length) next.tossed = tossed;
+          const missing = [...new Set([...state.kept, ...state.tossed])].filter(id => !byId.has(id));
+          if (missing.length) {
+            const live = await check(missing, false).catch(() => undefined);
+            // Access changed or photos were deleted while asking: read again rather than prune on an old answer.
+            if (state.access !== 'all' || deletions !== before) {
+              again = state.access === 'all' || state.access === 'limited' || deletions !== before;
+              continue;
+            }
+            if (live !== undefined) {
+              const gone = new Set(live ? missing.filter(id => !live.has(id)) : missing);
+              const kept = new Set([...state.kept].filter(id => !gone.has(id)));
+              const tossed = state.tossed.filter(id => !gone.has(id));
+              if (kept.size !== state.kept.size) next.kept = kept;
+              if (tossed.length !== state.tossed.length) next.tossed = tossed;
+            }
+          }
         }
         set({ ...next, loadFailed: false });
         if (next.hidden) saveHidden();
@@ -728,9 +768,28 @@ export function binIds(s: State = state): string[] {
 /** Deletes everything in the bin in one go. iOS asks first. Returns how many went, 'cancelled' when the person said
  *  no to iOS, or 'failed' when iOS could not delete them. Nothing is deleted in either of the last two. */
 export async function emptyBin(): Promise<number | 'cancelled' | 'failed'> {
-  const ids = binIds();
+  let ids = binIds();
   if (!ids.length || state.deleting) return 0;
   set({ deleting: true });
+  // With limited access, Photos is asked again right before deleting (round 3, rule 43bo): the Bin may still show a
+  // photo taken out of the selection a moment ago. Only what Photos confirms now is sent; a burst frame needs Photos
+  // to say it is a frame, and with no way to ask none is sent.
+  if (state.access === 'limited') {
+    const live = await check(ids, false).catch(() => undefined);
+    if (live === undefined) {
+      set({ deleting: false });
+      return 'failed';
+    }
+    ids = ids.filter(id => {
+      if (!live) return !state.hidden.has(id);
+      const l = live.get(id);
+      return !!l && (!state.hidden.has(id) || (l.frame && !l.away));
+    });
+    if (!ids.length) {
+      set({ deleting: false });
+      return 0;
+    }
+  }
   // A delete that throws instead of answering counts as failed: the bin must never stay stuck on "deleting".
   const r = await lib.deleteItems(ids).catch(() => 'failed' as const);
   if (r === 'cancelled' || r === 'failed') {
@@ -772,13 +831,14 @@ const renamed = new Map<string, string>();
 /** Gives marks saved under a burst frame's old name its new one. True if any changed. Either name is accepted until
  *  both files are rewritten (rule 43bp): an upgrade cut off after the index was rewritten but before the marks still
  *  finds each frame's choice under its photo-list name. */
+function nameOf(id: string): string {
+  const r = renamed.get(id);
+  if (r) return r;
+  const l = listId(id);
+  return l !== id && state.hidden.has(l) ? l : id;
+}
 function renameMarks(): boolean {
-  const to = (id: string) => {
-    const r = renamed.get(id);
-    if (r) return r;
-    const l = listId(id);
-    return l !== id && state.hidden.has(l) ? l : id;
-  };
+  const to = nameOf;
   if (![...state.kept, ...state.tossed].some(id => to(id) !== id)) return false;
   const kept = new Set([...state.kept].map(to));
   set({ kept, tossed: [...new Set(state.tossed.map(to))].filter(id => !kept.has(id)) });
@@ -788,7 +848,7 @@ function renameMarks(): boolean {
 /** Every saved frame out of view until Photos has said which are shared (limited access fails closed, rule 43bo). */
 function hideAllFrames(next: Partial<State>) {
   unshared = new Set(state.hidden.keys());
-  set({ ...next, byId: indexOf(state.items, state.hidden) });
+  set({ ...next, byId: indexOf(next.items ?? state.items, state.hidden) });
 }
 
 function adoptHidden(list: Item[]) {
@@ -841,7 +901,9 @@ export function setHidden(list: readonly Item[]) {
   let hide: ReadonlySet<string> = new Set();
   if (state.access !== 'all') {
     hidden = new Map([...state.hidden, ...found]);
-    hide = new Set([...hidden.keys()].filter(id => !found.has(id)));
+    // Round 3 (rule 43bo): a scan may be older than the current selection (one made with full access, delivered
+    // now), so no frame shows until Photos has said it is shared; the reload below asks.
+    hide = new Set(hidden.keys());
   }
   const sameSet = (a: ReadonlySet<string> | ReadonlyMap<string, unknown>, b: ReadonlySet<string> | ReadonlyMap<string, unknown>) =>
     a.size === b.size && [...a.keys()].every(id => b.has(id));
@@ -852,17 +914,13 @@ export function setHidden(list: readonly Item[]) {
   unshared = hide;
   const byId = indexOf(state.items, hidden);
   const next: Partial<State> = { hidden, byId };
-  if (state.access === 'all') {
-    const dropped = [...state.hidden.keys()].filter(id => !byId.has(id));
-    if (dropped.length) {
-      const d = new Set(dropped);
-      next.kept = new Set([...state.kept].filter(id => !d.has(id)));
-      next.tossed = state.tossed.filter(id => !d.has(id));
-    }
-  }
+  // A scan never removes a mark itself (round 3): it may have been made with less access than now. The reload asks
+  // Photos, and only a photo Photos says is gone loses its mark.
+  const dropped = state.access === 'all' && [...state.hidden.keys()].some(id => !hidden.has(id));
   set(next);
   renameMarks();
   saveHidden();
+  if ((state.access === 'all' && dropped) || (state.access === 'limited' && hide.size)) void reload();
 }
 
 /** Forgets every keep/toss mark, including the copy of a damaged save kept aside (marks.unreadable.json): "start

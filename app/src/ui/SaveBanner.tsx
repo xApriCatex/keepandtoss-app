@@ -12,10 +12,11 @@ export const SAVE_FAILED = 'Couldn’t save your latest choices. Your iPhone may
 export const READ_LOCKED = 'Couldn’t open your saved choices, so nothing is saved over them. New choices are kept until they open.';
 export const QUOTA_UNREAD = 'Couldn’t read today’s free swipes, so free swipes are paused.';
 
-/** What the warning says, or null when nothing is blocked. A file that could not be read comes first: it is why
- *  nothing is written. */
+/** What the warning says, or null when nothing is blocked. A write that just failed comes first (round 3): a choice
+ *  made a moment ago is not on the phone, which no read lock explains. */
 export function saveMessage(s: State): string | null {
   if (!saveBlocked(s)) return null;
+  if (s.saveFailed) return SAVE_FAILED;
   if (s.marksLocked || s.hiddenLocked) return READ_LOCKED;
   if (s.quotaUnread) return QUOTA_UNREAD;
   return SAVE_FAILED;

@@ -16,7 +16,24 @@ export async function readText(name: string): Promise<string | null> {
 /** Writes a temporary file, moves the current file aside, swaps the new one in, then drops the old one. Whenever
  *  the app is stopped, either the main file or the ".old" copy is complete, and readText falls back to the copy.
  *  Throws when the write fails (a full phone, say), so the caller can keep the change and try again. */
-export async function writeText(name: string, text: string): Promise<void> {
+export function writeText(name: string, text: string): Promise<void> {
+  return inTurn(name, () => writeNow(name, text));
+}
+
+/** Writes and removals of one file run one at a time (round 3, N1): two overlapping saves shared one ".tmp" and
+ *  ".old", so the older one's failed move and cleanup could delete the newer save. */
+const turns = new Map<string, Promise<unknown>>();
+function inTurn<T>(name: string, job: () => Promise<T>): Promise<T> {
+  const run = (turns.get(name) ?? Promise.resolve()).then(job, job);
+  const tail = run.catch(() => {});
+  turns.set(name, tail);
+  void tail.then(() => {
+    if (turns.get(name) === tail) turns.delete(name);
+  });
+  return run;
+}
+
+async function writeNow(name: string, text: string): Promise<void> {
   const tmp = new File(Paths.document, `${name}.tmp`);
   if (tmp.exists) tmp.delete();
   tmp.create();
@@ -32,7 +49,11 @@ export async function writeText(name: string, text: string): Promise<void> {
 }
 
 /** Removes a file and its leftover copies. Missing files are fine. */
-export async function removeText(name: string): Promise<void> {
+export function removeText(name: string): Promise<void> {
+  return inTurn(name, () => removeNow(name));
+}
+
+async function removeNow(name: string): Promise<void> {
   // Rule 42w: each copy is tried on its own, so one that cannot go now does not keep the others; then the failure is
   // reported, so the caller can try again.
   let failed: unknown = null;

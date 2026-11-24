@@ -66,6 +66,9 @@ let owed: string | null = null;
 let paying: Promise<void> | null = null;
 let lastStamp = 0;
 let keyWritten: string | null = null;
+/** Backup writes run one at a time, in the order asked (round 3, N1): an older write that fails can never clean up
+ *  after a newer one that worked. */
+let backupChain: Promise<unknown> = Promise.resolve();
 
 type Saved = { v: '1' | '0'; n: number };
 /** A saved copy: "1@<stamp>" or "0@<stamp>"; a bare "1"/"0" (builds before round 2) has stamp 0. */
@@ -86,18 +89,26 @@ function remember(v: '1' | '0'): Promise<boolean> {
   lastStamp = Math.max(Date.now(), lastStamp + 1);
   const saved = `${v}@${lastStamp}`;
   owed = saved;
-  const file = (async () => {
+  const stamp = lastStamp;
+  const file = backupChain.then(async () => {
     try {
       await writeText(BACKUP, saved);
       return true;
     } catch {
-      // The old backup must not outlive this answer.
+      // A backup that says the opposite must not outlive this answer; one that already says the same is kept (C3
+      // round 3: a recheck confirming "bought" whose rewrite failed deleted the only good copy).
       try {
-        await removeText(BACKUP);
-      } catch {}
+        const there = parseSaved(await readText(BACKUP));
+        if (there && there.v !== v && there.n <= stamp) await removeText(BACKUP);
+      } catch {
+        try {
+          await removeText(BACKUP);
+        } catch {}
+      }
       return false;
     }
-  })();
+  });
+  backupChain = file;
   const key = payOwed().then(() => keyWritten === saved);
   return new Promise(resolve => {
     let left = 2;
@@ -250,25 +261,28 @@ export async function startUnlock() {
 }
 
 /** Fetches the price each time the paywall opens or the app returns (H4): the storefront or the price can change
- *  while the app is open. Overlapping calls share one fetch. A failed one clears the price (round 2): the buy button
- *  never carries a price the store may no longer charge. */
-let pricing: Promise<void> | null = null;
+ *  while the app is open. A failed one clears the price (round 2): the buy button never carries a price the store
+ *  may no longer charge. Round 3: every call starts a new fetch and the buy button is off ('loading') until it
+ *  answers; only the newest fetch's answer is used, so an older one (the old storefront) never lands last. */
+let priceGen = 0;
 let priceAsked = false;
 export function loadPrice(): Promise<void> {
   priceAsked = true;
-  if (!pricing) pricing = fetchPrice().finally(() => (pricing = null));
-  return pricing;
+  return fetchPrice(++priceGen);
 }
 
-async function fetchPrice() {
-  const failed = () => set({ product: 'failed', price: null });
-  if (!state.price) set({ product: 'loading' });
+async function fetchPrice(gen: number) {
+  const mine = () => gen === priceGen;
+  const failed = () => {
+    if (mine()) set({ product: 'failed', price: null });
+  };
+  set({ product: 'loading' });
   if (!(await connect()) || !iap) return failed();
   try {
     const found = ((await iap.fetchProducts({ skus: [SKU], type: 'in-app' })) ?? []) as { id: string; displayPrice: string }[];
     const p = found.find(f => f.id === SKU);
-    if (p) set({ price: p.displayPrice, product: 'ready' });
-    else failed();
+    if (!p) return failed();
+    if (mine()) set({ price: p.displayPrice, product: 'ready' });
   } catch {
     failed();
   }
