@@ -79,14 +79,14 @@ it.each([
   const u = load(setup, '1');
   await u.startUnlock();
   expect(u.isUnlimited()).toBe(true);
-  expect(mockSecrets.unlimited).toBe('1');
+  expect(mockSecrets.unlimited?.split('@')[0]).toBe('1');
 });
 
 it('a refund (StoreKit says not owned) locks again and remembers that', async () => {
   const u = load({ owned: false }, '1');
   await u.startUnlock();
   expect(u.isUnlimited()).toBe(false);
-  expect(mockSecrets.unlimited).toBe('0');
+  expect(mockSecrets.unlimited?.split('@')[0]).toBe('0');
 });
 
 it.each([
@@ -104,7 +104,7 @@ it('an old "0" in the cache never blocks someone StoreKit says owns it', async (
   const u = load({ owned: true }, '0');
   await u.startUnlock();
   expect(u.isUnlimited()).toBe(true);
-  expect(mockSecrets.unlimited).toBe('1');
+  expect(mockSecrets.unlimited?.split('@')[0]).toBe('1');
 });
 
 it('a purchase that fails or is cancelled gives nothing', async () => {
@@ -144,7 +144,7 @@ it('a check that started before a purchase does not undo it', async () => {
   answer(false); // the stale "not owned" from before the purchase
   await starting;
   expect(u.isUnlimited()).toBe(true);
-  expect(mockSecrets.unlimited).toBe('1');
+  expect(mockSecrets.unlimited?.split('@')[0]).toBe('1');
 });
 
 it('another app\'s purchase event does not unlock this one', async () => {
@@ -178,7 +178,7 @@ it('access is re-checked on return to the app once the App Store is reachable', 
   mockApp.active.forEach(f => f('active'));
   await new Promise(r => setTimeout(r, 0));
   expect(u.isUnlimited()).toBe(true);
-  expect(mockSecrets.unlimited).toBe('1');
+  expect(mockSecrets.unlimited?.split('@')[0]).toBe('1');
 });
 
 // Checklist 40x: a double tap on Get Unlimited opens Apple's sheet once; a double tap on Restore asks Apple once.
@@ -214,7 +214,7 @@ it('a slow "not owned" answer that arrives after a successful Restore does not l
   answerFirst(false);
   await launch;
   expect(u.isUnlimited()).toBe(true);
-  expect(mockSecrets.unlimited).toBe('1');
+  expect(mockSecrets.unlimited?.split('@')[0]).toBe('1');
 });
 
 // 42t: two ownership checks overlap (launch, then a return to the app); the older one finishes last.
@@ -262,5 +262,5 @@ it('42t: an older "not owned" answering first does not throw away a newer "owned
   await new Promise(r => setTimeout(r, 0));
   expect(answers).toBe(2);
   expect(u.isUnlimited()).toBe(true);
-  expect(mockSecrets.unlimited).toBe('1');
+  expect(mockSecrets.unlimited?.split('@')[0]).toBe('1');
 });

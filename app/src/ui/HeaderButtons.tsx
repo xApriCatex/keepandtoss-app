@@ -35,7 +35,9 @@ export function HomeButtons() {
         }
         hitSlop={10}
         style={styles.gear}
-        onPress={() => setView(next)}>
+        onPress={() => {
+          if (!forced) setView(next);
+        }}>
         <Icon name={next === 'list' ? 'list.bullet' : 'square.grid.2x2'} color={forced ? c.muted : c.text} />
       </Pressable>
       <SettingsButton />

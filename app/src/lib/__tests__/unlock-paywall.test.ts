@@ -194,13 +194,13 @@ it('only active purchases count (a refunded one is not listed as owned)', async 
   const u = load({ owned: true });
   await u.refresh();
   expect(u.isUnlimited()).toBe(true);
-  expect([...mockSecrets.values()]).toEqual(['1']);
+  expect([...mockSecrets.values()].map(v => v.split('@')[0])).toEqual(['1']);
   // Apple refunds it: the next check finds it gone, locks again and clears the cached note.
   mockKit.owned = false;
   await u.refresh();
   expect(u.isUnlimited()).toBe(false);
   expect(view(u).status).toBe('free');
-  expect([...mockSecrets.values()]).toEqual(['0']);
+  expect([...mockSecrets.values()].map(v => v.split('@')[0])).toEqual(['0']);
 });
 
 it('a refunded purchase stays locked after a restart (the cached note does not reopen it)', async () => {

@@ -44,6 +44,8 @@ export default function SetReview() {
   const quota = useStore(s => s.quota);
   const today = useStore(s => s.today);
   const access = useStore(s => s.access);
+  // Today's free count could not be read (rule 43bn): free sets wait, Unlimited carries on.
+  const paused = useStore(s => s.quotaUnread) && !unlimited;
   // Kept on an earlier visit: never suggested for the bin, and can't be ticked here.
   const kept = useStore(s => s.kept);
   const results = useResults(!!kind);
@@ -176,6 +178,7 @@ export default function SetReview() {
     const binned = history.reduce((t, h) => t + h.binned, 0);
     return (
       <View style={[styles.center, { backgroundColor: c.bg, paddingBottom: insets.bottom + 24 }]}>
+        <SaveBanner />
         <Text style={[styles.big, { color: c.text }]} accessibilityRole="header">
           {handled ? `${info.title}: all done` : `No ${info.title.toLowerCase()} left`}
         </Text>
@@ -239,11 +242,12 @@ export default function SetReview() {
           kind={bin.size ? 'danger' : 'primary'}
           hint={bin.size ? `Moves ${photos(bin.size)} to the bin, about ${aboutBytes(binBytes).replace(/^about /, '')}` : undefined}
           onPress={() => commit(current, bin)}
+          disabled={paused}
         />
         <View style={[styles.row, bigText && styles.stack]}>
           <Button label="Skip" kind="secondary" onPress={() => skip(current)} style={grow} />
           {bin.size > 0 && (
-            <Button label="Keep all" kind="secondary" onPress={() => commit(current, new Set())} style={grow} />
+            <Button label="Keep all" kind="secondary" onPress={() => commit(current, new Set())} style={grow} disabled={paused} />
           )}
           {history.length > 0 && (
             <Button label="Undo" kind="secondary" onPress={undo} style={grow} />
@@ -251,7 +255,7 @@ export default function SetReview() {
         </View>
         <Text style={[styles.free, { color: c.muted }]}>
           {bin.size ? `${aboutBytes(binBytes)} · ` : ''}
-          {free === null ? 'Unlimited' : `${free} free ${free === 1 ? 'decision' : 'decisions'} left today`}
+          {free === null ? 'Unlimited' : paused ? 'Free decisions are paused' : `${free} free ${free === 1 ? 'decision' : 'decisions'} left today`}
         </Text>
       </View>
   );
@@ -399,6 +403,7 @@ function Center({ title, body, onBack }: { title: string; body: string; onBack: 
   const c = useColors();
   return (
     <View style={[styles.center, { backgroundColor: c.bg }]}>
+      <SaveBanner />
       <Text style={[styles.big, { color: c.text }]} accessibilityRole="header">
         {title}
       </Text>

@@ -4,7 +4,7 @@ import type * as IAP from 'expo-iap';
 import { useSyncExternalStore } from 'react';
 import { AppState } from 'react-native';
 
-import { readSecret, readText, writeSecret, writeText } from './storage';
+import { readSecret, readText, removeText, writeSecret, writeText } from './storage';
 import { SKU, type RestoreResult, type UnlockState } from './unlock-common';
 
 export { PRIVACY, SITE, SKU, type RestoreResult, type UnlockState } from './unlock-common';
@@ -49,31 +49,70 @@ export function isUnlimited() {
   return state.status === 'owned';
 }
 
-function grant() {
+function grant(): Promise<boolean> {
   changes++;
   set({ status: 'owned', busy: false, error: null });
-  remember('1');
+  return remember('1');
 }
 
 // C3: the unlock is remembered in the keychain and, as a backup, in a small file, so a keychain that refuses the
 // write cannot lock a buyer out after an offline restart. A refused keychain write is owed and tried again: a few
 // times now, then on every return to the app.
+// Rule 43bq (round 2): each copy carries a stamp ("1@<n>", n always rising), and at launch the newer copy wins, so a
+// stale "bought" left in one copy (a refund whose backup write failed) can never outrank the newer "not bought" in the
+// other. A backup write that fails removes the old backup, so it cannot be trusted later either.
 const BACKUP = 'unlimited.txt';
-let owed: '1' | '0' | null = null;
+let owed: string | null = null;
 let paying: Promise<void> | null = null;
+let lastStamp = 0;
+let keyWritten: string | null = null;
 
-function remember(v: '1' | '0') {
-  owed = v;
-  void (async () => {
-    try {
-      await writeText(BACKUP, v);
-    } catch {}
-  })();
-  payOwed();
+type Saved = { v: '1' | '0'; n: number };
+/** A saved copy: "1@<stamp>" or "0@<stamp>"; a bare "1"/"0" (builds before round 2) has stamp 0. */
+export function parseSaved(raw: string | null): Saved | null {
+  const m = raw ? /^([01])(?:@(\d+))?$/.exec(raw.trim()) : null;
+  return m ? { v: m[1] as '1' | '0', n: m[2] ? Number(m[2]) : 0 } : null;
 }
 
-function payOwed() {
+/** Of the two copies, the newer; at the same stamp (two old bare copies) "bought" counts, as before. */
+export function newer(a: Saved | null, b: Saved | null): Saved | null {
+  if (!a || !b) return a ?? b;
+  if (a.n !== b.n) return a.n > b.n ? a : b;
+  return a.v === '1' ? a : b;
+}
+
+/** Saves the entitlement to both copies. True once at least one copy is on disk, false when neither could be. */
+function remember(v: '1' | '0'): Promise<boolean> {
+  lastStamp = Math.max(Date.now(), lastStamp + 1);
+  const saved = `${v}@${lastStamp}`;
+  owed = saved;
+  const file = (async () => {
+    try {
+      await writeText(BACKUP, saved);
+      return true;
+    } catch {
+      // The old backup must not outlive this answer.
+      try {
+        await removeText(BACKUP);
+      } catch {}
+      return false;
+    }
+  })();
+  const key = payOwed().then(() => keyWritten === saved);
+  return new Promise(resolve => {
+    let left = 2;
+    const done = (ok: boolean) => {
+      if (ok) resolve(true);
+      else if (--left === 0) resolve(false);
+    };
+    void file.then(done);
+    void key.then(done, () => done(false));
+  });
+}
+
+function payOwed(): Promise<void> {
   if (owed !== null && !paying) paying = writeOwed().finally(() => (paying = null));
+  return paying ?? Promise.resolve();
 }
 
 async function writeOwed() {
@@ -82,6 +121,7 @@ async function writeOwed() {
     const v = owed;
     try {
       await writeSecret(CACHE_KEY, v);
+      keyWritten = v;
       if (owed === v) owed = null;
     } catch {
       fails++;
@@ -125,11 +165,11 @@ export async function refresh() {
   if (yes !== null) answered = n;
   if (yes) {
     set({ status: 'owned', busy: false, error: null });
-    remember('1');
+    void remember('1');
   } else if (yes === false && state.status === 'owned') {
     // A refund or revoked family share removes it from the list: only then do we lock again.
     set({ status: 'free' });
-    remember('0');
+    void remember('0');
   } else if (state.status === 'checking') set({ status: 'free' });
 }
 
@@ -145,8 +185,10 @@ function listen(kit: typeof IAP): boolean {
   let bought: { remove(): void } | undefined;
   try {
     bought = kit.purchaseUpdatedListener(async p => {
-      if (p.productId !== SKU) return;
-      grant();
+        if (p.productId !== SKU) return;
+      // Finished only once the unlock is saved on the phone (C3, rule 43bq): a transaction left unfinished is handed
+      // over again by StoreKit at the next launch, so a buyer whose two saves both failed is not left without it.
+      if (!(await grant())) return;
       try {
         await kit.finishTransaction({ purchase: p, isConsumable: false });
       } catch {}
@@ -165,8 +207,8 @@ function listen(kit: typeof IAP): boolean {
     if (s !== 'active') return;
     payOwed();
     void refresh();
-    // H4: the price shown is the store's current one, refreshed on every return.
-    if (state.price) void loadPrice();
+    // H4: the price shown is the store's current one, refreshed on every return (also after a failed fetch).
+    if (priceAsked) void loadPrice();
   });
   return true;
 }
@@ -198,24 +240,28 @@ export async function startUnlock() {
   if (startedOnce) return;
   startedOnce = true;
   const [key, file] = await Promise.all([readSaved(() => readSecret(CACHE_KEY)), readSaved(() => readText(BACKUP))]);
-  // Either copy saying "bought" counts; StoreKit then confirms or takes it back.
-  if (key === '1' || file === '1') set({ status: 'owned' });
+  // The newer copy counts (rule 43bq); StoreKit then confirms or takes it back.
+  const k = parseSaved(key);
+  const f = parseSaved(file);
+  lastStamp = Math.max(lastStamp, k?.n ?? 0, f?.n ?? 0);
+  if (newer(k, f)?.v === '1') set({ status: 'owned' });
   await refresh();
   await loadPrice();
 }
 
 /** Fetches the price each time the paywall opens or the app returns (H4): the storefront or the price can change
- *  while the app is open. Overlapping calls share one fetch; a failed one keeps the price already shown. */
+ *  while the app is open. Overlapping calls share one fetch. A failed one clears the price (round 2): the buy button
+ *  never carries a price the store may no longer charge. */
 let pricing: Promise<void> | null = null;
+let priceAsked = false;
 export function loadPrice(): Promise<void> {
+  priceAsked = true;
   if (!pricing) pricing = fetchPrice().finally(() => (pricing = null));
   return pricing;
 }
 
 async function fetchPrice() {
-  const failed = () => {
-    if (!state.price) set({ product: 'failed' });
-  };
+  const failed = () => set({ product: 'failed', price: null });
   if (!state.price) set({ product: 'loading' });
   if (!(await connect()) || !iap) return failed();
   try {
@@ -271,7 +317,7 @@ async function doRestore(): Promise<RestoreResult> {
     }
     const yes = await owns();
     if (yes) {
-      grant();
+      void grant();
       return 'restored';
     }
     // Only say "none found" when Apple actually answered.

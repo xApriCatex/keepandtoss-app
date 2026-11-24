@@ -18,12 +18,14 @@ import {
 import { FREE_PER_DAY, left as quotaLeft } from "@/lib/quota";
 import { countOf, deck, progress, type Session } from "@/lib/sessions";
 import { useResults } from "@/lib/smartclear/results";
+import { useScan } from "@/lib/smartclear/scanner";
 import { kindOf, PILE_INFO, pileDeck } from "@/lib/smartclear/view";
 import {
   dayDate,
   decide,
   getState,
   protectedNow,
+  retrySave,
   unmark,
   useSessions,
   useStore,
@@ -67,6 +69,9 @@ export default function Swipe() {
   // photos for the bin. `asks` is bumped by Try again to ask once more.
   const [checkFailed, setCheckFailed] = useState(false);
   const [asks, setAsks] = useState(0);
+  // H1, round 2 (rule 41c): from the moment the app leaves the front until Photos has answered again on return, the
+  // cards are inactive: a photo made a favourite meanwhile cannot be tossed on the old answer.
+  const [rechecking, setRechecking] = useState(false);
   useEffect(() => {
     if (!frozen) return;
     let on = true;
@@ -74,6 +79,7 @@ export default function Swipe() {
       protectedNow(frozen).then(
         (s) => {
           if (!on) return;
+          setRechecking(false);
           const st = getState();
           const out = [...s].filter((id) => !st.kept.has(id) && !st.tossedSet.has(id));
           setCheckFailed(false);
@@ -81,12 +87,15 @@ export default function Swipe() {
         },
         // Photos could not be asked: the pile pauses until it can be.
         () => {
-          if (on) setCheckFailed(true);
+          if (!on) return;
+          setRechecking(false);
+          setCheckFailed(true);
         },
       );
     void ask();
     const sub = AppState.addEventListener("change", (s) => {
       if (s === "active") void ask();
+      else setRechecking(true);
     });
     return () => {
       on = false;
@@ -114,6 +123,8 @@ export default function Swipe() {
   const today = useStore((s) => s.today);
   const ready = useStore((s) => s.ready);
   const deleted = useStore((s) => s.deleted);
+  const quotaUnread = useStore((s) => s.quotaUnread);
+  const scanning = useScan((s) => s.status === "scanning");
   const { unlimited, price } = useUnlock();
   const top = useRef<CardHandle>(null);
   const [history, setHistory] = useState<
@@ -125,6 +136,8 @@ export default function Swipe() {
   const [stageH, setStageH] = useState(0);
   // "Later": cards sent to the back of this set for now. Nothing is marked and no free swipe is used.
   const [later, setLater] = useState<string[]>([]);
+  // Bumped when a decision is refused while the cards are inactive, so the card that flew off is dealt back.
+  const [deal, setDeal] = useState(0);
 
   useEffect(() => {
     if (session && !session.extra) setLast(session.key);
@@ -148,13 +161,17 @@ export default function Swipe() {
   // `today` moves on at midnight, so a capped screen opens up again by itself.
   const free = unlimited ? Infinity : quotaLeft(quota, dayDate(today));
   const capped = !unlimited && free <= 0 && left.length > 0;
+  // Today's free count could not be read (rule 43bn): free swipes pause, with Try again, until it can be.
+  const paused = !unlimited && quotaUnread && left.length > 0;
+  const recheck = !!smartKind && rechecking;
+  const inactive = capped || paused || recheck;
   const binList = tossed.filter((id) => byId.has(id));
   const bin = binList.length;
   const binCount = countOf(binList, byId);
   // Undo only offers decisions whose photos still exist (the bin may have been emptied since).
   const undoable = history.filter((h) => byId.has(h.id));
   const undoReady = undoable.length > 0 && !(flying && left.includes(flying));
-  const laterReady = left.length > 1 && !capped && flying !== left[0];
+  const laterReady = left.length > 1 && !inactive && flying !== left[0];
   const newcomer = kept.size + tossed.length + deleted < HINT_UNTIL;
 
   // The card fills the room left between the counter and the buttons (which grow with larger text).
@@ -165,8 +182,13 @@ export default function Swipe() {
 
   const onDecide = (id: string, kind: Decision) => {
     setFlying((f) => (f === id ? null : f));
-    const r = decide(id, kind, unlimited);
-    if (!r) return;
+    // A card already on its way when the cards went inactive: not decided, dealt back instead.
+    const r = recheck ? false : decide(id, kind, unlimited);
+    if (!r) {
+      setBack({ id, kind });
+      setDeal((n) => n + 1);
+      return;
+    }
     setBack(null);
     setHistory((h) => [
       ...h.slice(-(UNDO_DEPTH - 1)),
@@ -186,7 +208,9 @@ export default function Swipe() {
     setBack({ id: last.id, kind: last.kind });
   };
 
-  const press = (kind: Decision) => top.current?.fling(kind);
+  const press = (kind: Decision) => {
+    if (!inactive) top.current?.fling(kind);
+  };
 
   const putOff = () => {
     if (!laterReady) return;
@@ -201,6 +225,7 @@ export default function Swipe() {
     if (smartDeck === "unchecked")
       return (
         <View style={[styles.center, { backgroundColor: c.bg, paddingTop: headerH + 24 }]}>
+          <SaveBanner style={{ marginBottom: 20, alignSelf: "stretch" }} />
           <Text style={[styles.big, { color: c.text }]}>Couldn’t check these photos with Photos</Text>
           <Text style={[styles.body, { color: c.muted }]}>
             Nothing goes to the bin until Photos confirms none of them is a favourite or edited.
@@ -209,13 +234,17 @@ export default function Swipe() {
           <Button label="Back" kind="secondary" onPress={() => router.back()} style={{ marginTop: 12 }} />
         </View>
       );
-    if (!ready || smartDeck === "waiting") return <View style={{ flex: 1, backgroundColor: c.bg }} />;
+    // A Smart Clear pile that no longer exists (its last photo sorted, deleted or protected since): once the library
+    // is ready and no scan is running it says so, never a blank screen (round 2). Its photos would freeze it the moment they arrive.
+    const noPile = !!smartKind && ready && !scanning && smartIds === null;
+    if (!ready || (smartDeck === "waiting" && !noPile)) return <View style={{ flex: 1, backgroundColor: c.bg }} />;
     return (
       <View
         style={[styles.center, { backgroundColor: c.bg, paddingTop: headerH + 24 }]}
       >
+        <SaveBanner style={{ marginBottom: 20, alignSelf: "stretch" }} />
         <Text style={[styles.big, { color: c.text }]}>
-          These photos are gone.
+          {noPile ? "Nothing left here" : "These photos are gone."}
         </Text>
         <Button
           label="Back"
@@ -252,6 +281,8 @@ export default function Swipe() {
       >
         {capped ? (
           <Limit price={price} bin={bin} binCount={binCount} />
+        ) : paused ? (
+          <Paused />
         ) : left.length === 0 ? (
           <Finished
             bin={bin}
@@ -259,12 +290,16 @@ export default function Swipe() {
             onBack={() => router.back()}
           />
         ) : cardH <= 0 ? null : (
-          <View style={{ width: cardW, height: cardH }}>
+          <View
+            style={{ width: cardW, height: cardH }}
+            pointerEvents={recheck ? "none" : "auto"}
+            accessibilityState={{ disabled: recheck }}
+          >
             {left
               .slice(0, 3)
               .map((id, depth) => (
                 <SwipeCard
-                  key={id}
+                  key={`${id}:${deal}`}
                   ref={depth === 0 ? top : undefined}
                   item={byId.get(id)!}
                   depth={depth}
@@ -281,12 +316,12 @@ export default function Swipe() {
 
       <View style={styles.footer}>
         <SaveBanner />
-        {newcomer && !capped && left.length > 0 && (
+        {newcomer && !inactive && left.length > 0 && (
           <Text style={[styles.free, { color: c.text }]}>
             ← Swipe left to toss · Swipe right to keep →
           </Text>
         )}
-        {!unlimited && !capped && left.length > 0 && (
+        {!unlimited && !capped && !paused && left.length > 0 && (
           <Text style={[styles.free, { color: free <= 10 ? c.text : c.muted }]}>
             {free} of {FREE_PER_DAY} free swipes left today
           </Text>
@@ -296,7 +331,7 @@ export default function Swipe() {
             label="Toss"
             icon="xmark"
             color={c.toss}
-            disabled={capped || left.length === 0}
+            disabled={inactive || left.length === 0}
             onPress={() => press("toss")}
           />
           <Round
@@ -320,7 +355,7 @@ export default function Swipe() {
             label="Keep"
             icon="checkmark"
             color={c.keep}
-            disabled={capped || left.length === 0}
+            disabled={inactive || left.length === 0}
             onPress={() => press("keep")}
           />
         </View>
@@ -426,6 +461,26 @@ function Limit({
           style={{ marginTop: 10, alignSelf: "stretch" }}
         />
       )}
+    </ScrollView>
+  );
+}
+
+/** Today's free count could not be read: free swipes wait for it (rule 43bn). */
+function Paused() {
+  const c = useColors();
+  return (
+    <ScrollView
+      // no-header-inset: a panel inside the deck, which already sits below the header.
+      style={styles.panelScroll}
+      contentContainerStyle={[styles.panel, { backgroundColor: c.card }]}
+    >
+      <Text style={[styles.big, { color: c.text }]} accessibilityRole="header">
+        Free swipes are paused
+      </Text>
+      <Text style={[styles.body, { color: c.muted }]}>
+        Couldn’t read today’s free swipes. Your choices so far are kept.
+      </Text>
+      <Button label="Try again" onPress={() => retrySave()} style={{ marginTop: 20, alignSelf: "stretch" }} />
     </ScrollView>
   );
 }

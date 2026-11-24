@@ -101,7 +101,7 @@ describe('C3: a purchase whose keychain write failed stays Unlimited', () => {
     mockKit.owned = 'throw';
     for (const f of mockApp.active) f('active');
     await settle(100);
-    expect(mockSecrets.unlimited).toBe('1');
+    expect(mockSecrets.unlimited?.split('@')[0]).toBe('1');
   });
 
   it('a failed keychain write never throws out of the purchase listener', async () => {

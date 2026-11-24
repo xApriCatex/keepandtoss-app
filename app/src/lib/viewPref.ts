@@ -102,9 +102,11 @@ export function viewOf(chosen: View, fontScale: number): View {
 }
 
 /** The shown layout, for Home and its header switch alike, so VoiceOver reports what is on screen. */
+/** `forced` is true whenever large text fixes the layout, even when the saved choice is the list too (L1, round 2):
+ *  the switch is then off, so a tap can never change the saved choice behind a layout that does not move. */
 export function useShownView(): { view: View; chosen: View; forced: boolean } {
   const chosen = useView();
   const { fontScale } = useWindowDimensions();
   const view = viewOf(chosen, fontScale);
-  return { view, chosen, forced: view !== chosen };
+  return { view, chosen, forced: fontScale >= 1.35 };
 }

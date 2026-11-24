@@ -12,12 +12,13 @@ import { useAnnounce } from '@/ui/announce';
 import { pickAnchor, targetFor, withinWindow, type Anchor, type Placed } from '@/lib/place';
 import { onBeforeView, setShowSorted, useLast, useShowSorted, useShownView } from '@/lib/viewPref';
 import { countOf, progress, type Item, type Session } from '@/lib/sessions';
-import { dismissMarksNotice, reload, retrySave, useSessions, useStore } from '@/lib/store';
+import { dismissMarksNotice, reload, useSessions, useStore } from '@/lib/store';
 import { useScan } from '@/lib/smartclear/scanner';
 import { aboutBytes } from '@/lib/smartclear/size';
 import { useResults } from '@/lib/smartclear/results';
 import { Icon } from '@/ui/Icon';
 import { useColors } from '@/ui/theme';
+import { SaveBanner } from '@/ui/SaveBanner';
 import { Welcome } from '@/ui/Welcome';
 
 type Row =
@@ -56,13 +57,9 @@ function Sessions({ limited }: { limited: boolean }) {
   const bin = binList.length;
   const binCount = countOf(binList, byId);
   const loadFailed = useStore(s => s.loadFailed);
-  const saveFailed = useStore(s => s.saveFailed);
   const marksNotice = useStore(s => s.marksNotice);
-  const marksLocked = useStore(s => s.marksLocked);
   const lastKey = useLast();
-  useAnnounce('save', saveFailed && "Couldn’t save your latest choices. Your iPhone may be full.");
   useAnnounce('library', loadFailed && "Couldn’t refresh your photo library.");
-  useAnnounce('marks-locked', marksLocked && 'Couldn’t open your saved choices, so nothing is saved over them. New choices are kept until they open.');
   useAnnounce(
     'marks-notice',
     marksNotice &&
@@ -236,31 +233,7 @@ function Sessions({ limited }: { limited: boolean }) {
           collapsable={false}
           style={{ paddingHorizontal: PAD, width: '100%', maxWidth: 700 + PAD * 2, alignSelf: 'center', paddingBottom: bin ? barH + 16 : insets.bottom + 24 }}>
           <View style={{ gap: 12, paddingTop: 4 }}>
-            {marksLocked && (
-              <Pressable
-                onPress={() => retrySave()}
-                accessibilityRole="button"
-                accessibilityHint="Opens your saved choices again"
-                style={[styles.banner, { backgroundColor: c.banner }]}>
-                <Text style={[styles.bannerText, { color: c.text }]} accessibilityLiveRegion="polite">
-                  Couldn’t open your saved choices, so nothing is saved over them. New choices are kept until they
-                  open.{' '}
-                  <Text style={{ fontWeight: '700', textDecorationLine: 'underline' }}>Try again</Text>
-                </Text>
-              </Pressable>
-            )}
-            {saveFailed && (
-              <Pressable
-                onPress={() => retrySave()}
-                accessibilityRole="button"
-                accessibilityHint="Saves your choices again"
-                style={[styles.banner, { backgroundColor: c.banner }]}>
-                <Text style={[styles.bannerText, { color: c.text }]} accessibilityLiveRegion="polite">
-                  Couldn’t save your latest choices. Your iPhone may be full.{' '}
-                  <Text style={{ fontWeight: '700', textDecorationLine: 'underline' }}>Try again</Text>
-                </Text>
-              </Pressable>
-            )}
+            <SaveBanner />
             {marksNotice && (
               <Pressable
                 onPress={dismissMarksNotice}
