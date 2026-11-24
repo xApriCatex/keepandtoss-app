@@ -22,11 +22,6 @@ const mockCard = {
   },
 };
 const mockItem = (id: string) => ({ id, time: new Date(2026, 9, 5, 12).getTime(), video: false, duration: null, screenshot: false });
-function mockSet(next: Partial<State>) {
-  mockStore.state = { ...mockStore.state, ...next };
-  if (next.tossed) mockStore.state = { ...mockStore.state, tossedSet: new Set(next.tossed) };
-  mockStore.listeners.forEach(l => l());
-}
 
 jest.mock('../library', () => ({
   checkAccess: async () => 'all',
