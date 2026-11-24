@@ -132,10 +132,11 @@ describe('photo access', () => {
     await s.reload();
     expect(s.getState().tossed).toEqual(['p0']);
     expect(s.binIds()).toEqual([]); // hidden photos are never sent to delete
-    // Full access after a cold start: marks for photos that no longer exist are dropped.
+    // Full access after a cold start with no way to ask Photos (this mock): marks for photos missing from the list
+    // stay (rule 43bt, round 4: only Photos' own word removes one) but show nowhere and are never sent to delete.
     const t = await fresh({ access: 'all', items: [photo('p2')] }, { 'marks.json': JSON.stringify({ v: 1, kept: ['p1'], tossed: ['p0'], deleted: 0 }) });
-    expect(t.getState().tossed).toEqual([]);
-    expect(t.getState().kept.size).toBe(0);
+    expect(t.getState().tossed).toEqual(['p0']);
+    expect(t.binIds()).toEqual([]);
   });
 });
 

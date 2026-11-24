@@ -56,7 +56,8 @@ export function parse(raw: string | null): Quota | null {
   if (!raw) return null;
   try {
     const v = JSON.parse(raw);
-    if (typeof v?.day === 'string' && Number.isFinite(v?.used)) {
+    // Round 4 (rule 43bn): a made-up day or a negative count is damaged, not a fresh allowance.
+    if (typeof v?.day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v.day) && Number.isFinite(v?.used) && v.used >= 0) {
       const past: Record<string, number> = {};
       if (v.past && typeof v.past === 'object') {
         for (const [k, n] of Object.entries(v.past)) if (Number.isFinite(n)) past[k] = Math.max(0, Math.floor(n as number));

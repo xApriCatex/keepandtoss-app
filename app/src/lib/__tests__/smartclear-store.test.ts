@@ -116,11 +116,12 @@ it('hidden burst frames can be marked, binned and deleted, never appear in sessi
   expect(store.getState().tossedSet.has('b1')).toBe(true);
   expect(store.binIds()).toContain('b1');
   expect(JSON.parse(mockFiles['hidden.json']).map((i: Item) => i.id)).toEqual(['b1', 'b2']);
-  // The scanner no longer reports b2 (deleted in Photos): its mark goes once the reload has found it gone (round 3:
-  // never on the scan's word alone).
+  // The scanner no longer reports b2: neither its frame nor its mark goes on the scan's word (rules 43bt, round 4);
+  // this mock cannot ask Photos, so both stay.
   store.setHidden([frame('b1')]);
   await store.reload();
-  expect(store.getState().kept.has('b2')).toBe(false);
+  expect(store.getState().kept.has('b2')).toBe(true);
+  expect(store.getState().hidden.has('b2')).toBe(true);
   const before = store.binIds().length;
   mockLib.allow = true;
   const n = await store.emptyBin();

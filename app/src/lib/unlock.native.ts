@@ -97,14 +97,11 @@ function remember(v: '1' | '0'): Promise<boolean> {
     } catch {
       // A backup that says the opposite must not outlive this answer; one that already says the same is kept (C3
       // round 3: a recheck confirming "bought" whose rewrite failed deleted the only good copy).
+      // A copy that cannot be read is left alone (round 4): removing it could delete the only paid copy.
       try {
         const there = parseSaved(await readText(BACKUP));
         if (there && there.v !== v && there.n <= stamp) await removeText(BACKUP);
-      } catch {
-        try {
-          await removeText(BACKUP);
-        } catch {}
-      }
+      } catch {}
       return false;
     }
   });
@@ -141,13 +138,18 @@ async function writeOwed() {
   }
 }
 
-async function readSaved(read: () => Promise<string | null>): Promise<string | null> {
+/** undefined when the copy could not be read (round 4), so a launch can tell "nothing saved" from "unreadable". */
+async function readSaved(read: () => Promise<string | null>): Promise<string | null | undefined> {
   try {
     return await read();
   } catch {
-    return null;
+    return undefined;
   }
 }
+/** Both saved copies were read at launch and neither says "bought" (round 4). Until then a confirmed "not owned"
+ *  is written to both copies even when the app was not showing Unlimited: an unreadable old "bought" would otherwise
+ *  reopen Unlimited offline after a refund. */
+let savedFree = false;
 
 const NO_STORE = "Couldn't reach the App Store. Check your connection and try again.";
 
@@ -177,10 +179,12 @@ export async function refresh() {
   if (yes) {
     set({ status: 'owned', busy: false, error: null });
     void remember('1');
-  } else if (yes === false && state.status === 'owned') {
+  } else if (yes === false && (state.status === 'owned' || !savedFree)) {
     // A refund or revoked family share removes it from the list: only then do we lock again.
     set({ status: 'free' });
-    void remember('0');
+    void remember('0').then(ok => {
+      if (ok && n === answered) savedFree = true;
+    });
   } else if (state.status === 'checking') set({ status: 'free' });
 }
 
@@ -252,8 +256,9 @@ export async function startUnlock() {
   startedOnce = true;
   const [key, file] = await Promise.all([readSaved(() => readSecret(CACHE_KEY)), readSaved(() => readText(BACKUP))]);
   // The newer copy counts (rule 43bq); StoreKit then confirms or takes it back.
-  const k = parseSaved(key);
-  const f = parseSaved(file);
+  const k = parseSaved(key ?? null);
+  const f = parseSaved(file ?? null);
+  savedFree = key !== undefined && file !== undefined && k?.v !== '1' && f?.v !== '1';
   lastStamp = Math.max(lastStamp, k?.n ?? 0, f?.n ?? 0);
   if (newer(k, f)?.v === '1') set({ status: 'owned' });
   await refresh();
@@ -266,6 +271,9 @@ export async function startUnlock() {
  *  answers; only the newest fetch's answer is used, so an older one (the old storefront) never lands last. */
 let priceGen = 0;
 let priceAsked = false;
+/** A price fetch is out (round 4): buy() refuses until it answers, so a button kept on screen from before cannot buy
+ *  at a price the store may no longer charge. */
+let refetching = false;
 export function loadPrice(): Promise<void> {
   priceAsked = true;
   return fetchPrice(++priceGen);
@@ -277,19 +285,23 @@ async function fetchPrice(gen: number) {
     if (mine()) set({ product: 'failed', price: null });
   };
   set({ product: 'loading' });
-  if (!(await connect()) || !iap) return failed();
+  refetching = true;
   try {
+    if (!(await connect()) || !iap) return failed();
     const found = ((await iap.fetchProducts({ skus: [SKU], type: 'in-app' })) ?? []) as { id: string; displayPrice: string }[];
     const p = found.find(f => f.id === SKU);
     if (!p) return failed();
     if (mine()) set({ price: p.displayPrice, product: 'ready' });
   } catch {
     failed();
+  } finally {
+    if (mine()) refetching = false;
   }
 }
 
 export async function buy() {
-  if (state.busy) return;
+  // Round 4: no purchase while the price is being fetched again (a button kept from before could still call this).
+  if (state.busy || refetching) return;
   set({ busy: true, error: null });
   if (!(await connect()) || !iap) {
     set({ busy: false, error: NO_STORE });

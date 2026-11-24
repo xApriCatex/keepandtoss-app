@@ -89,6 +89,8 @@ describe('daily allowance', () => {
     expect(quota.parse(null)).toBeNull();
     expect(quota.parse('garbage')).toBeNull();
     expect(quota.parse('{"day":"2026-11-03","used":"x"}')).toBeNull();
-    expect(quota.parse('{"day":"2026-11-03","used":-4}')).toEqual({ day: '2026-11-03', used: 0 });
+    // Round 4 (rule 43bn): a negative count or a made-up day is damaged, never a fresh allowance.
+    expect(quota.parse('{"day":"2026-11-03","used":-4}')).toBeNull();
+    expect(quota.parse('{"day":"someday","used":99}')).toBeNull();
   });
 });

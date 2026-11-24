@@ -74,6 +74,9 @@ export default function Swipe() {
   const [rechecking, setRechecking] = useState(false);
   // Round 3: the same flag, set at once (a swipe already in flight reads it before the screen redraws).
   const recheckRef = useRef(false);
+  // Round 4: what the newest answer protects, and whether it failed, also set at once, for a swipe that started
+  // before the app left and finishes after the answer.
+  const blockedRef = useRef<{ failed: boolean; stale: Set<string> }>({ failed: false, stale: new Set() });
   useEffect(() => {
     if (!frozen) return;
     let on = true;
@@ -81,6 +84,8 @@ export default function Swipe() {
     // return to the app) still adds what it protects, but says nothing about photos changed since.
     let asked = 0;
     const hold = () => {
+      // Round 4: leaving the app also outdates a question still out, so its late answer cannot turn the cards on.
+      asked++;
       recheckRef.current = true;
       setRechecking(true);
     };
@@ -89,18 +94,21 @@ export default function Swipe() {
       return protectedNow(frozen).then(
         (s) => {
           if (!on) return;
+          const st = getState();
+          const out = [...s].filter((id) => !st.kept.has(id) && !st.tossedSet.has(id));
+          for (const id of out) blockedRef.current.stale.add(id);
           if (me === asked) {
+            blockedRef.current.failed = false;
             recheckRef.current = false;
             setRechecking(false);
             setCheckFailed(false);
           }
-          const st = getState();
-          const out = [...s].filter((id) => !st.kept.has(id) && !st.tossedSet.has(id));
           setStale((was) => (was && out.every((id) => was.has(id)) ? was : new Set([...(was ?? []), ...out])));
         },
         // Photos could not be asked: the pile pauses until it can be.
         () => {
           if (!on || me !== asked) return;
+          blockedRef.current.failed = true;
           recheckRef.current = false;
           setRechecking(false);
           setCheckFailed(true);
@@ -142,7 +150,9 @@ export default function Swipe() {
   const deleted = useStore((s) => s.deleted);
   const quotaUnread = useStore((s) => s.quotaUnread);
   const scanning = useScan((s) => s.status === "scanning");
-  const { unlimited, price } = useUnlock();
+  const { unlimited, price: shownPrice, product } = useUnlock();
+  // Round 4: a price being fetched again is not shown (the storefront may have changed).
+  const price = product === "ready" ? shownPrice : null;
   const top = useRef<CardHandle>(null);
   const [history, setHistory] = useState<
     { id: string; kind: Decision; charged: string | null }[]
@@ -200,7 +210,9 @@ export default function Swipe() {
   const onDecide = (id: string, kind: Decision) => {
     setFlying((f) => (f === id ? null : f));
     // A card already on its way when the cards went inactive: not decided, dealt back instead.
-    const r = recheck || (!!smartKind && recheckRef.current) ? false : decide(id, kind, unlimited);
+    const b = blockedRef.current;
+    const held = !!smartKind && (recheckRef.current || b.failed || b.stale.has(id));
+    const r = recheck || held ? false : decide(id, kind, unlimited);
     if (!r) {
       setBack({ id, kind });
       setDeal((n) => n + 1);
