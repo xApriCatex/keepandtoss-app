@@ -161,8 +161,9 @@ it('a scan cancelled by going to the background starts again on return; a second
   expect(mockNative.scans).toBe(1);
   expect(scanner.getScan().status).toBe('cancelled');
   expect(store.getState().hidden.has('ph://h1')).toBe(true);
-  // The demo's hidden frames are gone from the store: the native list replaced them.
-  expect(store.getState().hidden.size).toBe(1);
+  // Round 4 (rule 43bt): a scan only adds to the frame index; the demo's frames leave it only on Photos' word (this
+  // mock store cannot ask), never because a newer scan left them out.
+  expect(store.getState().hidden.size).toBeGreaterThan(1);
 
   mockNative.nextStatus = 'done';
   mockAppState.current = 'active';

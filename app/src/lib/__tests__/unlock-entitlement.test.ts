@@ -56,6 +56,10 @@ jest.mock('../storage', () => ({
   writeSecret: async (k: string, v: string) => {
     mockSecrets[k] = v;
   },
+  // The backup file of a fresh install: nothing there (round 4: an unreadable copy now counts as "may say bought").
+  readText: async () => null,
+  writeText: async () => {},
+  removeText: async () => {},
 }));
 
 type Unlock = typeof import('../unlock.native');
