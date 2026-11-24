@@ -244,19 +244,26 @@ describe('H2 / 43bo, round 3: limited access fails closed everywhere', () => {
 
 describe('late reads, round 3', () => {
   it('a late read of the marks under the old frame name never beats a newer choice under the new name', async () => {
-    const s = await boot({ 'marks.json': marks(['f1']), 'hidden.json': frameFile('ph://f1') }, ['marks.json'], {
-      ph: true,
-      frames: new Set(['ph://f1']),
-    });
-    await settle();
-    expect(s.getState().marksLocked).toBe(true);
-    expect(s.decide('ph://f1', 'keep', true)).toBeTruthy();
-    mockBroken.delete('marks.json');
-    await s.retrySave();
-    await settle();
-    expect(s.getState().kept.has('ph://f1')).toBe(true);
-    expect(s.getState().tossed).toEqual([]);
-    expect(disk()).toEqual(expect.objectContaining({ kept: ['ph://f1'], tossed: [] }));
+    for (const [saved, now, kind] of [
+      [marks([], ['f1']), 'tossed', 'toss'],
+      [marks(['f1']), 'kept', 'keep'],
+    ] as const) {
+      const s = await boot({ 'marks.json': saved, 'hidden.json': frameFile('ph://f1') }, ['marks.json'], {
+        ph: true,
+        frames: new Set(['ph://f1']),
+      });
+      await settle();
+      expect(s.getState().marksLocked).toBe(true);
+      expect(s.decide('ph://f1', kind, true)).toBeTruthy();
+      mockBroken.delete('marks.json');
+      await s.retrySave();
+      await settle();
+      const st = s.getState();
+      expect(st.kept.has('ph://f1')).toBe(now === 'kept');
+      expect(st.tossed.includes('ph://f1')).toBe(now === 'tossed');
+      expect(disk()[now]).toEqual(['ph://f1']);
+      expect(disk()[now === 'kept' ? 'tossed' : 'kept']).toEqual([]);
+    }
   });
 
   it('43bn: a damaged daily-count record counts today as used up, never a fresh 100', async () => {
