@@ -65,8 +65,7 @@ export function parse(raw: string | null): Quota | null {
   try {
     const v = JSON.parse(raw);
     // Round 4 (rule 43bn): a day or count this app would never write (a made-up or impossible day, a negative or
-    // fractional count) is damaged, not a fresh allowance. Past days stay cleaned as before (41p): a bad one is dropped,
-    // except a past entry claiming a day that is not real.
+    // fractional count) is damaged, not a fresh allowance. Past days stay cleaned as before (41p): a bad one is dropped.
     if (!realDay(v?.day) || !count(v?.used)) return null;
     const past: Record<string, number> = {};
     if (v.past && typeof v.past === 'object') {

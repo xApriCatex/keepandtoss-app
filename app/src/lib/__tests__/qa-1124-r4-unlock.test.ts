@@ -160,3 +160,20 @@ it('H4: a buy button kept on screen from before cannot buy while the price is be
   await u.buy();
   expect(mockKit.purchases).toBe(1);
 });
+
+// ---- Codex re-read 4; failed on d276be6 ----
+it('H4 re-read 4: a buy button kept from before cannot buy after the price fetch failed; the tap asks for the price', async () => {
+  const u = load();
+  await u.startUnlock();
+  mockKit.priceFails = true;
+  await u.loadPrice();
+  expect(u.useUnlock()).toMatchObject({ product: 'failed', price: null });
+  const before = mockKit.fetches;
+  mockKit.priceFails = false;
+  await u.buy();
+  expect(mockKit.purchases).toBe(0);
+  expect(mockKit.fetches).toBe(before + 1);
+  expect(u.useUnlock()).toMatchObject({ product: 'ready', price: '$4.99' });
+  await u.buy();
+  expect(mockKit.purchases).toBe(1);
+});

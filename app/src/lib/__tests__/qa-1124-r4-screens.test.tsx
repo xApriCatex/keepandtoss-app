@@ -282,3 +282,52 @@ it('H4 / 43bq, round 4: the free-limit panel shows no price while it is being fe
   expect(screen.getByText(/free swipes at midnight/)).toBeTruthy();
   expect(screen.queryByText(/£4\.99/)).toBeNull();
 });
+
+// ---- Codex re-read 4; each failed on d276be6 ----
+describe('re-read 4: the swipe screen', () => {
+  it('a kept photo Photos now protects cannot be brought back by Undo and tossed', async () => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const store = require('@/lib/store') as { decide: jest.Mock };
+    store.decide.mockClear();
+    const subs: ((s: string) => void)[] = [];
+    const spy = jest.spyOn(AppState, 'addEventListener').mockImplementation(((_t: string, fn: (s: string) => void) => {
+      subs.push(fn);
+      return { remove: () => {} };
+    }) as never);
+    mockParams.key = 'smart-blurry';
+    mockResults.piles = [{ kind: 'blurry', ids: ['a', 'b'] }];
+    const S = Swipe();
+    await draw(<S />);
+    await act(async () => {
+      fireEvent(screen.getByTestId('swipe-stage'), 'layout', { nativeEvent: { layout: { x: 0, y: 0, width: 400, height: 700 } } });
+    });
+    const finish = mockCard.onDecide!;
+    mockStore.state = { ...mockStore.state, kept: new Set(['a']) }; // A was kept, then favourited in Photos meanwhile
+    let answer!: (s: ReadonlySet<string>) => void;
+    mockStore.check = () => new Promise(r => (answer = r));
+    await act(async () => subs.forEach(f => f('background')));
+    await act(async () => subs.forEach(f => f('active')));
+    await act(async () => answer(new Set(['a'])));
+    mockStore.state = { ...mockStore.state, kept: new Set() }; // Undo
+    await act(async () => finish('a', 'toss'));
+    expect(store.decide).not.toHaveBeenCalled();
+    expect(screen.queryByText('card a')).toBeNull();
+    spy.mockRestore();
+  });
+
+  it('a swipe begun before a purchase uses Unlimited as it is now, not as last drawn', async () => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const store = require('@/lib/store') as { decide: jest.Mock };
+    store.decide.mockClear();
+    mockParams.key = '2026-10';
+    const S = Swipe();
+    await draw(<S />);
+    await act(async () => {
+      fireEvent(screen.getByTestId('swipe-stage'), 'layout', { nativeEvent: { layout: { x: 0, y: 0, width: 400, height: 700 } } });
+    });
+    const finish = mockCard.onDecide!;
+    mockUnlock.unlimited = true; // bought while the card was on its way; the screen has not redrawn
+    await act(async () => finish('a', 'toss'));
+    expect(store.decide).toHaveBeenCalledWith('a', 'toss', true);
+  });
+});

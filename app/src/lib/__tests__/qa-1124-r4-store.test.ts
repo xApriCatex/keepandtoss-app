@@ -17,6 +17,7 @@ const mockLib = {
   secretGate: null as Promise<void> | null,
   loadGate: null as Promise<void> | null,
   writeGate: null as Promise<void> | null, // holds the next write of hidden.json
+  accessGate: null as Promise<void> | null, // holds every access check
 };
 const mockItem = (id: string) => ({ id, time: T0, video: false, duration: null, screenshot: false });
 const mockCheck = async (ids: readonly string[]) => {
@@ -34,7 +35,10 @@ const mockCheck = async (ids: readonly string[]) => {
 };
 
 jest.mock('../library', () => ({
-  checkAccess: async () => mockLib.access,
+  checkAccess: async () => {
+    if (mockLib.accessGate) await mockLib.accessGate;
+    return mockLib.access;
+  },
   askAccess: async () => mockLib.access,
   loadItems: async () => {
     const list = mockLib.items.filter(id => mockLib.access !== 'limited' || !mockLib.shared || mockLib.shared.has(id)).map(mockItem);
@@ -111,6 +115,7 @@ async function boot(files: Record<string, string>, broken: string[] = [], lib: P
     secretGate: null,
     loadGate: null,
     writeGate: null,
+    accessGate: null,
     ...lib,
   });
   Object.assign(mockFiles, files);
@@ -315,5 +320,55 @@ describe('round 4 / 43bn: every kind of damaged daily count counts the day as us
     await settle();
     expect(s.getState().marksLocked).toBe(true);
     expect(JSON.parse(mockFiles['secret:quota'])).toEqual({ day: today, used: quota.FREE_PER_DAY });
+  });
+});
+
+// ---- Codex re-read 4 (reports/qa-sweep-2026-11-24-keepandtoss-reread4.md); each failed on d276be6 ----
+describe('re-read 4: the marks and the Bin are taken as they are after the last wait', () => {
+  it('a photo rescued while the reload waits for its access check stays out of the Bin and is never sent', async () => {
+    const s = await boot({ 'marks.json': marks(['a', 'b']) });
+    await settle();
+    expect(s.binIds()).toEqual(['a', 'b']);
+    mockLib.items = ['a', 'c']; // b deleted in Photos
+    const [held, open] = gate();
+    mockLib.accessGate = held;
+    const r = s.reload();
+    await settle();
+    s.rescue('a');
+    mockLib.accessGate = null;
+    open();
+    await r;
+    await settle();
+    expect(s.getState().kept.has('a')).toBe(true);
+    expect(s.binIds()).toEqual([]);
+    await s.emptyBin();
+    expect(mockCount.deleted).toEqual([]);
+  });
+
+  it('a frame scanned and tossed while the reload waits for its access check stays in the Bin', async () => {
+    const s = await boot({ 'marks.json': marks(['b']), 'hidden.json': frameFile() }, [], { frames: new Set(['f1', 'f2']) });
+    await settle();
+    mockLib.items = ['a', 'c']; // b deleted in Photos: the reload will remove its mark, after asking about access
+    const [held, open] = gate();
+    mockLib.accessGate = held;
+    const r = s.reload();
+    await settle();
+    s.setHidden([mockItem('f1'), mockItem('f2')]);
+    expect(s.decide('f2', 'toss', true)).toBeTruthy();
+    mockLib.accessGate = null;
+    open();
+    await r;
+    await settle();
+    expect(s.binIds()).toEqual(['f2']);
+  });
+});
+
+describe('re-read 4 / 43bn: a day or count this app would never write is damaged', () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const quota = require('../quota') as typeof import('../quota');
+  it('an impossible day or a fractional count', () => {
+    expect(quota.parse('{"day":"2026-02-30","used":99}')).toBeNull();
+    expect(quota.parse(`{"day":"${quota.dayOf(new Date())}","used":2.5}`)).toBeNull();
+    expect(quota.parse('{"day":"2026-02-28","used":99}')).toEqual({ day: '2026-02-28', used: 99 });
   });
 });
