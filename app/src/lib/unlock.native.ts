@@ -205,7 +205,7 @@ function listen(kit: typeof IAP): boolean {
   listening = true;
   AppState.addEventListener('change', s => {
     if (s !== 'active') return;
-    payOwed();
+    void payOwed();
     void refresh();
     // H4: the price shown is the store's current one, refreshed on every return (also after a failed fetch).
     if (priceAsked) void loadPrice();

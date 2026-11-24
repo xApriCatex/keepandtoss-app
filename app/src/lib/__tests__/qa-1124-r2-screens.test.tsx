@@ -117,7 +117,9 @@ jest.mock('@/ui/SwipeCard', () => {
   const { forwardRef } = require('react');
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { Text } = require('react-native');
-  return { SwipeCard: forwardRef(({ item }: { item: { id: string } }, _r: unknown) => <Text>card {item.id}</Text>) };
+  const SwipeCard = forwardRef(({ item }: { item: { id: string } }, _r: unknown) => <Text>card {item.id}</Text>);
+  SwipeCard.displayName = 'SwipeCard';
+  return { SwipeCard };
 });
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
