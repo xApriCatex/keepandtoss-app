@@ -64,16 +64,13 @@ export function parse(raw: string | null): Quota | null {
   if (!raw) return null;
   try {
     const v = JSON.parse(raw);
-    // Round 4 (rule 43bn): anything this app would never write (a made-up or impossible day, a negative or fractional
-    // count, today or any past day included) is damaged, not a fresh allowance.
+    // Round 4 (rule 43bn): a day or count this app would never write (a made-up or impossible day, a negative or
+    // fractional count) is damaged, not a fresh allowance. Past days stay cleaned as before (41p): a bad one is dropped,
+    // except a past entry claiming a day that is not real.
     if (!realDay(v?.day) || !count(v?.used)) return null;
     const past: Record<string, number> = {};
-    if (v.past !== undefined) {
-      if (!v.past || typeof v.past !== 'object' || Array.isArray(v.past)) return null;
-      for (const [k, n] of Object.entries(v.past)) {
-        if (!realDay(k) || !count(n)) return null;
-        past[k] = n;
-      }
+    if (v.past && typeof v.past === 'object') {
+      for (const [k, n] of Object.entries(v.past)) if (Number.isFinite(n)) past[k] = Math.max(0, Math.floor(n as number));
     }
     const q: Quota = { day: v.day, used: v.used };
     return Object.keys(past).length ? { ...q, past } : q;

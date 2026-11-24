@@ -299,17 +299,21 @@ async function fetchPrice(gen: number) {
   }
 }
 
+/** Read fresh (not narrowed by the checks at the top of buy): a fetch may start or fail while connecting. */
+const noPrice = () => refetching || (state.product as UnlockState['product']) === 'failed';
 export async function buy() {
   // Round 4: no purchase while the price is being fetched again (a button kept from before could still call this).
-  // Re-read 4: nor after a fetch that failed (no price is shown, so none can be agreed to).
-  if (state.busy || refetching || state.product === 'failed') return;
+  if (state.busy || refetching) return;
+  // Re-read 4: nor after a fetch that failed (no price is shown, so none can be agreed to): the tap asks for the
+  // price again instead, and the next tap buys at the price then on screen.
+  if (state.product === 'failed') return loadPrice();
   set({ busy: true, error: null });
   if (!(await connect()) || !iap) {
     set({ busy: false, error: NO_STORE });
     return;
   }
   // Rule 43l: the store may take a while to connect; never open the purchase sheet once the person has left the app.
-  if (AppState.currentState !== 'active' || refetching || state.product === 'failed') {
+  if (AppState.currentState !== 'active' || noPrice()) {
     set({ busy: false });
     return;
   }
