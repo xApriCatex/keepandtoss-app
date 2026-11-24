@@ -400,6 +400,7 @@ async function readMarks(): Promise<boolean> {
     notice = null;
   }
   const madeMeanwhile = state.kept.size > 0 || state.tossed.length > 0;
+  const renamedOnRead = !!found && [...found.marks.kept, ...found.marks.tossed].some(id => nameOf(id) !== id);
   if (found) {
     // Old burst-frame names are renamed before the merge (round 3), so a choice made here under the new name is newer
     // than the file's choice under the old one, and wins.
@@ -420,7 +421,7 @@ async function readMarks(): Promise<boolean> {
   const named = renameMarks();
   const wasLocked = state.marksLocked;
   set({ marksLocked: false, ...(notice ? { marksNotice: notice } : {}) });
-  if (wasLocked || named || madeMeanwhile || resetPending) save();
+  if (wasLocked || named || renamedOnRead || madeMeanwhile || resetPending) save();
   return true;
 }
 

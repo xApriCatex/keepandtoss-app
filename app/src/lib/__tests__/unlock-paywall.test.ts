@@ -102,11 +102,11 @@ it('the screen is told about every change until it stops listening', async () =>
   expect(calls).toBe(seen);
 });
 
-it('the price shows when the App Store answers; overlapping loads share one fetch (a later open fetches again, H4)', async () => {
+it('the price shows when the App Store answers; every open asks again (H4, round 3: the newest answer counts)', async () => {
   const u = load();
   await Promise.all([u.loadPrice(), u.loadPrice()]);
   expect(view(u)).toMatchObject({ price: '£4.99', product: 'ready' });
-  expect(mockKit.fetches).toBe(1);
+  expect(mockKit.fetches).toBe(2);
 });
 
 it.each([

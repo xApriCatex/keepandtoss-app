@@ -86,9 +86,9 @@ describe('starting up with odd saved data', () => {
     expect(s.getState().deleted).toBe(0);
   });
 
-  it('a corrupt free-swipe count gives the full allowance, never a crash or a negative', async () => {
+  it('a corrupt free-swipe count counts today as used up (round 3, 43bn), never a crash, a negative or a fresh 100', async () => {
     const s = await fresh({ items: many(3) }, { 'secret:quota': 'garbage' });
-    expect(s.freeLeft()).toBe(quota.FREE_PER_DAY);
+    expect(s.freeLeft()).toBe(0);
     const t = await fresh({ items: many(3) }, { 'secret:quota': JSON.stringify({ day: quota.dayOf(new Date()), used: 5000 }) });
     expect(t.freeLeft()).toBe(0);
   });
