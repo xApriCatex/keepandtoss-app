@@ -1,5 +1,5 @@
 /// <reference types="jest" />
-// Codex QA sweep 2026-11-24, screen findings C1, H1, H5, M3, L1: each test failed before its fix.
+// Codex QA sweep 2026-11-24, screen findings C1, H1, H5, M3, L1: each test failed before its fix (round 2 additions too).
 import { readdirSync, readFileSync, statSync } from 'fs';
 import { join } from 'path';
 
@@ -18,17 +18,15 @@ const storeImports = (s: string): string[] => {
   return m ? m[1].split(',').map(x => x.trim().replace(/^type\s+/, '')).filter(Boolean) : [];
 };
 
-describe('C1 / 40q: every screen that changes saved choices shows a failed save', () => {
-  it('the check finds a screen that saves without the banner, and passes one with it', () => {
-    const bad = "import { rescue, useStore } from '@/lib/store';\n<View />";
-    const good = "import { rescue } from '@/lib/store';\nimport { SaveBanner } from '@/ui/SaveBanner';\n<SaveBanner />";
-    expect(storeImports(bad).some(n => MUTATORS.includes(n)) && !/<SaveBanner\b/.test(bad)).toBe(true);
-    expect(storeImports(good).some(n => MUTATORS.includes(n)) && !/<SaveBanner\b/.test(good)).toBe(false);
-  });
+// Round 2 (rule 43bm): the warning itself is checked by drawing every screen and branch in every blocked state
+// (qa-1124-r2-screens.test.tsx). What stays here only makes sure a new screen that changes saved choices is drawn there.
+describe('C1 / 40q / 43bm: every screen that changes saved choices is drawn by the save-warning render test', () => {
+  const drawn = read('lib/__tests__/qa-1124-r2-screens.test.tsx');
   it.each(screens('app'))('%s', file => {
     const s = read(file);
     if (!storeImports(s).some(n => MUTATORS.includes(n))) return;
-    expect(/<SaveBanner\b/.test(s)).toBe(true);
+    const route = file.replace(/\\/g, '/').replace(/^app\//, '').replace(/\.tsx$/, '');
+    expect(drawn).toContain(`require('@/app/${route}')`);
   });
 });
 
@@ -91,4 +89,8 @@ it('H5: the paywall’s “in one go” promise names only piles that are decide
   const sentences = paywall.split(/[.'`]/).filter(x => /in one go/i.test(x));
   expect(sentences.length).toBeGreaterThan(0);
   for (const s of sentences) for (const w of words) expect(s.toLowerCase()).not.toContain(w);
+  // Round 2: the burst screen keeps the picked frame and shows each set, so the promise is to review a set in one go,
+  // never to bin it whole.
+  expect(paywall).not.toMatch(/Bin whole sets/i);
+  expect(paywall).toMatch(/Review each set of similar shots, copies and bursts in one go/);
 });

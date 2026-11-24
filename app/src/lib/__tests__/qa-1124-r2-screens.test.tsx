@@ -2,7 +2,7 @@
 // Codex QA re-read 2026-11-24, round 2: the screens themselves, rendered (C1, H1, H4, L1 and the missing pile).
 // Replaces the round-1 source check: each screen and branch is drawn with the store in every blocked state and
 // must show the one save warning (rule 43bm). Each test failed before its fix.
-import { act, fireEvent, render, screen } from '@testing-library/react-native';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react-native';
 import type { ReactElement } from 'react';
 import { AppState } from 'react-native';
 
@@ -174,6 +174,8 @@ async function draw(el: ReactElement) {
   });
 }
 
+afterEach(() => cleanup());
+
 const BLOCKS: [string, Partial<State>, string][] = [
   ['a failed save', { saveFailed: true }, SAVE_FAILED],
   ['unread choices', { marksLocked: true }, READ_LOCKED],
@@ -221,7 +223,7 @@ describe('43bm: every screen and branch shows the one save warning, whatever cou
 });
 
 describe('43bn: free decisions pause while today’s count is unread', () => {
-  it('the swipe screen offers no Toss or Keep, says why, and Unlimited carries on', async () => {
+  it('the swipe screen offers no Toss or Keep and says why', async () => {
     mockParams.key = '2026-10';
     mockSet({ quotaUnread: true });
     const S = Swipe();
@@ -229,8 +231,12 @@ describe('43bn: free decisions pause while today’s count is unread', () => {
     expect(screen.getByText('Free swipes are paused')).toBeTruthy();
     expect(screen.getByTestId('btn-toss').props.accessibilityState.disabled).toBe(true);
     expect(screen.getByTestId('btn-keep').props.accessibilityState.disabled).toBe(true);
-    screen.unmount();
+  });
+  it('Unlimited carries on while the count is unread', async () => {
+    mockParams.key = '2026-10';
+    mockSet({ quotaUnread: true });
     mockUnlock.unlimited = true;
+    const S = Swipe();
     await draw(<S />);
     expect(screen.queryByText('Free swipes are paused')).toBeNull();
     expect(screen.getByTestId('btn-toss').props.accessibilityState.disabled).toBeFalsy();
