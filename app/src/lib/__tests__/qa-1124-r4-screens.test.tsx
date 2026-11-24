@@ -331,3 +331,28 @@ describe('re-read 4: the swipe screen', () => {
     expect(store.decide).toHaveBeenCalledWith('a', 'toss', true);
   });
 });
+
+// ---- Codex round-5 read; failed on 27ea069 ----
+it('the pile count never moves back when Photos protects a photo already kept', async () => {
+  const subs: ((s: string) => void)[] = [];
+  const spy = jest.spyOn(AppState, 'addEventListener').mockImplementation(((_t: string, fn: (s: string) => void) => {
+    subs.push(fn);
+    return { remove: () => {} };
+  }) as never);
+  mockParams.key = 'smart-blurry';
+  mockResults.piles = [{ kind: 'blurry', ids: ['a', 'b', 'c'] }];
+  const S = Swipe();
+  await draw(<S />);
+  await act(async () => {
+    fireEvent(screen.getByTestId('swipe-stage'), 'layout', { nativeEvent: { layout: { x: 0, y: 0, width: 400, height: 700 } } });
+  });
+  mockStore.state = { ...mockStore.state, kept: new Set(['a']) };
+  let answer!: (s: ReadonlySet<string>) => void;
+  mockStore.check = () => new Promise(r => (answer = r));
+  await act(async () => subs.forEach(f => f('background')));
+  await act(async () => subs.forEach(f => f('active')));
+  expect(screen.getByText('2 of 3')).toBeTruthy();
+  await act(async () => answer(new Set(['a'])));
+  expect(screen.getByText('2 of 3')).toBeTruthy();
+  spy.mockRestore();
+});

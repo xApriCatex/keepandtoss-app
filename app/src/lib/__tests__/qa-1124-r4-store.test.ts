@@ -372,3 +372,23 @@ describe('re-read 4 / 43bn: a day or count this app would never write is damaged
     expect(quota.parse('{"day":"2026-02-28","used":99}')).toEqual({ day: '2026-02-28', used: 99 });
   });
 });
+
+// ---- Codex round-5 read (codex/runs/20261124-190206-codex-kt-round5-reread-2026-11-24.md); failed on 27ea069 ----
+it('a photo restored in Photos and rescued while the reload waits keeps its new Keep', async () => {
+  const s = await boot({ 'marks.json': marks(['a', 'b']) });
+  await settle();
+  mockLib.items = ['b', 'c']; // a looks deleted when Photos is asked
+  const [held, open] = gate();
+  mockLib.accessGate = held;
+  const r = s.reload();
+  await settle();
+  mockLib.items = ['a', 'b', 'c']; // restored from Recently Deleted
+  s.rescue('a');
+  mockLib.accessGate = null;
+  open();
+  await r;
+  await settle();
+  expect(s.getState().kept.has('a')).toBe(true);
+  expect(disk().kept).toContain('a');
+  expect(s.binIds()).toEqual(['b']);
+});

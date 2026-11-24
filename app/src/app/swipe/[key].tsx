@@ -65,6 +65,9 @@ export default function Swipe() {
   // The deck waits for the first answer (null until then), and Photos is asked again each time the app comes back
   // to the front. A photo already decided here stays as decided, so Undo and the count are not disturbed.
   const [stale, setStale] = useState<ReadonlySet<string> | null>(null);
+  // Protected photos already decided: they stay counted (the "2 of 3" never moves back) but can never be dealt again,
+  // so Undo cannot bring one back with Toss on.
+  const [locked, setLocked] = useState<ReadonlySet<string>>(() => new Set());
   // H1 (rule 41c): when Photos cannot be asked, the pile pauses with a Try again instead of offering unchecked
   // photos for the bin. `asks` is bumped by Try again to ask once more.
   const [checkFailed, setCheckFailed] = useState(false);
@@ -94,9 +97,14 @@ export default function Swipe() {
       return protectedNow(frozen).then(
         (s) => {
           if (!on) return;
-          // Re-read 4: a protected photo already decided leaves the pile too, so Undo cannot bring it back with Toss on.
-          const out = [...s];
-          for (const id of out) blockedRef.current.stale.add(id);
+          // Re-read 4: a protected photo already decided is locked too, so Undo cannot bring it back with Toss on.
+          // Only undecided ones leave the pile, so the count does not move back (round 5 re-read).
+          const st = getState();
+          const all = [...s];
+          const out = all.filter((id) => !st.kept.has(id) && !st.tossedSet.has(id));
+          for (const id of all) blockedRef.current.stale.add(id);
+          if (all.length > out.length)
+            setLocked((was) => (all.every((id) => was.has(id)) ? was : new Set([...was, ...all])));
           if (me === asked) {
             blockedRef.current.failed = false;
             recheckRef.current = false;
@@ -173,7 +181,7 @@ export default function Swipe() {
   const marks = useMemo(() => ({ kept, tossed: tossedSet }), [kept, tossedSet]);
   const ids = useMemo(() => session?.ids ?? [], [session]);
   const left = useMemo(() => {
-    const open = deck(ids, marks).filter((id) => byId.has(id));
+    const open = deck(ids, marks).filter((id) => byId.has(id) && !locked.has(id));
     if (!later.length) return open;
     const back = new Set(later);
     const here = new Set(open);
@@ -181,7 +189,7 @@ export default function Swipe() {
       ...open.filter((id) => !back.has(id)),
       ...later.filter((id) => here.has(id)),
     ];
-  }, [ids, marks, byId, later]);
+  }, [ids, marks, byId, later, locked]);
   const { done, total } = progress(ids, marks);
   // Computed from selected values, never by calling into the store or reading the clock here: the React Compiler
   // caches calls whose inputs don't change, which once froze this count and let free users swipe past the cap.

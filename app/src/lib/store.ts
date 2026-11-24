@@ -585,6 +585,8 @@ export function reload(): Promise<void> {
         const byId = indexOf(items, hidden);
         const next: Partial<State> = { items, byId };
         let gone: Set<string> | null = null;
+        // The marks as they were when Photos was asked: a mark made after the question is newer than its answer.
+        let asked: { kept: ReadonlySet<string>; tossed: ReadonlySet<string> } | null = null;
         if (hidden !== state.hidden) next.hidden = hidden;
         // With full access, a mark for a photo that no longer exists can go. With limited access the
         // photo may just be hidden from us, so the mark stays; and while the frame index is unread a frame's mark
@@ -596,6 +598,7 @@ export function reload(): Promise<void> {
           const missing = [...new Set([...state.kept, ...state.tossed])].filter(id => !byId.has(id));
           if (missing.length) {
             const hiddenAsked = state.hidden;
+            asked = { kept: state.kept, tossed: new Set(state.tossed) };
             const live = await check(missing, false).catch(() => undefined);
             // Access changed, photos were deleted or a newer frame list arrived while asking: read again rather than
             // prune (or write the index) on an old answer (round 4).
@@ -631,10 +634,13 @@ export function reload(): Promise<void> {
         // gone. Built before the wait, a photo rescued meanwhile went back into the Bin (and to delete).
         delete next.kept;
         delete next.tossed;
-        if (gone?.size) {
+        if (gone?.size && asked) {
+          // Only a mark that was already there when Photos answered goes: a photo restored and rescued meanwhile keeps
+          // its new Keep (round 5 re-read).
           const g = gone;
-          const kept = new Set([...state.kept].filter(id => !g.has(id)));
-          const tossed = state.tossed.filter(id => !g.has(id));
+          const a = asked;
+          const kept = new Set([...state.kept].filter(id => !(g.has(id) && a.kept.has(id))));
+          const tossed = state.tossed.filter(id => !(g.has(id) && a.tossed.has(id)));
           if (kept.size !== state.kept.size) next.kept = kept;
           if (tossed.length !== state.tossed.length) next.tossed = tossed;
         }
