@@ -237,7 +237,8 @@ function save() {
       pending = false;
       // Decided per file: a locked marks file stops only the marks; an unread index stops only the index.
       const writeHidden = hiddenDirty && hiddenRead;
-      const writeMarks = !state.marksLocked;
+      // Never before the saved choices are read (the empty start would replace them), except Start over's empty list.
+      const writeMarks = !state.marksLocked && (marksLoaded || resetPending);
       if (!writeHidden && !writeMarks) break;
       const q = state.quota ? JSON.stringify(state.quota) : null;
       const afterReset = resetPending;
@@ -377,6 +378,7 @@ async function readMarks(): Promise<boolean> {
     found = null;
     notice = null;
   }
+  const madeMeanwhile = state.kept.size > 0 || state.tossed.length > 0;
   if (found) {
     const f = found.marks;
     const memKept = state.kept;
@@ -391,7 +393,7 @@ async function readMarks(): Promise<boolean> {
   const named = renameMarks();
   const wasLocked = state.marksLocked;
   set({ marksLocked: false, ...(notice ? { marksNotice: notice } : {}) });
-  if (wasLocked || named) save();
+  if (wasLocked || named || madeMeanwhile || resetPending) save();
   return true;
 }
 

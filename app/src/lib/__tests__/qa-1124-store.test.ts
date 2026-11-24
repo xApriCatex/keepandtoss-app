@@ -86,16 +86,19 @@ const frameFile = (time = T0) => JSON.stringify([{ ...mockItem('f1'), time }]);
 const diskTossed = () => (JSON.parse(mockFiles['marks.json']) as { tossed: string[] }).tossed;
 
 describe('C2: a saved burst frame keeps its decision', () => {
-  it('a failed read of hidden.json stops saving, so the frame’s mark is not erased; a later read brings it back', async () => {
+  it('a failed read of hidden.json locks the index only, so the frame’s mark is not erased; a later read brings it back', async () => {
     const s = await boot({ 'marks.json': marks(['f1', 'a']), 'hidden.json': frameFile() }, ['hidden.json']);
     await settle();
-    expect(s.getState().marksLocked).toBe(true);
+    // Round 2: decided per file. The index is locked; the ordinary choices still save.
+    expect(s.getState().hiddenLocked).toBe(true);
+    expect(s.getState().marksLocked).toBe(false);
+    expect(s.saveBlocked(s.getState())).toBe(true);
     expect(diskTossed()).toEqual(['f1', 'a']);
     expect(mockFiles['hidden.json']).toBe(frameFile());
     mockBroken.delete('hidden.json');
     await s.retrySave();
     await settle();
-    expect(s.getState().marksLocked).toBe(false);
+    expect(s.getState().hiddenLocked).toBe(false);
     expect(s.binIds()).toEqual(expect.arrayContaining(['f1', 'a']));
     expect(diskTossed()).toEqual(expect.arrayContaining(['f1', 'a']));
   });
@@ -187,30 +190,33 @@ it('M2: a set charges by the entitlement in force when it commits, not when it s
   expect(s.freeLeft()).toBe(FREE_PER_DAY - 1);
 });
 
-it('40b: a keychain read that fails at start never resets the daily count; a later read merges, keeping the larger', async () => {
+it('40b/43bn: a keychain read that fails at start never resets the daily count; free decisions pause until it is read', async () => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const quota = require('../quota') as typeof import('../quota');
   const day = quota.dayOf(new Date());
   const saved = JSON.stringify({ day, used: 60 });
   const s = await boot({ 'secret:quota': saved }, ['read:secret:quota']);
-  expect(s.decide('a', 'keep', false)).toBeTruthy();
+  expect(s.getState().quotaUnread).toBe(true);
+  expect(s.decide('a', 'keep', false)).toBe(false);
+  expect(s.decide('a', 'keep', true)).toBeTruthy(); // Unlimited is not counted
   await settle();
   // The unread count is not written over the saved one.
   expect(mockFiles['secret:quota']).toBe(saved);
   mockBroken.delete('read:secret:quota');
   await s.retrySave();
   await settle();
+  expect(s.getState().quotaUnread).toBe(false);
   expect(quota.current(s.getState().quota, new Date()).used).toBe(60);
   expect(JSON.parse(mockFiles['secret:quota']).used).toBe(60);
 });
 
-it('40b: quota.merge keeps the larger count for every day', () => {
+it('43bn: quota.addSpent adds what was spent while unread to the stored count, every day', () => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const quota = require('../quota') as typeof import('../quota');
   const now = new Date(2026, 10, 24, 12);
-  const a = { day: '2026-11-24', used: 3, past: { '2026-11-23': 90 } };
-  const b = { day: '2026-11-24', used: 60, past: { '2026-11-23': 10, '2026-11-22': 5 } };
-  expect(quota.merge(a, b, now)).toEqual({ day: '2026-11-24', used: 60, past: { '2026-11-23': 90, '2026-11-22': 5 } });
-  expect(quota.merge(null, b, now)).toBe(b);
-  expect(quota.merge(a, null, now)).toBe(a);
+  const a = { day: '2026-11-24', used: 60, past: { '2026-11-23': 90 } };
+  const b = { day: '2026-11-24', used: 3, past: { '2026-11-23': 10, '2026-11-22': 5 } };
+  expect(quota.addSpent(a, b, now)).toEqual({ day: '2026-11-24', used: 63, past: { '2026-11-23': 100, '2026-11-22': 5 } });
+  expect(quota.addSpent(null, b, now)).toBe(b);
+  expect(quota.addSpent(a, null, now)).toBe(a);
 });
