@@ -229,16 +229,19 @@ let resets = 0; // counts Start overs, so a read that began before one is thrown
 /** The burst-frame index has changes not on disk yet. Written by the save loop, before the marks, so a frame's
  *  mark is never on disk without the frame in the index (C2, round 2). */
 let hiddenDirty = false;
+// Decided per file: a locked marks file stops only the marks; an unread index stops only the index. The marks are
+// never written before the saved ones are read (the empty start would replace them), except Start over's empty list.
+const canWriteHidden = () => hiddenDirty && hiddenRead;
+const canWriteMarks = () => !state.marksLocked && (marksLoaded || resetPending);
 function save() {
   pending = true;
-  if (writing) return;
+  // Checked before the loop starts: a loop that ended at once would clear `writing` before it was even set.
+  if (writing || (!canWriteHidden() && !canWriteMarks())) return;
   writing = (async () => {
     while (pending) {
       pending = false;
-      // Decided per file: a locked marks file stops only the marks; an unread index stops only the index.
-      const writeHidden = hiddenDirty && hiddenRead;
-      // Never before the saved choices are read (the empty start would replace them), except Start over's empty list.
-      const writeMarks = !state.marksLocked && (marksLoaded || resetPending);
+      const writeHidden = canWriteHidden();
+      const writeMarks = canWriteMarks();
       if (!writeHidden && !writeMarks) break;
       const q = state.quota ? JSON.stringify(state.quota) : null;
       const afterReset = resetPending;
