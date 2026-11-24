@@ -95,7 +95,8 @@ export function makeDateFmt(locale?: string) {
 export const dateFmt = makeDateFmt();
 
 export function formatDate(time: number): string {
-  if (!time) return 'No date';
+  // A saved date out of range (C4) would make the formatter throw and take the screen down.
+  if (!time || !Number.isFinite(new Date(time).getTime())) return 'No date';
   // The phone's own date order: "Oct 13, 2026" in the US, "13 Oct 2026" in the UK (rule 41o).
   return dateFmt.format(new Date(time));
 }

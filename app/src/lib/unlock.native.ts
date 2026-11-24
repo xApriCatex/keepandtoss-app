@@ -4,7 +4,7 @@ import type * as IAP from 'expo-iap';
 import { useSyncExternalStore } from 'react';
 import { AppState } from 'react-native';
 
-import { readSecret, writeSecret } from './storage';
+import { readSecret, readText, writeSecret, writeText } from './storage';
 import { SKU, type RestoreResult, type UnlockState } from './unlock-common';
 
 export { PRIVACY, SITE, SKU, type RestoreResult, type UnlockState } from './unlock-common';
@@ -52,7 +52,50 @@ export function isUnlimited() {
 function grant() {
   changes++;
   set({ status: 'owned', busy: false, error: null });
-  void writeSecret(CACHE_KEY, '1');
+  remember('1');
+}
+
+// C3: the unlock is remembered in the keychain and, as a backup, in a small file, so a keychain that refuses the
+// write cannot lock a buyer out after an offline restart. A refused keychain write is owed and tried again: a few
+// times now, then on every return to the app.
+const BACKUP = 'unlimited.txt';
+let owed: '1' | '0' | null = null;
+let paying: Promise<void> | null = null;
+
+function remember(v: '1' | '0') {
+  owed = v;
+  void (async () => {
+    try {
+      await writeText(BACKUP, v);
+    } catch {}
+  })();
+  payOwed();
+}
+
+function payOwed() {
+  if (owed !== null && !paying) paying = writeOwed().finally(() => (paying = null));
+}
+
+async function writeOwed() {
+  let fails = 0;
+  while (owed !== null && fails < 3) {
+    const v = owed;
+    try {
+      await writeSecret(CACHE_KEY, v);
+      if (owed === v) owed = null;
+    } catch {
+      fails++;
+      if (fails < 3) await new Promise(r => setTimeout(r, 250 * fails));
+    }
+  }
+}
+
+async function readSaved(read: () => Promise<string | null>): Promise<string | null> {
+  try {
+    return await read();
+  } catch {
+    return null;
+  }
 }
 
 const NO_STORE = "Couldn't reach the App Store. Check your connection and try again.";
@@ -82,11 +125,11 @@ export async function refresh() {
   if (yes !== null) answered = n;
   if (yes) {
     set({ status: 'owned', busy: false, error: null });
-    void writeSecret(CACHE_KEY, '1');
+    remember('1');
   } else if (yes === false && state.status === 'owned') {
     // A refund or revoked family share removes it from the list: only then do we lock again.
     set({ status: 'free' });
-    void writeSecret(CACHE_KEY, '0');
+    remember('0');
   } else if (state.status === 'checking') set({ status: 'free' });
 }
 
@@ -119,7 +162,11 @@ function listen(kit: typeof IAP): boolean {
   }
   listening = true;
   AppState.addEventListener('change', s => {
-    if (s === 'active') void refresh();
+    if (s !== 'active') return;
+    payOwed();
+    void refresh();
+    // H4: the price shown is the store's current one, refreshed on every return.
+    if (state.price) void loadPrice();
   });
   return true;
 }
@@ -150,24 +197,34 @@ let startedOnce = false;
 export async function startUnlock() {
   if (startedOnce) return;
   startedOnce = true;
-  if ((await readSecret(CACHE_KEY)) === '1') set({ status: 'owned' });
+  const [key, file] = await Promise.all([readSaved(() => readSecret(CACHE_KEY)), readSaved(() => readText(BACKUP))]);
+  // Either copy saying "bought" counts; StoreKit then confirms or takes it back.
+  if (key === '1' || file === '1') set({ status: 'owned' });
   await refresh();
   await loadPrice();
 }
 
-export async function loadPrice() {
-  if (state.price) return;
-  set({ product: 'loading' });
-  if (!(await connect()) || !iap) {
-    set({ product: 'failed' });
-    return;
-  }
+/** Fetches the price each time the paywall opens or the app returns (H4): the storefront or the price can change
+ *  while the app is open. Overlapping calls share one fetch; a failed one keeps the price already shown. */
+let pricing: Promise<void> | null = null;
+export function loadPrice(): Promise<void> {
+  if (!pricing) pricing = fetchPrice().finally(() => (pricing = null));
+  return pricing;
+}
+
+async function fetchPrice() {
+  const failed = () => {
+    if (!state.price) set({ product: 'failed' });
+  };
+  if (!state.price) set({ product: 'loading' });
+  if (!(await connect()) || !iap) return failed();
   try {
     const found = ((await iap.fetchProducts({ skus: [SKU], type: 'in-app' })) ?? []) as { id: string; displayPrice: string }[];
     const p = found.find(f => f.id === SKU);
-    set(p ? { price: p.displayPrice, product: 'ready' } : { product: 'failed' });
+    if (p) set({ price: p.displayPrice, product: 'ready' });
+    else failed();
   } catch {
-    set({ product: 'failed' });
+    failed();
   }
 }
 

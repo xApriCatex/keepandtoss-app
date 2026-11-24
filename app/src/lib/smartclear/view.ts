@@ -28,6 +28,21 @@ export const REASON_TEXT: Record<Reason, string> = {
   newest: 'Newest',
 };
 
+/** A Smart Clear swipe pile's cards (H1, rule 41c). `ids` is the pile as scanned, `stale` the photos Photos says
+ *  are now protected (null until it first answers), `failed` whether the last check could not reach Photos. The
+ *  pile waits for the first answer and pauses when Photos cannot be asked: an unchecked favourite must never be
+ *  offered for the bin. */
+export function pileDeck(
+  ids: readonly string[] | null,
+  stale: ReadonlySet<string> | null,
+  failed: boolean,
+): string[] | 'waiting' | 'unchecked' {
+  if (!ids) return 'waiting';
+  if (failed) return 'unchecked';
+  if (!stale) return 'waiting';
+  return ids.filter(id => !stale.has(id));
+}
+
 export const pileKey = (kind: PileKind) => `${SMART_PREFIX}${kind}`;
 export function kindOf(key: string | undefined): PileKind | null {
   if (!key?.startsWith(SMART_PREFIX)) return null;

@@ -11,6 +11,7 @@ import { emptyBin, rescue, useStore } from '@/lib/store';
 import { Button } from '@/ui/Button';
 import { useAnnounce } from '@/ui/announce';
 import { LookPhoto } from '@/ui/LookPhoto';
+import { SaveBanner } from '@/ui/SaveBanner';
 import { Thumb, useShown } from '@/ui/Thumb';
 import { haptic, useColors } from '@/ui/theme';
 
@@ -65,6 +66,7 @@ export default function Bin() {
             ? 'You can usually get them back from Recently Deleted in the Photos app for up to 30 days.'
             : 'Photos you toss wait here until you delete them.'}
         </Text>
+        <SaveBanner style={{ marginTop: 16, alignSelf: 'stretch' }} />
         <Button
           label="Done"
           kind="secondary"
@@ -109,6 +111,7 @@ export default function Bin() {
       <View
         onLayout={e => setBarH(e.nativeEvent.layout.height)}
         style={[styles.bar, { paddingBottom: insets.bottom + 12, backgroundColor: c.bg, borderTopColor: c.line }]}>
+        <SaveBanner style={{ marginBottom: 10 }} />
         {failed && (
           <Text style={[styles.fail, { color: c.muted }]} accessibilityLiveRegion="polite">
             Nothing was deleted. Tap Delete to try again.

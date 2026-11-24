@@ -10,7 +10,7 @@ import { homeSections, type HomeTile } from '@/lib/home';
 import { chooseMore, imageUri } from '@/lib/library';
 import { useAnnounce } from '@/ui/announce';
 import { pickAnchor, targetFor, withinWindow, type Anchor, type Placed } from '@/lib/place';
-import { onBeforeView, setShowSorted, useLast, useShowSorted, useView } from '@/lib/viewPref';
+import { onBeforeView, setShowSorted, useLast, useShowSorted, useShownView } from '@/lib/viewPref';
 import { countOf, progress, type Item, type Session } from '@/lib/sessions';
 import { dismissMarksNotice, reload, retrySave, useSessions, useStore } from '@/lib/store';
 import { useScan } from '@/lib/smartclear/scanner';
@@ -75,11 +75,11 @@ function Sessions({ limited }: { limited: boolean }) {
   const router = useRouter();
   const marks = { kept, tossed: tossedSet };
 
-  const chosen = useView();
   const showSorted = useShowSorted();
   const { width: screen, height: screenH, fontScale } = useWindowDimensions();
-  // At the accessibility text sizes two tiles side by side cannot fit their names: use the list.
-  const view = fontScale >= 1.35 ? 'list' : chosen;
+  // At the accessibility text sizes two tiles side by side cannot fit their names: the list is shown (the header
+  // switch reports the same, rule 40v).
+  const { view, chosen } = useShownView();
   const tileW = Math.floor((Math.min(screen, 700) - PAD * 2 - GAP) / 2);
 
   // Quick sorts, then the months under their year. A finished set leaves its place and waits, folded, in "Sorted"

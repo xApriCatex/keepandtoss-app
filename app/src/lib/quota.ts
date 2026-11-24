@@ -66,3 +66,11 @@ export function refundN(q: Quota | null, now: Date, n: number): Quota {
   const c = current(q, now);
   return { ...c, used: Math.max(0, c.used - Math.max(0, Math.floor(n))) };
 }
+
+/** The "this set needs more free swipes than are left" warning, worked out from the allowance now (M3, rule 43bc):
+ *  `need` is the size of the set that did not fit (null when none), `free` what is left today. Gone once Unlimited
+ *  is bought or midnight refills the day. */
+export function shortfall(need: number | null, unlimited: boolean, free: number): { need: number; left: number } | null {
+  if (need === null || unlimited || need <= free) return null;
+  return { need, left: free };
+}

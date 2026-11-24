@@ -18,26 +18,23 @@ import {
 import { FREE_PER_DAY, left as quotaLeft } from "@/lib/quota";
 import { countOf, deck, progress, type Session } from "@/lib/sessions";
 import { useResults } from "@/lib/smartclear/results";
-import { kindOf, PILE_INFO } from "@/lib/smartclear/view";
+import { kindOf, PILE_INFO, pileDeck } from "@/lib/smartclear/view";
 import {
   dayDate,
   decide,
   getState,
   protectedNow,
-  retrySave,
   unmark,
   useSessions,
   useStore,
 } from "@/lib/store";
 import { setLast } from "@/lib/viewPref";
-import { useAnnounce } from "@/ui/announce";
 import { useUnlock } from "@/lib/unlock";
 import { Button } from "@/ui/Button";
 import { Icon } from "@/ui/Icon";
+import { SaveBanner } from "@/ui/SaveBanner";
 import { SwipeCard, type CardHandle, type Decision } from "@/ui/SwipeCard";
 import { haptic, useColors } from "@/ui/theme";
-
-const NONE: ReadonlySet<string> = new Set();
 
 const UNDO_DEPTH = 50;
 /** The swipe-direction hint shows until someone has made this many decisions in all. */
@@ -66,6 +63,10 @@ export default function Swipe() {
   // The deck waits for the first answer (null until then), and Photos is asked again each time the app comes back
   // to the front. A photo already decided here stays as decided, so Undo and the count are not disturbed.
   const [stale, setStale] = useState<ReadonlySet<string> | null>(null);
+  // H1 (rule 41c): when Photos cannot be asked, the pile pauses with a Try again instead of offering unchecked
+  // photos for the bin. `asks` is bumped by Try again to ask once more.
+  const [checkFailed, setCheckFailed] = useState(false);
+  const [asks, setAsks] = useState(0);
   useEffect(() => {
     if (!frozen) return;
     let on = true;
@@ -75,11 +76,12 @@ export default function Swipe() {
           if (!on) return;
           const st = getState();
           const out = [...s].filter((id) => !st.kept.has(id) && !st.tossedSet.has(id));
+          setCheckFailed(false);
           setStale((was) => (was && out.every((id) => was.has(id)) ? was : new Set([...(was ?? []), ...out])));
         },
-        // Photos could not be asked: the pile stands as the scan left it.
+        // Photos could not be asked: the pile pauses until it can be.
         () => {
-          if (on) setStale((was) => was ?? NONE);
+          if (on) setCheckFailed(true);
         },
       );
     void ask();
@@ -90,20 +92,19 @@ export default function Swipe() {
       on = false;
       sub.remove();
     };
-  }, [frozen]);
+  }, [frozen, asks]);
+  const smartDeck = useMemo(
+    () => (smartKind ? pileDeck(smartIds, stale, checkFailed) : null),
+    [smartKind, smartIds, stale, checkFailed],
+  );
   const session = useMemo<Session | undefined>(
     () =>
       smartKind
-        ? smartIds && stale
-          ? {
-              key,
-              title: PILE_INFO[smartKind].title,
-              ids: smartIds.filter((id) => !stale.has(id)),
-              extra: true,
-            }
+        ? Array.isArray(smartDeck)
+          ? { key, title: PILE_INFO[smartKind].title, ids: smartDeck, extra: true }
           : undefined
         : months.find((s) => s.key === key),
-    [smartKind, smartIds, stale, months, key],
+    [smartKind, smartDeck, months, key],
   );
   const byId = useStore((s) => s.byId);
   const kept = useStore((s) => s.kept);
@@ -113,8 +114,6 @@ export default function Swipe() {
   const today = useStore((s) => s.today);
   const ready = useStore((s) => s.ready);
   const deleted = useStore((s) => s.deleted);
-  const saveFailed = useStore((s) => s.saveFailed);
-  useAnnounce("save", saveFailed && "Couldn’t save your latest choices. Your iPhone may be full.");
   const { unlimited, price } = useUnlock();
   const top = useRef<CardHandle>(null);
   const [history, setHistory] = useState<
@@ -199,7 +198,18 @@ export default function Swipe() {
 
   if (!session) {
     // Opened by a link before the library has loaded: wait quietly instead of saying the photos are gone.
-    if (!ready || (smartIds && !stale)) return <View style={{ flex: 1, backgroundColor: c.bg }} />;
+    if (smartDeck === "unchecked")
+      return (
+        <View style={[styles.center, { backgroundColor: c.bg, paddingTop: headerH + 24 }]}>
+          <Text style={[styles.big, { color: c.text }]}>Couldn’t check these photos with Photos</Text>
+          <Text style={[styles.body, { color: c.muted }]}>
+            Nothing goes to the bin until Photos confirms none of them is a favourite or edited.
+          </Text>
+          <Button label="Try again" onPress={() => setAsks((n) => n + 1)} style={{ marginTop: 20 }} />
+          <Button label="Back" kind="secondary" onPress={() => router.back()} style={{ marginTop: 12 }} />
+        </View>
+      );
+    if (!ready || smartDeck === "waiting") return <View style={{ flex: 1, backgroundColor: c.bg }} />;
     return (
       <View
         style={[styles.center, { backgroundColor: c.bg, paddingTop: headerH + 24 }]}
@@ -270,26 +280,7 @@ export default function Swipe() {
       </View>
 
       <View style={styles.footer}>
-        {saveFailed && (
-          <Pressable
-            onPress={() => retrySave()}
-            accessibilityRole="button"
-            accessibilityHint="Saves your choices again"
-            style={[styles.banner, { backgroundColor: c.banner }]}
-          >
-            <Text
-              style={[styles.bannerText, { color: c.text }]}
-              accessibilityLiveRegion="polite"
-            >
-              Couldn’t save your latest choices. Your iPhone may be full.{" "}
-              <Text
-                style={{ fontWeight: "700", textDecorationLine: "underline" }}
-              >
-                Try again
-              </Text>
-            </Text>
-          </Pressable>
-        )}
+        <SaveBanner />
         {newcomer && !capped && left.length > 0 && (
           <Text style={[styles.free, { color: c.text }]}>
             ← Swipe left to toss · Swipe right to keep →
@@ -522,8 +513,6 @@ const styles = StyleSheet.create({
   },
   roundWrap: { alignItems: "center", gap: 6, minWidth: 72 },
   roundSlot: { height: 72, justifyContent: "center" },
-  banner: { borderRadius: 14, padding: 12 },
-  bannerText: { fontSize: 15, lineHeight: 21, textAlign: "center" },
   round: { alignItems: "center", justifyContent: "center", borderWidth: 2 },
   roundLabel: { fontSize: 14, lineHeight: 19, fontWeight: "600" },
   panelScroll: { alignSelf: "stretch", flexGrow: 0 },

@@ -55,8 +55,7 @@ export async function readSecret(key: string): Promise<string | null> {
   }
 }
 
+/** Throws when the keychain refuses (C3, M1): the caller must know the value was not kept, so it can try again. */
 export async function writeSecret(key: string, value: string): Promise<void> {
-  try {
-    await SecureStore.setItemAsync(key, value);
-  } catch {}
+  await SecureStore.setItemAsync(key, value);
 }

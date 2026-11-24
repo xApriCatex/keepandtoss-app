@@ -14,7 +14,7 @@ const screens = (dir: string): string[] =>
 // Every store call that changes the saved choices; a screen making one must show when that save fails (40q).
 const MUTATORS = ['decide', 'rescue', 'decideMany', 'commitSet', 'unmark', 'unmarkMany', 'emptyBin', 'startOver'];
 const storeImports = (s: string): string[] => {
-  const m = /import\s*\{([^}]*)\}\s*from\s*'@\/lib\/store'/.exec(s);
+  const m = /import\s*\{([^}]*)\}\s*from\s*['"]@\/lib\/store['"]/.exec(s);
   return m ? m[1].split(',').map(x => x.trim().replace(/^type\s+/, '')).filter(Boolean) : [];
 };
 

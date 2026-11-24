@@ -9,6 +9,7 @@ import { chooseMore, openSettings } from '@/lib/library';
 import { startOver, useStore } from '@/lib/store';
 import { PRIVACY, restore, SITE, useUnlock } from '@/lib/unlock';
 import { Icon } from '@/ui/Icon';
+import { SaveBanner } from '@/ui/SaveBanner';
 import { useColors } from '@/ui/theme';
 
 export default function Settings() {
@@ -30,6 +31,7 @@ export default function Settings() {
 
   return (
     <ScrollView contentInsetAdjustmentBehavior="automatic" style={{ backgroundColor: c.bg }} contentContainerStyle={styles.wrap}>
+      <SaveBanner />
       <Group title="Unlimited">
         {unlimited ? (
           <Row label="Unlimited" value="Yours" />

@@ -12,13 +12,13 @@ import { aboutBytes, estimate } from '@/lib/smartclear/size';
 import type { Group, GroupKind, Scored } from '@/lib/smartclear/types';
 import { useResults } from '@/lib/smartclear/results';
 import { PILE_INFO, REASON_TEXT } from '@/lib/smartclear/view';
-import { left as quotaLeft } from '@/lib/quota';
-import { commitSet, dayDate, getState, retrySave, unmarkMany, useStore, type SetCommit } from '@/lib/store';
-import { useUnlock } from '@/lib/unlock';
+import { left as quotaLeft, shortfall } from '@/lib/quota';
+import { commitSet, dayDate, getState, unmarkMany, useStore, type SetCommit } from '@/lib/store';
+import { isUnlimited, useUnlock } from '@/lib/unlock';
 import { Button } from '@/ui/Button';
 import { Icon } from '@/ui/Icon';
-import { useAnnounce } from '@/ui/announce';
 import { LookPhoto } from '@/ui/LookPhoto';
+import { SaveBanner } from '@/ui/SaveBanner';
 import { Thumb, useShown } from '@/ui/Thumb';
 import { haptic, useColors } from '@/ui/theme';
 
@@ -46,7 +46,6 @@ export default function SetReview() {
   const access = useStore(s => s.access);
   // Kept on an earlier visit: never suggested for the bin, and can't be ticked here.
   const kept = useStore(s => s.kept);
-  const saveFailed = useStore(s => s.saveFailed);
   const results = useResults(!!kind);
   const scored = useScan(s => s.scored);
   const byScore = useMemo(() => new Map(scored.map(s => [s.id, s])), [scored]);
@@ -55,7 +54,11 @@ export default function SetReview() {
   const [skipped, setSkipped] = useState<ReadonlySet<string>>(new Set());
   const [picks, setPicks] = useState<ReadonlyMap<string, ReadonlySet<string>>>(new Map());
   const [history, setHistory] = useState<{ key: string; commit: SetCommit; binned: number }[]>([]);
-  const [short, setShort] = useState<{ need: number; left: number } | null>(null);
+  // M3 (rule 43bc): only the size of the set that did not fit is kept; the warning itself is worked out from the
+  // allowance now, so it goes once Unlimited is bought or midnight refills the day.
+  const [shortNeed, setShortNeed] = useState<number | null>(null);
+  const short = shortfall(shortNeed, unlimited, quotaLeft(quota, dayDate(today)));
+  const shortNow = short ? `${short.need}/${short.left}` : null;
   const [unchecked, setUnchecked] = useState(false);
   const committing = useRef(false);
   const [look, setLook] = useState<string | null>(null);
@@ -71,12 +74,10 @@ export default function SetReview() {
     if (currentKey) AccessibilityInfo.announceForAccessibility(`Set ${handled + 1} of ${handled + left}`);
   }, [currentKey, handled, left]);
   useEffect(() => {
-    if (short)
-      AccessibilityInfo.announceForAccessibility(
-        `This set needs ${short.need} free decisions; you have ${short.left} left today.`,
-      );
-  }, [short]);
-  useAnnounce('save', saveFailed && "Couldn’t save your latest choices. Your iPhone may be full.");
+    if (!shortNow) return;
+    const [need, left] = shortNow.split('/');
+    AccessibilityInfo.announceForAccessibility(`This set needs ${need} free decisions; you have ${left} left today.`);
+  }, [shortNow]);
 
   if (!kind) {
     return (
@@ -114,7 +115,7 @@ export default function SetReview() {
     if (next.has(id)) next.delete(id);
     else next.add(id);
     setPicks(new Map(picks).set(g.key, next));
-    setShort(null);
+    setShortNeed(null);
   };
 
   const commit = async (g: Group, chosen: ReadonlySet<string>) => {
@@ -127,7 +128,8 @@ export default function SetReview() {
     committing.current = true;
     let r: Awaited<ReturnType<typeof commitSet>>;
     try {
-      r = await commitSet(entries, unlimited);
+      // The entitlement is read when the set commits, after Photos answers (M2).
+      r = await commitSet(entries, isUnlimited);
     } finally {
       committing.current = false;
     }
@@ -141,11 +143,11 @@ export default function SetReview() {
     setUnchecked(false);
     if ('need' in r) {
       haptic.no();
-      setShort(r);
+      setShortNeed(r.need);
       return;
     }
     haptic.decide();
-    setShort(null);
+    setShortNeed(null);
     const binned = r.ids.filter(id => getState().tossedSet.has(id)).length;
     const commitRes = r;
     setHistory(h => [...h, { key: g.key, commit: commitRes, binned }]);
@@ -156,13 +158,13 @@ export default function SetReview() {
     if (!last) return;
     unmarkMany(last.commit);
     setHistory(history.slice(0, -1));
-    setShort(null);
+    setShortNeed(null);
     haptic.edge();
   };
 
   const skip = (g: Group) => {
     setSkipped(new Set(skipped).add(g.key));
-    setShort(null);
+    setShortNeed(null);
   };
 
   if (access !== 'all' && access !== 'limited') {
@@ -210,18 +212,7 @@ export default function SetReview() {
       <View
         onLayout={e => setBarH(bigText ? 0 : e.nativeEvent.layout.height)}
         style={[bigText ? styles.barFlow : styles.bar, { paddingBottom: insets.bottom + 12, backgroundColor: c.bg, borderTopColor: c.line }]}>
-        {saveFailed && (
-          <Pressable
-            onPress={() => retrySave()}
-            accessibilityRole="button"
-            accessibilityHint="Saves your choices again"
-            style={[styles.banner, { backgroundColor: c.banner }]}>
-            <Text style={[styles.bannerText, { color: c.text }]} accessibilityLiveRegion="polite">
-              Couldn’t save your latest choices. Your iPhone may be full.{' '}
-              <Text style={{ fontWeight: '700', textDecorationLine: 'underline' }}>Try again</Text>
-            </Text>
-          </Pressable>
-        )}
+        <SaveBanner />
         {unchecked && (
           <View style={[styles.banner, { backgroundColor: c.banner }]} accessibilityLiveRegion="polite">
             <Text style={[styles.bannerText, { color: c.text }]}>

@@ -1,5 +1,6 @@
 // Small things remembered between launches: how Home shows the months, and the set last being sorted.
 import { useSyncExternalStore } from 'react';
+import { useWindowDimensions } from 'react-native';
 
 import { readText, writeText } from './storage';
 
@@ -93,4 +94,17 @@ export function useShowSorted(): boolean {
     },
     () => showSorted,
   );
+}
+
+/** The layout Home really shows: large text always gets the list (rule 40v, L1), whatever was saved. */
+export function viewOf(chosen: View, fontScale: number): View {
+  return fontScale >= 1.35 ? 'list' : chosen;
+}
+
+/** The shown layout, for Home and its header switch alike, so VoiceOver reports what is on screen. */
+export function useShownView(): { view: View; chosen: View; forced: boolean } {
+  const chosen = useView();
+  const { fontScale } = useWindowDimensions();
+  const view = viewOf(chosen, fontScale);
+  return { view, chosen, forced: view !== chosen };
 }

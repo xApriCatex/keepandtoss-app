@@ -6,7 +6,7 @@ import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { countOf } from '@/lib/sessions';
 import { useStore } from '@/lib/store';
-import { setView, useView } from '@/lib/viewPref';
+import { setView, useShownView } from '@/lib/viewPref';
 
 import { Icon } from './Icon';
 import { useColors } from './theme';
@@ -14,20 +14,29 @@ import { useColors } from './theme';
 /** Home: switch between photo tiles and a list, then Settings. */
 export function HomeButtons() {
   const c = useColors();
-  const view = useView();
+  // L1 (rule 40v): the layout on screen, not the saved one; large text always shows the list, so the switch is off.
+  const { view, forced } = useShownView();
   const next = view === 'grid' ? 'list' : 'grid';
   return (
     <View style={styles.pair}>
       <Pressable
         accessibilityRole="button"
         accessibilityLabel="List view"
-        accessibilityState={{ selected: view === 'list' }}
+        accessibilityState={{ selected: view === 'list', disabled: forced }}
         aria-selected={view === 'list'}
-        accessibilityHint={next === 'list' ? 'Shows your sets as a list' : 'Shows your sets as photo tiles'}
+        aria-disabled={forced}
+        disabled={forced}
+        accessibilityHint={
+          forced
+            ? 'Large text always shows the list'
+            : next === 'list'
+              ? 'Shows your sets as a list'
+              : 'Shows your sets as photo tiles'
+        }
         hitSlop={10}
         style={styles.gear}
         onPress={() => setView(next)}>
-        <Icon name={next === 'list' ? 'list.bullet' : 'square.grid.2x2'} color={c.text} />
+        <Icon name={next === 'list' ? 'list.bullet' : 'square.grid.2x2'} color={forced ? c.muted : c.text} />
       </Pressable>
       <SettingsButton />
     </View>
