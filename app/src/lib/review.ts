@@ -9,10 +9,18 @@ const FILE = 'batches';
 const ASK_AT = new Set([2, 5]);
 
 let batches: number | null = null;
-async function count(): Promise<number> {
+/** The saved count, or null when it could not be read (rule 43ci): then nothing is written over it, and the next
+ *  emptying reads it again. Only a file that is truly missing counts as zero. */
+async function count(): Promise<number | null> {
   if (batches === null) {
-    const n = Number(await readText(FILE).catch(() => null));
-    batches = Number.isFinite(n) && n > 0 ? n : 0;
+    let raw: string | null;
+    try {
+      raw = await readText(FILE);
+    } catch {
+      return null;
+    }
+    const n = Number(raw);
+    batches = Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
   }
   return batches;
 }
@@ -21,7 +29,9 @@ let due = false;
 
 /** Call after the bin was emptied (a real, non-empty delete). Marks a rating as due on the 2nd and 5th time. */
 export async function noteEmptied(): Promise<void> {
-  const n = (await count()) + 1;
+  const known = await count();
+  if (known === null) return;
+  const n = known + 1;
   batches = n;
   writeText(FILE, String(n)).catch(() => {});
   if (ASK_AT.has(n)) due = true;

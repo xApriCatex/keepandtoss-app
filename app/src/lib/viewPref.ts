@@ -8,10 +8,13 @@ export type View = 'grid' | 'list';
 
 let view: View = 'grid';
 const listeners = new Set<() => void>();
+// Rule 43cc: a choice the person makes before the saved one is read wins; the late read changes nothing.
+let viewChosen = false;
+let sortedChosen = false;
 
 readText('view')
   .then(v => {
-    if (v === 'grid' || v === 'list') setView(v, false);
+    if ((v === 'grid' || v === 'list') && !viewChosen) setView(v, false);
   })
   .catch(() => {});
 
@@ -25,6 +28,7 @@ export function onBeforeView(fn: () => void): () => void {
 }
 
 export function setView(v: View, save = true) {
+  if (save) viewChosen = true;
   if (v === view) return;
   before.forEach(f => f());
   view = v;
@@ -75,11 +79,12 @@ const sortedListeners = new Set<() => void>();
 
 readText('showSorted')
   .then(v => {
-    if (v === '1') setShowSorted(true, false);
+    if (v === '1' && !sortedChosen) setShowSorted(true, false);
   })
   .catch(() => {});
 
 export function setShowSorted(v: boolean, save = true) {
+  if (save) sortedChosen = true;
   if (v === showSorted) return;
   showSorted = v;
   sortedListeners.forEach(l => l());

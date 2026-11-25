@@ -203,8 +203,11 @@ export default function Swipe() {
   const binList = tossed.filter((id) => byId.has(id));
   const bin = binList.length;
   const binCount = countOf(binList, byId);
-  // Undo only offers decisions whose photos still exist (the bin may have been emptied since).
-  const undoable = history.filter((h) => byId.has(h.id));
+  // Undo only offers decisions whose photos still exist (the bin may have been emptied since) and still carry that
+  // choice: one rescued from the bin since keeps its rescue (rule 43cg).
+  const undoable = history.filter(
+    (h) => byId.has(h.id) && (h.kind === 'keep' ? kept.has(h.id) : tossedSet.has(h.id)),
+  );
   const undoReady = undoable.length > 0 && !(flying && left.includes(flying));
   const laterReady = left.length > 1 && !inactive && flying !== left[0];
   const newcomer = kept.size + tossed.length + deleted < HINT_UNTIL;
@@ -240,7 +243,7 @@ export default function Swipe() {
   const undo = () => {
     if (!undoReady) return;
     const last = undoable[undoable.length - 1];
-    unmark(last.id, last.charged);
+    unmark(last.id, last.charged, last.kind);
     setHistory(undoable.slice(0, -1));
     setLater((l) => l.filter((x) => x !== last.id));
     setBack({ id: last.id, kind: last.kind });

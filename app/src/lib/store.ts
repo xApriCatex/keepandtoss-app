@@ -699,10 +699,14 @@ function noteFrames(ids: readonly string[]) {
   if (ids.some(id => state.hidden.has(id))) hiddenDirty = true;
 }
 
-/** Undo: the photo goes back into the pile. A free swipe is given back only if it was taken from today's allowance. */
-export function unmark(id: string, charged: string | null) {
-  const wasMarked = state.kept.has(id) || state.tossedSet.has(id);
-  if (!wasMarked) return;
+/** The photo still carries the choice that was recorded for it (rule 43cg): one rescued from the bin since is kept. */
+const stillMarked = (id: string, kind: SetEntry['kind']) => (kind === 'keep' ? state.kept : state.tossedSet).has(id);
+
+/** Undo: the photo goes back into the pile. A free swipe is given back only if it was taken from today's allowance.
+ *  Given the recorded choice, undo takes back only that choice: a newer one (a rescue from the bin) stays, unrefunded. */
+export function unmark(id: string, charged: string | null, kind?: SetEntry['kind']): boolean {
+  const wasMarked = kind ? stillMarked(id, kind) : state.kept.has(id) || state.tossedSet.has(id);
+  if (!wasMarked) return false;
   const kept = new Set(state.kept);
   kept.delete(id);
   set({ kept, tossed: state.tossed.filter(t => t !== id) });
@@ -712,10 +716,12 @@ export function unmark(id: string, charged: string | null) {
     set({ quota: q });
   }
   save();
+  return true;
 }
 
 export type SetEntry = { id: string; kind: 'keep' | 'toss' };
-export type SetCommit = { charged: string | null; ids: string[] };
+/** `toss`: the ids this set put in the bin (the rest it kept), so its undo takes back only those choices. */
+export type SetCommit = { charged: string | null; ids: string[]; toss?: string[] };
 
 /** Smart Clear: marks a whole set in one step. Only photos not yet marked are marked and charged (one each);
  *  ids are de-duplicated (first entry wins). Not enough free decisions left: nothing is marked, and the reply says
@@ -753,7 +759,7 @@ export function decideMany(
   set({ kept, tossed: [...state.tossed, ...toss] });
   noteFrames(fresh.map(e => e.id));
   save();
-  return { charged, ids: fresh.map(e => e.id) };
+  return { charged, ids: fresh.map(e => e.id), toss };
 }
 
 /** Of these photos, the ones Smart Clear must not offer for the bin as Photos has them right now: made a favourite,
@@ -803,7 +809,10 @@ export async function commitSet(
 /** Undo of a set: its photos go back, and what was charged today is given back. Photos already deleted from the
  *  phone stay deleted (and are not refunded). */
 export function unmarkMany(commit: SetCommit) {
-  const ids = commit.ids.filter(id => state.kept.has(id) || state.tossedSet.has(id));
+  const toss = commit.toss && new Set(commit.toss);
+  const ids = commit.ids.filter(id =>
+    toss ? stillMarked(id, toss.has(id) ? 'toss' : 'keep') : state.kept.has(id) || state.tossedSet.has(id),
+  );
   if (!ids.length || state.deleting) return;
   const drop = new Set(ids);
   const kept = new Set(state.kept);

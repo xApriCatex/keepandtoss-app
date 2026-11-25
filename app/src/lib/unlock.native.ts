@@ -163,7 +163,8 @@ const WAITING = 'Waiting for approval. Unlimited opens as soon as the purchase i
 // the date it was revoked: it never counts as owned.
 const live = (p: object) => !(p as { revocationDateIOS?: number | null }).revocationDateIOS;
 /** Rule 43cc: Ask to Buy. The request is with the family organiser; nothing unlocks until Apple reports the purchase. */
-const isPending = (code: unknown) => !!iap && (code === iap.ErrorCode.DeferredPayment || code === iap.ErrorCode.Pending);
+const isPending = (code: unknown) =>
+  !!iap && code != null && (code === iap.ErrorCode.DeferredPayment || code === iap.ErrorCode.Pending);
 function waiting() {
   if (state.status !== 'owned') set({ busy: false, error: WAITING });
 }
