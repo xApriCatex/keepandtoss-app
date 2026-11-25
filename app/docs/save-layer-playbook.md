@@ -66,3 +66,9 @@ of choices, measured by `extremes.test.ts`) or if a second process (a widget, a 
 - Every new command that changes a choice checks `frozen` (a Photos delete outstanding) and says why when it refuses.
 - A fix to a sequence an outside read found gets a test that fails on the code before the fix (run it on a worktree
   of the old commit), not only one that passes after.
+- Apply a platform's answer in the same command that receives it; follow-up lookups only narrow what stays hidden.
+- Anything Photos confirmed deleted goes in `b.gone` and every later read of saved choices filters it out.
+- A refund that cannot be saved is recorded in `b.refundOwed`; the save pass writes the choices with that Undo put
+  back (`marksHeld`) so other choices still reach the disk.
+- Frames kept out of view (`b.unshared`) leave it only on a positive answer that they exist.
+- Side jobs go through `side()`, which waits for the job before it only up to STALL_MS.

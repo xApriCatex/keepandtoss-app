@@ -97,8 +97,7 @@ it('main file and its copy both cut off: the bytes of both are kept aside (Mediu
   expect(s.getState().marksNotice).toBe('unreadable');
   s.decide('C', 'keep', true);
   await settle();
-  expect(mockDisk['marks.unreadable.json']).toContain('["A"');
-  expect(mockDisk['marks.unreadable.json']).toContain('["B"');
+  expect(s.asideCopies(mockDisk['marks.unreadable.json'])).toEqual(['{"v":1,"kept":["A"', '{"v":1,"kept":["B"']);
   expect(JSON.parse(mockDisk['marks.json']).kept).toEqual(['C']);
 });
 
@@ -112,8 +111,7 @@ it('both cut-off copies stay kept aside when the save after them fails half-way 
   mockFail.moveTo = '';
   s = await boot(); // only the first cut-off copy is left beside the main file now
   expect(s.getState().marksNotice).toBe('unreadable');
-  expect(mockDisk['marks.unreadable.json']).toContain('["A"');
-  expect(mockDisk['marks.unreadable.json']).toContain('["B"');
+  expect(s.asideCopies(mockDisk['marks.unreadable.json'])).toEqual(['{"v":1,"kept":["A"', '{"v":1,"kept":["B"']);
 });
 
 it('an empty main file with nothing beside it starts fresh and says so', async () => {
