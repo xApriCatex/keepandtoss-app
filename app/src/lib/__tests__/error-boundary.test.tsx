@@ -12,14 +12,16 @@ jest.mock('expo-splash-screen', () => ({
   },
 }));
 
+// Rule 43co: loaded at the top, never inside a test's time limit.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { ErrorBoundary } = require('@/ui/ErrorScreen') as typeof import('@/ui/ErrorScreen');
+
 it('the root layout hands crashes to the error screen', () => {
   const src = readFileSync(join(__dirname, '..', '..', 'app', '_layout.tsx'), 'utf8');
   expect(src).toMatch(/export \{ ErrorBoundary \} from '@\/ui\/ErrorScreen'/);
 });
 
 it('says what happened in plain words, hides the splash, and Try again retries', async () => {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const { ErrorBoundary } = require('@/ui/ErrorScreen') as typeof import('@/ui/ErrorScreen');
   const retry = jest.fn(async () => {});
   await render(<ErrorBoundary error={new Error('boom: undefined is not a function')} retry={retry} />);
   expect(screen.getByText(/Something went wrong/)).toBeTruthy();
