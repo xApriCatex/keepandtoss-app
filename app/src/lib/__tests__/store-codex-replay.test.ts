@@ -625,13 +625,13 @@ describe('re-read 2026-11-25', () => {
     expect(st().tossedSet.has('B')).toBe(true);
   });
 
-  it('a scan begun under Limited Access does not heal an unreadable index after full access returns (Medium)', async () => {
+  it('impossible by design: the frame index unreadable on its own (it is in the database). A scan begun under Limited Access, landing while the database is locked, heals nothing (Medium)', async () => {
     mockF.frames = new Set(['F1', 'F2']);
     await boot();
     void s.setHidden(frames());
     toss('F2');
     await settle();
-    mockF.lockedReads.add('hidden.json');
+    locked(true);
     await restart();
     mockF.access = 'limited';
     mockF.shared = new Set(['F1']);
@@ -675,19 +675,26 @@ describe('re-read 2026-11-25', () => {
     expect(s.binIds()).toContain('F');
   });
 
-  it('an old Start-over note never removes a newly damaged file copied aside while the note could not go (Medium)', async () => {
+  it('impossible by design: a Start-over note removing a file copied aside later (no notes after the import). The import keeps the damaged file aside and drops only what the note owed; a failing removal keeps the files for the next launch (Medium)', async () => {
     const damaged = '{"v":1,"kept":["A"';
     Object.assign(mockF.files, { 'marks.forget-owed': '1', 'marks.unreadable.json': 'OLD', 'marks.json': damaged });
     mockF.failWrites.add('remove:marks.forget-owed');
     await boot();
-    expect(st().marksLocked).toBe(true); // saving stays off: the note could remove the only copy
+    expect(st().marksLocked).toBe(false); // the damaged bytes are safe in the database: saving goes on
     keep('C');
     await settle();
-    expect(mockF.files['marks.json']).toBe(damaged);
+    expect(s.asideCopies(disk().meta.aside ?? null)).toEqual([damaged]);
+    expect(disk().kept).toEqual(['C']);
+    await restart(); // the note's removal fails: the files stay, the import stays 'done', tried again next launch
+    expect(mockF.files['marks.forget-owed']).toBe('1');
+    expect(disk().import).toBe('done');
     mockF.failWrites.clear();
     await restart();
-    expect(mockF.files['marks.unreadable.json']).toBe(damaged);
+    expect(disk().import).toBe('clean');
+    expect(mockF.files['marks.json']).toBeUndefined();
     expect(mockF.files['marks.forget-owed']).toBeUndefined();
+    expect(s.asideCopies(disk().meta.aside ?? null)).toEqual([damaged]);
+    expect(disk().kept).toEqual(['C']);
   });
 
   it('a return to the app under Limited Access shows a changed selection without a Photos notice (Medium)', async () => {
@@ -742,19 +749,19 @@ describe('re-read 2026-11-25', () => {
     expect(s.saveBlocked(st())).toBe(false);
   });
 
-  it('two Try agains over a locked index, the older read failing as it unlocks, leave it unlocked (Low)', async () => {
+  it('two Try agains over a locked database (the frame index is in it), the older read failing as it unlocks, leave it unlocked (Low)', async () => {
     mockF.frames = new Set(['F1']);
     await boot();
     void s.setHidden(frames());
     await settle();
-    mockF.lockedReads.add('hidden.json');
+    locked(true);
     await restart();
     expect(st().marksLocked).toBe(true);
-    hold('read:hidden.json');
+    hold('read:db');
     const r1 = s.retrySave();
     await settle();
     const r2 = s.retrySave();
-    await landThen('read:hidden.json', () => mockF.lockedReads.clear());
+    await landThen('read:db', () => mockF.lockedReads.clear());
     await Promise.all([r1, r2]);
     await settle();
     expect(st().marksLocked).toBe(false);
@@ -776,7 +783,7 @@ describe('re-read 2 2026-11-25', () => {
     expect(st().marksNotice).toBe('repaired');
     keep('B');
     await settle();
-    expect(mockF.files['marks.unreadable.json']).toBe(raw);
+    expect(s.asideCopies(disk().meta.aside ?? null)).toEqual([raw]);
     await restart();
     expect(s.freeLeft(new Date(T0))).toBe(0);
   });
