@@ -65,7 +65,9 @@ const engine = (): SqlJs => {
 };
 
 type Live = { gen: number; db: SqlJsDb; inTx: boolean };
-const live = new Map<string, Live>();
+// Shared by every copy of this module (each app launch in a test loads a new copy), so an older run's connection is
+// found and closed when a new run opens the file.
+const live: Map<string, Live> = ((g as { __sqliteLive?: Map<string, Live> }).__sqliteLive ??= new Map());
 
 const ctl: Ctl = (g.__sqlite ??= {
   disk: new Map(),
@@ -104,7 +106,6 @@ const ctl: Ctl = (g.__sqlite ??= {
     }
   },
 });
-// Each test file gets its own module registry, and with it a new `live` map: an older run's connections are not shared.
 
 const never = <T>() => new Promise<T>(() => {});
 
