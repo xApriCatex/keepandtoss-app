@@ -83,7 +83,20 @@ stand, its Tosses are kept aside with the damaged bytes (not put back in the Bin
 Smart-Clear-less delete times its first listing and asks Photos by id about each photo missing from the second, so a
 photo only out of view keeps its Toss. An abandoned write removes its own temporary file.
 
-**Still open after re-read 6 (Medium or Low, none deletes a kept photo; owner call whether to work on them):**
+**Still open after re-read 7 (reports/kt-save-rebuild-reread7-2026-11-25.md, on 87a0400). Two High, not fixed:**
+- A main file iOS reports as "not there" while a readable `.old` sits beside it: `readText` returns `.old` before it
+  asks the folder, so an older Toss of a photo rescued in the main file goes back in the Bin and Empty Bin sends it.
+  Fix: list the folder before falling back to `.old`; a listed main file throws.
+- A repair that moves the damaged main away (`discardMain`) and then fails to install its replacement leaves `.old`
+  looking like an interrupted save on the next read, so its Tosses come back. Fix (rule 43ev): `.old` restores Keeps
+  only, whatever the reason it is read; or a save number in each copy, compared on read; and the damaged main is not
+  removed before the replacement is in.
+- Medium: the Smart-Clear-less delete (Expo Go only; shipped builds have Smart Clear) counts a photo as deleted when
+  Photos answers "Asset not found" for it, which iOS also says for a photo out of a Limited choice or in a locked
+  Hidden album: its Toss is dropped and the total overcounts. Fix: that path reports nothing deleted.
+- Medium: an older genuine Toss found only in `.old` lives on only in the archive file; the app has no restore button.
+
+**Also still open after re-read 6 (Medium or Low, none deletes a kept photo; owner call whether to work on them):**
 - Over 100 free decisions in a day is possible after a reinstall when the last mirror write was missed, or when the
   file is wholly damaged and the mirror is behind. One or a few swipes, rare; the file is still the truth.
 - Clock history: a day pushed out of the 14-day history by 15 later dates is a fresh day again; a count repaired from
