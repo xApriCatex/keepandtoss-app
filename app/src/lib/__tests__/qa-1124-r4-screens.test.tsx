@@ -150,7 +150,6 @@ function base(): State {
     saveFailed: false,
     marksNotice: null,
     marksLocked: false,
-    hiddenLocked: false,
     quotaUnread: false,
   } as State;
 }

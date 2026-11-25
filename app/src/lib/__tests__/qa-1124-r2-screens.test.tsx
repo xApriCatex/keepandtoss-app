@@ -159,7 +159,6 @@ function base(): State {
     saveFailed: false,
     marksNotice: null,
     marksLocked: false,
-    hiddenLocked: false,
     quotaUnread: false,
   } as State;
 }
@@ -206,7 +205,6 @@ afterEach(() => cleanup());
 const BLOCKS: [string, Partial<State>, string][] = [
   ['a failed save', { saveFailed: true }, SAVE_FAILED],
   ['unread choices', { marksLocked: true }, READ_LOCKED],
-  ['an unread burst-frame index', { hiddenLocked: true }, READ_LOCKED],
   ['an unread free count', { quotaUnread: true }, QUOTA_UNREAD],
 ];
 const hasWarning = (msg: string) => screen.queryAllByText(new RegExp(msg.slice(0, 30).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))).length > 0;
@@ -414,11 +412,11 @@ describe('H4 / 43bq, round 3: no buy button for a price being fetched again', ()
   });
 });
 
-it('round 3: a failed save is named first, even while a file is also unreadable', () => {
+it('round 3: a failed save is named first, even while the saved choices are also unreadable', () => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { saveMessage } = require('@/ui/SaveBanner') as typeof import('@/ui/SaveBanner');
-  expect(saveMessage({ ...base(), saveFailed: true, hiddenLocked: true })).toBe(SAVE_FAILED);
-  expect(saveMessage({ ...base(), hiddenLocked: true })).toBe(READ_LOCKED);
+  expect(saveMessage({ ...base(), saveFailed: true, marksLocked: true })).toBe(SAVE_FAILED);
+  expect(saveMessage({ ...base(), marksLocked: true })).toBe(READ_LOCKED);
 });
 
 it('re-read 8 High 1: "Toss these again" names only the held photos the Bin shows (failed on fa9fdf3)', async () => {
