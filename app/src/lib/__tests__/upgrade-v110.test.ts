@@ -171,10 +171,18 @@ it('a kill part-way through the first launch import leaves the 1.1.0 files alone
     });
     // Waits until this launch was killed or finished, so none of it runs on after the test (or into the next launch).
     let finished = false;
-    void store.init().then(() => (finished = true));
+    let over = false;
+    void store
+      .init()
+      .then(() => (finished = true))
+      .finally(() => (over = true));
     for (let i = 0; i < 500 && !finished && !sq().dead; i++) await wait(10);
     const reached = sq().dead;
     expect(reached || finished).toBe(true);
+    // A killed launch still runs to its end in this process (on a phone it would be gone): let it, so it cannot run on
+    // after the test and into the next test file.
+    for (let i = 0; i < 500 && !over; i++) await wait(10);
+    expect(over).toBe(true);
     expect(mockFiles['marks.json']).toBe(saved.files['marks.json']);
     expect(mockFiles['hidden.json']).toBe(saved.files['hidden.json']);
     const again = await launch();
