@@ -603,7 +603,12 @@ class Run {
       }
     }
     const st = this.state();
-    if (st.marksLocked) this.fail('the database could not be read after a kill');
+    // A phone still full cannot run the start-up transaction (it settles unanswered deletes): locked, Try again.
+    if (st.marksLocked && !this.dbFull) this.fail('the database could not be read after a kill');
+    if (st.marksLocked) {
+      this.undo = [];
+      return `killed with ${out.length} command(s) out; locked while the phone is full`;
+    }
     for (const [id, set] of may)
       if (mockExists(id) && !all && !set.has(this.kindOf(id))) this.fail(`kill: ${id} is ${this.kindOf(id)}, expected one of ${[...set].join('/')}`);
     if (all) {
@@ -643,9 +648,14 @@ class Run {
     this.oldScan = null;
     let keychainOnly = false;
     if (harm === 'damaged-quota') {
-      // The database holds the count: a damaged keychain mirror changes nothing.
       mockW.files['secret:quota'] = '{"day":';
-      keychainOnly = true;
+      // A database that holds a count is never changed by the keychain. One that holds none (nothing charged yet, or a
+      // reinstall) cannot tell a damaged mirror from a reinstall that would refill today: today counts as used up.
+      keychainOnly = !!mockDb()?.quota;
+      if (!keychainOnly) {
+        this.ledger.set(this.today, quota.FREE_PER_DAY);
+        this.fuzzyDay.add(this.today);
+      }
     }
     if (harm === 'reinstall') {
       // The app deleted and installed again: its database and files go, the keychain stays. Nothing chosen survives
@@ -666,7 +676,8 @@ class Run {
     if (harm === 'damaged-quota') {
       const left = this.s.freeLeft(new Date(this.now));
       const want = Math.max(0, quota.FREE_PER_DAY - (this.ledger.get(this.today) ?? 0));
-      if (left > want || (left !== want && !this.fuzzyDay.has(this.today))) this.fail(`a damaged keychain gave ${left} free decisions, expected ${want}`);
+      if (left > want || (left !== want && !this.fuzzyDay.has(this.today)))
+        this.fail(`a damaged keychain gave ${left} free decisions, expected ${want}${keychainOnly ? '' : ' (no count in the database)'}`);
     }
     if (harm === 'locked' && !this.state().marksLocked) this.fail('a database that could not be opened did not lock saving');
     return `restart (${harm}${keychainOnly ? ', keychain only' : ''})`;
