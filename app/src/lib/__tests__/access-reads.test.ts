@@ -37,7 +37,7 @@ jest.mock('react-native', () => ({
 import * as store from '../store';
 
 const settle = async () => {
-  for (let i = 0; i < 20; i++) await Promise.resolve();
+  for (let i = 0; i < 60; i++) await Promise.resolve(); // every call is timed now (round 4): a few more turns
 };
 
 it('42t: a slow start-up reading of "denied" that finishes after a newer "all" does not land', async () => {

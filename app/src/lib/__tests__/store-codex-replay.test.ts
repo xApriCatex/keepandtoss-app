@@ -98,6 +98,14 @@ jest.mock('../storage', () => ({
   writeText: (n: string, t: string) =>
     mockAsk(`write:${n}`, () => {
       if (mockF.failWrites.has(n)) throw new Error('disk full');
+      // As on the phone: the main file is moved to ".old" before the new one goes in, and that last move can fail.
+      if (mockF.failWrites.has(`move:${n}`)) {
+        if (mockF.files[n] !== undefined) {
+          mockF.files[`${n}.old`] = mockF.files[n];
+          delete mockF.files[n];
+        }
+        throw new Error('move failed');
+      }
       mockF.files[n] = t;
     }),
   removeText: (n: string) =>
@@ -386,12 +394,15 @@ describe('the daily count', () => {
     },
   );
 
-  it('a damaged count whose first repair fails is repaired by Try again, and the next day is a full day (r4)', async () => {
+  it('a damaged count whose keychain repair fails (round 4: no longer a failed save, the file holds the repair) still counts the day as used up after a restart, and the next day is a full day', async () => {
     mockF.files['secret:quota'] = '{"day":';
     mockF.keychainWritesFail = true;
     await boot();
     expect(s.freeLeft(new Date(T0))).toBe(0);
-    expect(st().saveFailed).toBe(true); // the failed repair is not silent
+    await settle();
+    expect(st().saveFailed).toBe(false);
+    await restart();
+    expect(s.freeLeft(new Date(T0))).toBe(0); // the file has it, whatever the keychain says
     mockF.keychainWritesFail = false;
     await s.retrySave();
     await settle();
@@ -781,7 +792,7 @@ describe('re-read 2 2026-11-25', () => {
     },
   );
 
-  it('choices waiting behind two slow writes of one pass show the save warning after 3 s in all (Medium)', async () => {
+  it('choices waiting behind a slow write show the save warning after 3 s; a slow keychain no longer holds them back (round 4: two writes in one pass is impossible, the count is inside the file) (Medium)', async () => {
     fakeAll();
     jest.setSystemTime(T0);
     await boot();
@@ -791,14 +802,16 @@ describe('re-read 2 2026-11-25', () => {
     keep('C');
     await settle();
     jest.advanceTimersByTime(2900);
-    await land('write:marks.json'); // the marks land just in time; the keychain write is slow too
     expect(s.saveBlocked(st())).toBe(false);
     jest.advanceTimersByTime(200);
     expect(s.saveBlocked(st())).toBe(true);
+    await land('write:marks.json');
+    await settle();
+    expect(s.saveBlocked(st())).toBe(false); // the keychain write is still out: nothing waits on it
+    expect(disk().kept.sort()).toEqual(['A', 'C']);
     await land('writeSecret');
     await settle();
     expect(s.saveBlocked(st())).toBe(false);
-    expect(disk().kept.sort()).toEqual(['A', 'C']);
   });
 
   it('a Bin frame Photos called gone, restored and found again by a newer scan before the reply, keeps its Toss (Medium)', async () => {
@@ -995,18 +1008,18 @@ describe('re-read 3 2026-11-25', () => {
     expect(st().kept.has('A')).toBe(true);
   });
 
-  it('an Undo whose swipe the keychain will not give back is not recorded: after a restart they still match (Medium)', async () => {
+  it('an Undo with the keychain refusing writes is saved with its refund in the one file: after a restart they still match (round 4: "the keychain will not give it back" is impossible, Undo never touches it) (Medium)', async () => {
     await boot();
     expect(s.decide('A', 'keep', false)).toMatchObject({ charged: '2026-11-25' });
     await settle();
     mockF.keychainWritesFail = true;
     expect(s.unmark('A', '2026-11-25', 'keep')).toBe(true);
     await settle();
-    expect(s.saveBlocked(st())).toBe(true);
-    expect(disk().kept).toContain('A'); // the choices wait for the count
+    expect(s.saveBlocked(st())).toBe(false);
+    expect(disk().kept).not.toContain('A');
     await restart();
-    expect(st().kept.has('A')).toBe(true);
-    expect(s.freeLeft(new Date(T0))).toBe(99);
+    expect(st().kept.has('A')).toBe(false);
+    expect(s.freeLeft(new Date(T0))).toBe(100);
   });
 
   it('the save warning still shows when the phone clock is put back an hour while a write hangs (Medium)', async () => {
@@ -1233,7 +1246,7 @@ describe('re-read 4 2026-11-25', () => {
     expect(s.binIds()).not.toContain('A');
   });
 
-  it('a refund the keychain refuses never costs another choice: a Keep made after it survives a restart (M3)', async () => {
+  it('a keychain refusing writes never costs a choice: an Undo and a Keep made after it both survive a restart (M3; round 4: a refund held back by the keychain is impossible)', async () => {
     await boot();
     const r = s.decide('A', 'keep', false);
     expect(r).toMatchObject({ charged: '2026-11-25' });
@@ -1245,11 +1258,11 @@ describe('re-read 4 2026-11-25', () => {
     await settle();
     await s.retrySave();
     await settle();
-    expect(s.saveBlocked(st())).toBe(true);
+    expect(s.saveBlocked(st())).toBe(false);
     await restart();
     expect(st().kept.has('B')).toBe(true);
-    expect(st().kept.has('A')).toBe(true); // its Undo was not saved: the count on disk still has it
-    expect(s.freeLeft(new Date(T0))).toBe(99);
+    expect(st().kept.has('A')).toBe(false); // its Undo is saved, with its refund
+    expect(s.freeLeft(new Date(T0))).toBe(100); // B was a paid Keep: nothing charged today in the end
   });
 
   it('Start over while the choices file is locked keeps the charges and the deletion count it holds (M4)', async () => {
@@ -1364,5 +1377,209 @@ describe('re-read 4 2026-11-25', () => {
     expect(s.asideCopies(mockF.files['marks.unreadable.json'] ?? null)).toEqual([one, two]);
     await restart(); // read again: nothing is added twice
     expect(s.asideCopies(mockF.files['marks.unreadable.json'] ?? null)).toEqual([one, two]);
+  });
+});
+
+describe('re-read 5 2026-11-25, round 4 (each failed on 0b7ec3c)', () => {
+  const fakeAll = () =>
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'clearImmediate', 'queueMicrotask', 'hrtime', 'performance'] });
+  const advance = async (ms: number) => {
+    jest.advanceTimersByTime(ms);
+    await settle();
+  };
+  const toLimited = async (shared: string[]) => {
+    mockF.access = 'limited';
+    mockF.shared = new Set(shared);
+    app('background');
+    app('active');
+    await settle();
+  };
+  /** Moves the clock a second at a time until `p` is done (at most 12 s: held reads are not yet given up on). */
+  async function until<T>(p: Promise<T>, what: string): Promise<T> {
+    let done = false;
+    void p.finally(() => (done = true)).catch(() => {});
+    for (let i = 0; i < 12 && !done; i++) await advance(1000);
+    if (!done) throw new Error(`${what} never finished`);
+    return p;
+  }
+  /** Starts the app without waiting for its start-up (a read that never answers would hold it); held kinds stay held. */
+  async function bootLoose() {
+    mockF.gen++;
+    mockF.waiting = [];
+    jest.isolateModules(() => {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      s = require('../store');
+    });
+    const p = s.init();
+    await settle();
+    return p;
+  }
+
+  it('a cached scan never puts back a frame taken out of view under Limited whose lookup then failed (M4 route 1)', async () => {
+    mockF.frames = new Set(['F']);
+    await boot();
+    s.setHidden(frames());
+    toss('F');
+    await settle();
+    expect(s.binIds()).toContain('F');
+    const cached = frames();
+    mockF.failWrites.add('check'); // the lookup under Limited fails: F is held out of view, unjudged
+    await toLimited(['A']);
+    expect(s.binIds()).not.toContain('F');
+    mockF.frames.delete('F'); // removed in Photos; the lookup after full access comes back fails too
+    mockF.access = 'all';
+    app('background');
+    app('active');
+    await settle();
+    s.setHidden(cached, { access: null, epoch: -1, v: -1 }); // the scanner's cached list, F still in it
+    await settle();
+    expect(s.binIds()).not.toContain('F');
+    expect(await s.emptyBin()).toBe(0);
+    expect(mockF.sent.flat()).not.toContain('F');
+  });
+
+  it('a frame deleted here while its old choices file was locked is not brought back by the late read (M4 route 2)', async () => {
+    mockF.frames = new Set(['F']);
+    await boot();
+    s.setHidden(frames());
+    toss('F');
+    await settle(); // the file holds F's Toss and its frame record
+    mockF.lockedReads.add('marks.json');
+    await restart();
+    expect(st().marksLocked).toBe(true);
+    s.setHidden(frames());
+    toss('F');
+    await settle();
+    expect(await s.emptyBin()).toBe(1);
+    expect(mockF.frames.has('F')).toBe(false);
+    mockF.lockedReads.clear();
+    mockF.failWrites.add('check'); // the frame lookup fails
+    await s.retrySave();
+    await settle();
+    expect(st().marksLocked).toBe(false);
+    expect(st().hidden.has('F')).toBe(false);
+    const before = s.freeLeft(new Date(T0));
+    s.decide('F', 'toss', false);
+    expect(s.freeLeft(new Date(T0))).toBe(before); // no charge for a photo that is not there
+  });
+
+  it('a frame an older scan lists is shown once a newer lookup says it is there (M5 part 1)', async () => {
+    mockF.frames = new Set(['F']);
+    await boot();
+    s.setHidden(frames());
+    toss('F');
+    await settle();
+    const from = s.scanStart(); // an older scan, F in it
+    const list = frames();
+    await toLimited(['A']); // Photos skips F
+    expect(s.binIds()).not.toContain('F');
+    mockF.access = 'all';
+    hold('check');
+    app('background');
+    app('active');
+    await settle();
+    s.setHidden(list, from); // the older scan lands first
+    await settle();
+    await land('check'); // then the lookup confirming F is there
+    await settle();
+    expect(s.binIds()).toContain('F');
+  });
+
+  it('a lookup that never answers does not hold back later reloads (M5 part 2)', async () => {
+    fakeAll();
+    mockF.frames = new Set(['F']);
+    mockF.items = new Set(['B', 'C']);
+    await boot();
+    s.setHidden(frames());
+    toss('F');
+    await settle();
+    hold('check');
+    libChanged(); // a reload asks about F and gets no answer
+    await settle();
+    mockF.items.add('A'); // restored in Photos meanwhile
+    libChanged();
+    await settle();
+    for (let i = 0; i < 4; i++) await advance(61_000);
+    expect(st().byId.has('A')).toBe(true);
+  });
+
+  it('a choices write that never answers counts as failed after a while, and Try again saves (M6)', async () => {
+    fakeAll();
+    await boot();
+    hold('write:marks.json');
+    keep('A');
+    await settle();
+    await advance(11_000);
+    expect(st().saveFailed).toBe(true);
+    mockF.held.delete('write:marks.json');
+    const r = s.retrySave();
+    await advance(1000);
+    await r;
+    expect(disk().kept).toContain('A');
+    expect(st().saveFailed).toBe(false);
+  });
+
+  it('a choices-file read that never answers shows the save warning, and Try again reads again (M6)', async () => {
+    fakeAll();
+    mockF.files['marks.json'] = JSON.stringify({ v: 1, kept: ['A'], tossed: [], deleted: 0 });
+    hold('read:marks.json');
+    const started = bootLoose();
+    await advance(21_000);
+    await advance(21_000);
+    await started;
+    expect(st().marksLocked).toBe(true);
+    expect(s.saveBlocked(st())).toBe(true);
+    mockF.held.delete('read:marks.json');
+    const r = s.retrySave();
+    await advance(1000);
+    await r;
+    expect(st().marksLocked).toBe(false);
+    expect(st().kept.has('A')).toBe(true);
+    // The abandoned read answering late, with other bytes, changes nothing.
+    mockF.files['marks.json'] = JSON.stringify({ v: 1, kept: [], tossed: ['A'], deleted: 0 });
+    mockF.held.add('read:marks.json');
+    await land('read:marks.json');
+    expect(st().kept.has('A')).toBe(true);
+  });
+
+  it('Start over over a damaged main file never moves it over the good copy of the counts (M3)', async () => {
+    mockF.files['secret:quota'] = JSON.stringify({ day: '2026-11-25', used: 99 });
+    mockF.files['marks.json'] = '{"v":1,"kept":["A"';
+    mockF.files['marks.json.old'] = JSON.stringify({ v: 1, kept: ['A'], tossed: [], deleted: 8, quota: { day: '2026-11-25', used: 100 } });
+    mockF.lockedReads.add('marks.json');
+    mockF.lockedReads.add('marks.json.old');
+    await boot();
+    expect(st().marksLocked).toBe(true);
+    expect(s.startOver()).toBe(true);
+    await settle();
+    mockF.lockedReads.clear();
+    mockF.failWrites.add('move:marks.json'); // the move that installs the reset file fails
+    await s.retrySave();
+    await settle();
+    mockF.failWrites.clear();
+    await restart();
+    expect(st().deleted).toBe(8);
+    expect(s.freeLeft(new Date(T0))).toBe(0);
+  });
+
+  it('a late archive job never writes back bytes Start over forgot (Low 1)', async () => {
+    fakeAll();
+    mockF.files['marks.json'] = '{"v":1,"kept":["A"';
+    hold('read:marks.unreadable.json');
+    const started = bootLoose();
+    await until(started, 'start-up'); // the side job's wait runs out; start-up goes on
+    expect(s.startOver()).toBe(true);
+    await settle();
+    await until(s.retrySave(), 'Try again');
+    expect(mockF.files['marks.unreadable.json']).toBeUndefined();
+    await land('read:marks.unreadable.json'); // the old read answers now
+    await advance(3500);
+    expect(mockF.files['marks.unreadable.json']).toBeUndefined();
+  });
+
+  it('a damaged copy holding the envelope key among other fields is kept whole, not taken for an envelope (Low 2)', async () => {
+    await boot();
+    const raw = '{\n "keepAndTossDamagedCopies": ["old"],\n "kept": ["A"]\n}';
+    expect(s.asideCopies(raw)).toEqual([raw]);
   });
 });

@@ -8,7 +8,8 @@
 //  - every choice the person made (and that a screen showed) is still there while its photo exists;
 //  - every toss of a photo that exists and can be seen is in the Bin, once Photos has been asked;
 //  - nothing decided is lost across a restart, and what is on disk is what is in memory once saving settles;
-//  - the free daily count is never more generous than the decisions made, and exact when the keychain is healthy;
+//  - the free daily count is never more generous than the decisions made, and exact while the choices file is
+//    healthy (round 4 of 2026-11-25: the file holds the count; the keychain is only its mirror, never lower than it);
 //  - a damaged save is copied aside before it is written over, never written while it cannot be read, and a damaged
 //    daily count gives no free decisions that day;
 //  - while Photos is deleting, the photos sent are frozen: Undo, rescue and Start over are refused for them, and a
@@ -291,7 +292,7 @@ class Run {
     const day = this.today;
     const granted = this.ledger.get(day) ?? 0;
     if (granted > quota.FREE_PER_DAY) this.fail(`${where}: ${granted} free decisions granted on ${day}`);
-    if (!st.quotaUnread) {
+    if (!st.quotaUnread && !st.marksLocked) {
       const left = quota.left(st.quota, new Date(this.now));
       const most = Math.max(0, quota.FREE_PER_DAY - granted);
       if (left > most) this.fail(`${where}: ${left} free left but only ${most} should be`);
@@ -328,8 +329,17 @@ class Run {
       const a = JSON.stringify([[...disk.marks.kept].sort(), [...disk.marks.tossed].sort()]);
       const b = JSON.stringify([[...st.kept].sort(), [...st.tossed].sort()]);
       if (a !== b) this.fail(`${where}: disk ${a} != memory ${b}`);
-      if (!st.quotaUnread && st.quota && mockW.files['secret:quota'] !== JSON.stringify(st.quota))
-        this.fail(`${where}: keychain ${mockW.files['secret:quota']} != memory ${JSON.stringify(st.quota)}`);
+      // Round 4: the file holds the count the screen shows; the keychain mirror is never behind it (Undo does not
+      // lower the mirror, so it may be ahead).
+      if (!st.quotaUnread && st.quota && st.quota.used > 0) {
+        const fq = (JSON.parse(raw) as { quota?: unknown }).quota;
+        if (JSON.stringify(fq) !== JSON.stringify(st.quota))
+          this.fail(`${where}: file count ${JSON.stringify(fq)} != memory ${JSON.stringify(st.quota)}`);
+        // Only while the keychain takes writes: a refused mirror write is logged and tried again later, by design.
+        const k = quota.parse(mockW.files['secret:quota'] ?? null);
+        if (!mockW.keychainWritesFail && !mockW.keychainLocked && (!k || k.day < st.quota.day || (k.day === st.quota.day && k.used < st.quota.used)))
+          this.fail(`${where}: keychain ${mockW.files['secret:quota']} behind the file ${JSON.stringify(st.quota)}`);
+      }
     }
   }
 
@@ -340,7 +350,7 @@ class Run {
     const id = this.pick(free);
     if (!id) return 'swipe: nothing to sort';
     const kind: Kind = this.r() < 0.6 ? 'toss' : 'keep';
-    const leftBefore = st.quotaUnread ? 0 : quota.left(st.quota, new Date(this.now));
+    const leftBefore = st.quotaUnread || st.marksLocked ? 0 : quota.left(st.quota, new Date(this.now));
     const res = this.s.decide(id, kind, this.paid);
     if (!this.paid && leftBefore === 0 && res !== false) this.fail(`swipe ${id} allowed with no free decisions left`);
     if (this.paid && res && res.charged) this.fail(`swipe ${id} charged while paid`);
@@ -544,11 +554,28 @@ class Run {
       mockW.files['marks.json'] = raw.slice(0, Math.max(1, Math.floor(raw.length / 2)));
       mockW.damaged = mockW.files['marks.json'];
       mockW.truth.clear();
-    }
-    if (harm === 'damaged-quota') {
-      mockW.files['secret:quota'] = '{"day":';
-      this.ledger.set(this.today, quota.FREE_PER_DAY);
+      // The count then comes from the keychain mirror, which an Undo never lowered: never more generous, maybe less.
       this.fuzzyDay.add(this.today);
+    }
+    let keychainOnly = false;
+    if (harm === 'damaged-quota') {
+      const raw = mockW.files['marks.json'];
+      let o: { quota?: unknown } | null = null;
+      try {
+        o = raw ? (JSON.parse(raw) as { quota?: unknown }) : null;
+      } catch {
+        o = null; // still damaged from an earlier restart: only the keychain can be damaged now
+      }
+      keychainOnly = !!o?.quota && this.r() < 0.5;
+      if (o?.quota && !keychainOnly) {
+        // The count inside the one source of truth is damaged (and the keychain too, half the time).
+        mockW.files['marks.json'] = JSON.stringify({ ...o, quota: { day: 7 } });
+        if (this.r() < 0.5) mockW.files['secret:quota'] = '{"day":';
+      } else mockW.files['secret:quota'] = '{"day":';
+      if (!keychainOnly) {
+        this.ledger.set(this.today, quota.FREE_PER_DAY);
+        this.fuzzyDay.add(this.today);
+      }
     }
     if (harm === 'locked') {
       mockW.lockedReads.add('marks.json');
@@ -560,10 +587,14 @@ class Run {
     await this.boot();
     if (harm === 'damaged-quota') {
       const left = this.s.freeLeft(new Date(this.now));
-      if (left !== 0) this.fail(`a damaged daily count gave ${left} free decisions`);
+      // Round 4: a damaged keychain no longer matters while the file holds the count (the old "damaged keychain
+      // means used up" is impossible in this design: the file wins), so the count stays exact.
+      // A day already fuzzy (an earlier damaged file took its count from the keychain peak) may give fewer, never more.
+      const want = keychainOnly ? Math.max(0, quota.FREE_PER_DAY - (this.ledger.get(this.today) ?? 0)) : 0;
+      if (left > want || (left !== want && !this.fuzzyDay.has(this.today))) this.fail(`a damaged ${keychainOnly ? 'keychain' : 'daily count'} gave ${left} free decisions, expected ${want}`);
     }
     if (harm === 'locked' && !this.state().marksLocked) this.fail('a marks file that could not be read did not lock saving');
-    return `restart (${harm})`;
+    return `restart (${harm}${keychainOnly ? ', keychain only' : ''})`;
   }
 
   async step() {

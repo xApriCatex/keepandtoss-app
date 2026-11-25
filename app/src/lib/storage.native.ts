@@ -17,14 +17,60 @@ export async function readText(name: string): Promise<string | null> {
  *  the app is stopped, either the main file or the ".old" copy is complete, and readText falls back to the copy.
  *  Throws when the write fails (a full phone, say), so the caller can keep the change and try again. */
 export function writeText(name: string, text: string): Promise<void> {
-  return inTurn(name, () => writeNow(name, text));
+  return inTurn(name, (live, tmpName) => writeNow(name, text, live, tmpName));
 }
 
 /** Writes and removals of one file run one at a time (round 3, N1): two overlapping saves shared one ".tmp" and
  *  ".old", so the older one's failed move and cleanup could delete the newer save. */
 const turns = new Map<string, Promise<unknown>>();
-function inTurn<T>(name: string, job: () => Promise<T>): Promise<T> {
-  const run = (turns.get(name) ?? Promise.resolve()).then(job, job);
+/** Each job's number, per file (round 4 of 2026-11-25): a job that has not finished in JOB_MS is abandoned, so a write
+ *  that never answers no longer holds every later one back. An abandoned job checks its number after every wait and
+ *  stops there, so its late steps never touch what a newer job wrote; while one is still out, newer jobs write their
+ *  own temporary file, never the one it may still be writing. */
+const gens = new Map<string, number>();
+const abandoned = new Map<string, number>();
+const JOB_MS = 8000;
+type Job<T> = (live: () => boolean, tmpName: string) => Promise<T>;
+function inTurn<T>(name: string, job: Job<T>): Promise<T> {
+  const start = (): Promise<T> => {
+    const g = (gens.get(name) ?? 0) + 1;
+    gens.set(name, g);
+    const live = () => gens.get(name) === g;
+    const tmpName = abandoned.get(name) ? `${name}.${g}.tmp` : `${name}.tmp`;
+    const work = Promise.resolve().then(() => job(live, tmpName));
+    return new Promise<T>((res, rej) => {
+      let done = false;
+      const t = setTimeout(() => {
+        done = true;
+        if (live()) gens.set(name, g + 1); // abandoned: its next step finds it is no longer the live job
+        abandoned.set(name, (abandoned.get(name) ?? 0) + 1);
+        void work
+          .catch(() => {})
+          .then(() => {
+            const n = (abandoned.get(name) ?? 1) - 1;
+            if (n > 0) abandoned.set(name, n);
+            else abandoned.delete(name);
+          });
+        rej(new Error(`${name}: no answer`));
+      }, JOB_MS);
+      (t as { unref?: () => void }).unref?.();
+      work.then(
+        v => {
+          if (done) return;
+          done = true;
+          clearTimeout(t);
+          res(v);
+        },
+        e => {
+          if (done) return;
+          done = true;
+          clearTimeout(t);
+          rej(e);
+        },
+      );
+    });
+  };
+  const run = (turns.get(name) ?? Promise.resolve()).then(start, start);
   const tail = run.catch(() => {});
   turns.set(name, tail);
   void tail.then(() => {
@@ -33,19 +79,34 @@ function inTurn<T>(name: string, job: () => Promise<T>): Promise<T> {
   return run;
 }
 
-async function writeNow(name: string, text: string): Promise<void> {
-  const tmp = new File(Paths.document, `${name}.tmp`);
-  if (tmp.exists) tmp.delete();
-  tmp.create();
-  await tmp.write(text);
-  const f = new File(Paths.document, name);
-  const old = new File(Paths.document, `${name}.old`);
-  if (f.exists) {
+/** Stops an abandoned job before its next step. */
+function check(live: () => boolean) {
+  if (!live()) throw new Error('abandoned');
+}
+
+async function writeNow(name: string, text: string, live: () => boolean, tmpName: string): Promise<void> {
+  const tmp = new File(Paths.document, tmpName);
+  try {
+    if (tmp.exists) tmp.delete();
+    tmp.create();
+    await tmp.write(text);
+    check(live);
+    const f = new File(Paths.document, name);
+    const old = new File(Paths.document, `${name}.old`);
+    if (f.exists) {
+      if (old.exists) old.delete();
+      await f.move(old);
+      check(live);
+    }
+    await tmp.move(new File(Paths.document, name));
+    check(live);
     if (old.exists) old.delete();
-    await f.move(old);
+  } finally {
+    // A temporary file of its own that was never swapped in is not left behind. Looked up by its name again: a move
+    // points the File object at the main file.
+    const left = new File(Paths.document, tmpName);
+    if (tmpName !== `${name}.tmp` && left.exists) left.delete();
   }
-  await tmp.move(new File(Paths.document, name));
-  if (old.exists) old.delete();
 }
 
 /** Removes a file and its leftover copies. Missing files are fine. */
@@ -72,7 +133,8 @@ async function removeNow(name: string): Promise<void> {
  *  write would otherwise move the damaged file over the good copy to make room, and a failure after that left only
  *  the damaged one. The caller has kept the damaged bytes first. With no ".old" copy it removes nothing. */
 export function discardMain(name: string): Promise<void> {
-  return inTurn(name, async () => {
+  return inTurn(name, async live => {
+    check(live);
     const f = new File(Paths.document, name);
     if (f.exists && new File(Paths.document, `${name}.old`).exists) f.delete();
   });

@@ -85,8 +85,7 @@ export function fromValue(v: unknown): Quota | null {
   return Object.keys(past).length ? { ...q, past } : q;
 }
 
-/** The larger count for every day of the two: the count saved with the choices (written first) and the keychain's
- *  (written right after). An app killed between the two writes gives back nothing (rule 43bx). */
+/** The larger count for every day of the two: the keychain's mirror only ever goes up (round 4 of 2026-11-25). */
 export function atLeast(a: Quota | null, b: Quota | null, now: Date): Quota | null {
   if (!a || !b) return a ?? b;
   const ca = current(a, now);
@@ -97,57 +96,6 @@ export function atLeast(a: Quota | null, b: Quota | null, now: Date): Quota | nu
   const used = Math.max(ca.used, cb.used);
   const out: Quota = Object.keys(past).length ? { day: ca.day, used, past } : { day: ca.day, used };
   return JSON.stringify(out) === JSON.stringify(a) ? a : out;
-}
-
-/** Every day a count covers, by day. */
-function days(q: Quota | null, now: Date): Record<string, number> {
-  if (!q) return {};
-  const c = current(q, now);
-  return { ...(c.past ?? {}), [c.day]: c.used };
-}
-function fromDays(d: Record<string, number>, now: Date): Quota {
-  const day = dayOf(now);
-  const used = d[day] ?? 0;
-  const past: Record<string, number> = {};
-  for (const k of Object.keys(d).filter(k => k !== day).sort().slice(-KEEP_DAYS)) past[k] = d[k];
-  return Object.keys(past).length ? { day, used, past } : { day, used };
-}
-
-/** Day by day: `cur` plus whatever `file` holds beyond `base`. `base` is the keychain's count as it was read, `cur`
- *  that count plus what this run spent since, `file` the count saved with the choices, which may hold charges the
- *  keychain never got (killed between the two writes). Each charge counts once: the larger of `cur` and `file` (the
- *  re-read 2 of 2026-11-25) let the file's missing charge hide one made since. */
-export function lift(cur: Quota | null, base: Quota | null, file: Quota | null, now: Date): Quota | null {
-  if (!file) return cur;
-  const c = days(cur, now);
-  const b = days(base, now);
-  let changed = false;
-  for (const [k, n] of Object.entries(days(file, now))) {
-    const extra = n - (b[k] ?? 0);
-    if (extra > 0) {
-      c[k] = (c[k] ?? 0) + extra;
-      changed = true;
-    }
-  }
-  return changed ? fromDays(c, now) : cur;
-}
-
-/** True when `a` counts more than `b` on some day (a count going up, which may be written only after its marks). */
-export function exceeds(a: Quota | null, b: Quota | null, now: Date): boolean {
-  const db = days(b, now);
-  return Object.entries(days(a, now)).some(([k, n]) => n > (db[k] ?? 0));
-}
-
-/** The smaller count for every day of the two: what may be written before the marks when some days go down (an Undo)
- *  and others up (a new charge, after midnight), so a save cut off anywhere leaves the larger count on disk matching
- *  the marks on disk for every day (the re-read 3 of 2026-11-25). */
-export function lower(a: Quota | null, b: Quota | null, now: Date): Quota | null {
-  if (!a || !b) return null;
-  const da = days(a, now);
-  const db = days(b, now);
-  const d: Record<string, number> = {};
-  for (const k of new Set([...Object.keys(da), ...Object.keys(db)])) d[k] = Math.min(da[k] ?? 0, db[k] ?? 0);
-  return fromDays(d, now);
 }
 
 /** A whole set at once (Smart Clear): n decisions in one step. */

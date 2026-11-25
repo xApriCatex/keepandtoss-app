@@ -163,11 +163,12 @@ it('H3: two taps on Try again while the saved file opens count the deletions onc
   expect(JSON.parse(mockFiles['marks.json']).deleted).toBe(7);
 });
 
-it('M1: a daily count the keychain refused is written on the retry, so a restart does not give the swipe back', async () => {
+it('M1 (round 4: a keychain refusal is no longer a failed save, the file holds the count): the mirror is written on the retry, and a restart does not give the swipe back', async () => {
   const s = await boot({}, ['secret:quota']);
   expect(s.decide('a', 'keep', false)).toBeTruthy();
   await settle();
-  expect(s.getState().saveFailed).toBe(true);
+  expect(s.getState().saveFailed).toBe(false);
+  expect(JSON.parse(mockFiles['marks.json']).quota.used).toBe(1);
   mockBroken.delete('secret:quota');
   await s.retrySave();
   await settle();

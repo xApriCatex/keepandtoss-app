@@ -91,6 +91,24 @@ export async function check(ids: readonly string[], deep: boolean): Promise<Map<
 /** 'deleted': every photo asked for went. A list: only those went (the rest were not there to delete). */
 export type DeleteResult = 'deleted' | 'cancelled' | 'failed' | string[];
 
+const AFTER_MS = 30_000;
+function within<T>(p: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((res, rej) => {
+    const t = setTimeout(() => rej(new Error('no answer')), ms);
+    (t as { unref?: () => void }).unref?.();
+    p.then(
+      v => {
+        clearTimeout(t);
+        res(v);
+      },
+      e => {
+        clearTimeout(t);
+        rej(e);
+      },
+    );
+  });
+}
+
 /** iOS shows its own "Allow Keep & Toss to delete N photos?" question. 'cancelled' when the person says no there,
  *  'failed' when iOS could not delete them. */
 export async function deleteItems(ids: string[]): Promise<DeleteResult> {
@@ -112,11 +130,13 @@ export async function deleteItems(ids: string[]): Promise<DeleteResult> {
     const present = ids.filter(id => before.has(id));
     if (!present.length) return [];
     await Asset.delete(present.map(id => new Asset(imageUri(id))));
-    const after = await loadItems().then(
+    // The after-check fails closed (the re-read 5 of 2026-11-25): one that throws or never answers proves nothing
+    // deleted, so no choice is dropped for a photo that may still be there. Those photos keep their Toss.
+    const after = await within(loadItems(), AFTER_MS).then(
       l => new Set(l.map(i => i.id)),
       () => null,
     );
-    return after ? present.filter(id => !after.has(id)) : present;
+    return after ? present.filter(id => !after.has(id)) : [];
   } catch (e) {
     // Saying "Don't Allow" comes back as PHPhotosErrorUserCancelled (PHPhotosErrorDomain 3072).
     const msg = String((e as { message?: string })?.message ?? e);

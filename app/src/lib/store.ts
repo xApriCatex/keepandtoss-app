@@ -9,7 +9,7 @@ import * as lib from './library';
 import * as C from './model';
 import * as quota from './quota';
 import { buildSessions, type Item, type Session } from './sessions';
-import { discardMain, readSecret, readText, removeText, writeSecret, writeText } from './storage';
+import * as disk from './storage';
 
 export type State = C.State;
 export type SetEntry = C.SetEntry;
@@ -34,11 +34,59 @@ const QUOTA_KEY = 'quota';
 /** Photos' own word on these photos right now (burst frames included), or null where it cannot be asked this way
  *  (the browser preview). A photo that is gone has no entry. */
 function check(ids: readonly string[], deep: boolean): Promise<Map<string, lib.Live> | null> {
-  return lib.check ? lib.check(ids, deep) : Promise.resolve(null);
+  // Timed (round 4 of 2026-11-25): one that never answers counts as failed, never as an answer.
+  return lib.check ? io(lib.check(ids, deep), LIST_MS) : Promise.resolve(null);
 }
 const listId = (id: string) => (lib.listId ? lib.listId(id) : id);
 /** Still fair game for the bin: there, and not a favourite, hidden away, a burst's pick or edited. */
 const binnable = (l: lib.Live | undefined) => !!l && !l.fav && !l.away && !l.pick && l.edited !== true;
+
+// ---- every call to the files and the keychain is timed (round 4 of 2026-11-25) ----
+/** One that has not answered in this long is abandoned: it counts as failed, its late answer is ignored, and the next
+ *  attempt or Try again goes ahead. Nothing (a save, a read, a lock) waits on it any longer. */
+const IO_MS = 10_000;
+/** Reads may be long (a big library's choices): given longer before they count as failed. */
+const READ_MS = 20_000;
+/** Photos' own lookups. Reading the whole library may take a while on a big one. */
+const CHECK_MS = 15_000;
+const LIST_MS = 60_000;
+function io<T>(p: Promise<T>, ms = IO_MS): Promise<T> {
+  return new Promise<T>((res, rej) => {
+    let done = false;
+    const t = setTimeout(() => {
+      done = true;
+      rej(new Error('timed out'));
+    }, ms);
+    (t as { unref?: () => void }).unref?.();
+    p.then(
+      v => {
+        if (done) return;
+        done = true;
+        clearTimeout(t);
+        res(v);
+      },
+      e => {
+        if (done) return;
+        done = true;
+        clearTimeout(t);
+        rej(e);
+      },
+    );
+  });
+}
+const call = <T>(f: () => Promise<T>, ms?: number): Promise<T> => {
+  try {
+    return io(f(), ms);
+  } catch (e) {
+    return Promise.reject(e);
+  }
+};
+const readText = (n: string) => call(() => disk.readText(n), READ_MS);
+const writeText = (n: string, t: string) => call(() => disk.writeText(n, t));
+const removeText = (n: string) => call(() => disk.removeText(n));
+const discardMain = (n: string) => call(() => disk.discardMain(n));
+const readSecret = (k: string) => call(() => disk.readSecret(k));
+const writeSecret = (k: string, v: string) => call(() => disk.writeSecret(k, v));
 
 // ---- the one writer ----
 let model: C.Model = C.initial(quota.dayOf(new Date()));
@@ -54,6 +102,7 @@ function dispatch<R>(cmd: (m: C.Model) => C.Step<R>): R {
     if (f === 'save') save();
     else if (f === 'reload') void reload();
     else if (f === 'refreshAccess') void refreshAccess();
+    else if (f === 'mirror') mirror();
     else void side(forgetDamagedCopy);
   }
   return r.out;
@@ -142,10 +191,9 @@ function within<T>(p: Promise<T>, late: T): Promise<T> {
 // ---- saving: one loop, one snapshot per pass ----
 // Written straight away after every change, one pass at a time (a newer state is picked up by the next pass), so
 // killing the app loses at most the change being written. Each file write is atomic. A failed write is not dropped:
-// the screen says so, and the next change, a return to the app or Try again saves again. The daily count is written
-// only after the marks it paid for are on disk (or already were): a failed save never leaves a charge for a decision
-// the app has forgotten. Each pass reports what it wrote back as a command, by version, so a change made during the
-// write stays owed.
+// the screen says so, and the next change, a return to the app or Try again saves again. Each pass reports what it wrote back as a command, by version, so a change made during the
+// write stays owed. The daily count is inside the marks file (round 4 of 2026-11-25): nothing here waits for the
+// keychain, whose mirror is written after the file and never holds a save back.
 let writing: Promise<void> | null = null;
 let pending = false;
 /** Counts Try again taps: one tapped while a pass is writing earns another pass even if that one fails. */
@@ -200,33 +248,9 @@ function save() {
         seen = retries;
         indexFailed = false;
       }
-      const p = C.planSave(model, indexFailed, new Date());
+      const p = C.planSave(model, indexFailed);
       if (!p) break;
       let failed = false;
-      // The daily count: after the marks it paid for are on disk (or already were), or first when it goes down (an
-      // Undo), so wherever the app is killed the larger count on disk matches the marks on disk.
-      // 'later': a keychain read landed during the writes, so this count is older than the one read: plan again.
-      const putQuota = async (q: string | null): Promise<boolean | 'later'> => {
-        if (q === null) return true;
-        if (model.b.quotaGen !== p.quotaGen || model.s.quotaUnread) {
-          pending = true;
-          return 'later';
-        }
-        if (q === model.b.storedQuota) return true;
-        try {
-          await writeSecret(QUOTA_KEY, q);
-          // Remembered as stored only once the keychain took it (M1).
-          dispatch(m => C.savedQuota(m, q, p.quotaGen));
-          return true;
-        } catch {
-          return false;
-        }
-      };
-      // A count that goes down is written before the marks; if it cannot be (or must wait), the marks wait too: an Undo
-      // whose refund is not on disk is not recorded (the re-read 3 of 2026-11-25).
-      const before = await putQuota(p.qBefore);
-      if (before === false) failed = true;
-      const marksMayGo = before === true;
       if (p.hidden !== null) {
         try {
           await writeText(HIDDEN_FILE, p.hidden);
@@ -236,29 +260,13 @@ function save() {
           dispatch(m => C.setSaveFailed(m, true));
         }
       }
-      // Each file on its own (round 3): an index that could not be written never stops the ordinary choices.
-      let marksOnDisk = p.marks === null;
-      // The refund could not be written: every other choice is still saved, with those Undos left out, so the count on
-      // disk matches (the re-read 4 of 2026-11-25: a refused refund held back an unrelated Keep, lost at a restart).
-      // The marks stay owed and the warning stays.
-      if (before === false && p.marksHeld !== null) await writeText(MARKS_FILE, p.marksHeld).catch(() => {});
-      if (p.marks !== null && marksMayGo) {
+      // Each file on its own (round 3): an index that could not be written never stops the ordinary choices. The
+      // marks carry the daily count: one write, so choices and charges can never disagree on disk.
+      if (p.marks !== null) {
         try {
           await writeText(MARKS_FILE, p.marks);
-          dispatch(m => C.savedMarks(m, p.marksV, p.resets));
-          marksOnDisk = true;
+          dispatch(m => C.savedMarks(m, p.marksV, p.resets, p.count));
         } catch {
-          failed = true;
-        }
-      }
-      if (!failed && marksMayGo && marksOnDisk && p.q !== p.qBefore && (await putQuota(p.q)) === false) failed = true;
-      if (!failed && p.repair !== null) {
-        const q = p.repair;
-        try {
-          await writeSecret(QUOTA_KEY, q);
-          dispatch(m => C.savedRepair(m, q));
-        } catch {
-          // The damaged count could not be written over: say so (Try again), never carry on as if it were.
           failed = true;
         }
       }
@@ -291,10 +299,40 @@ export async function retrySave() {
   if (model.s.marksLocked || model.s.hiddenLocked) await loadMarks();
   if (model.s.quotaUnread) await readQuota();
   save();
+  mirror(); // a mirror write that failed earlier is tried again too
   return writing;
 }
 
-// ---- the daily count (rule 40b, 43bn): one read at a time; an older read never replaces a newer count ----
+// ---- the keychain mirror (round 4 of 2026-11-25): after the file, best effort, never waited for ----
+// It holds the highest count per day the choices file has held, so a reinstall (which removes the file) does not
+// refill today's free swipes. A failure is only logged: the next marks write tries again.
+let mirroring = false;
+let mirrorAgain = false;
+function mirror() {
+  if (mirroring) {
+    mirrorAgain = true;
+    return;
+  }
+  const text = C.mirrorTarget(model, new Date());
+  if (text === null) return;
+  mirroring = true;
+  void writeSecret(QUOTA_KEY, text)
+    .then(
+      () => dispatch(m => C.mirrored(m, text, new Date())),
+      e => {
+        if (__DEV__ && process.env.NODE_ENV !== 'test') console.warn('Keep & Toss: the keychain copy of the daily count was not written', e);
+      },
+    )
+    .finally(() => {
+      mirroring = false;
+      if (mirrorAgain) {
+        mirrorAgain = false;
+        mirror();
+      }
+    });
+}
+
+// ---- the daily count's mirror, read at start-up (rule 40b, 43bn): one read at a time ----
 let quotaReading: Promise<void> | null = null;
 let quotaAgain = false;
 function readQuota(): Promise<void> {
@@ -311,15 +349,14 @@ function readQuota(): Promise<void> {
   return quotaReading;
 }
 async function doReadQuota(): Promise<void> {
-  const gen = model.b.quotaGen;
   let raw: string | null;
   try {
     raw = await readSecret(QUOTA_KEY);
   } catch {
-    dispatch(m => C.quotaFailed(m, gen));
+    dispatch(C.quotaFailed);
     return;
   }
-  dispatch(m => C.quotaRead(m, gen, raw, new Date()));
+  dispatch(m => C.quotaRead(m, raw, new Date()));
 }
 
 // ---- start-up ----
@@ -370,8 +407,11 @@ export function asideCopies(text: string | null): string[] {
   if (text === null) return [];
   try {
     const o = JSON.parse(text) as Record<string, unknown> | null;
-    const a = o && typeof o === 'object' && !Array.isArray(o) ? o[ENVELOPE] : undefined;
-    if (Array.isArray(a) && a.every(x => typeof x === 'string')) return a as string[];
+    // Exactly the one key (the re-read 5 of 2026-11-25: a damaged copy that held this key among others was taken for
+    // an envelope, and its bytes lost).
+    const env = !!o && typeof o === 'object' && !Array.isArray(o) && Object.keys(o).length === 1;
+    const a = env && o ? o[ENVELOPE] : undefined;
+    if (Array.isArray(a) && a.length > 1 && a.every(x => typeof x === 'string')) return a as string[];
   } catch {}
   return [text];
 }
@@ -437,15 +477,17 @@ async function readMarks(): Promise<boolean> {
     const kept = await within(
       side(async () => {
         // Read before Start over (or before the marks were read another way): these bytes are forgotten, not kept.
-        // Start over waiting for this read: the same (the re-read 4 of 2026-11-25).
-        if (model.b.marksLoaded || model.b.resetPending || model.b.resets !== resetsAtStart) return true;
+        // Start over waiting for this read: the same (the re-read 4 of 2026-11-25). Asked again after every wait (the
+        // re-read 5: a Start over during the read below had its forgotten bytes written back).
+        const forgotten = () => model.b.marksLoaded || model.b.resetPending || model.b.resets !== resetsAtStart;
         try {
-          if (bytes.length) {
+          if (bytes.length && !forgotten()) {
             // Added to the bytes already kept aside, never written over them (the re-read 3 of 2026-11-25: a save cut
             // off after the first copy moved the main file over the second, and the next launch's copy replaced the
             // only one that still held it). Not when Start over owes their removal: those bytes are to be forgotten.
             // A copy that is there but cannot be read: saving stays off, as for the choices themselves.
             const prev = forgetOwed ? null : await readText(UNREADABLE_FILE);
+            if (forgotten()) return true;
             // Compared whole, never as a part of another copy: a file cut off twice is a prefix of the first cut.
             const have = asideCopies(prev);
             const add = bytes.filter(f => !have.includes(f));
@@ -456,7 +498,10 @@ async function readMarks(): Promise<boolean> {
             // The removal owed was for the copy this one replaced: owed no longer.
             forgetOwed = false;
           }
-          if (mainBad && found) await discardMain(MARKS_FILE);
+          // The damaged main file is moved out of the good copy's way on the Start over path too (the re-read 5 of
+          // 2026-11-25: skipped there, the next write moved it over the good copy and the counts in it were lost).
+          // Never once the marks are read: a save may have written a good main file since.
+          if (mainBad && found && !model.b.marksLoaded) await discardMain(MARKS_FILE);
           return true;
         } catch {
           return false;
@@ -489,6 +534,7 @@ export async function init() {
       if (model.s.marksLocked || model.s.hiddenLocked) void loadMarks();
       if (model.s.quotaUnread) void readQuota();
       else if (model.s.saveFailed) save();
+      mirror();
       tick();
       void refreshAccess();
     }
@@ -499,7 +545,7 @@ export async function init() {
     void reload();
   });
   const n = dispatch(C.accessStart);
-  const access = await lib.checkAccess().catch(() => 'denied' as const);
+  const access = await io(lib.checkAccess(), CHECK_MS).catch(() => 'denied' as const);
   dispatch(m => C.accessAtStart(m, n, access));
   if (C.isLive(model.s.access)) await reload();
   dispatch(C.ready);
@@ -520,7 +566,7 @@ function tick() {
 // ---- photo access: readings can overlap, so each is numbered and lands only if nothing newer has ----
 async function refreshAccess() {
   const n = dispatch(C.accessStart);
-  const access = await lib.checkAccess().catch(() => null);
+  const access = await io(lib.checkAccess(), CHECK_MS).catch(() => null);
   dispatch(m => C.accessRefreshed(m, n, access));
 }
 
@@ -561,16 +607,19 @@ export function reload(): Promise<void> {
 async function loadOnce() {
   const ask = C.loadAsk(model);
   // Access is read before and after: only answers given while it was full both times may remove anything.
-  const accessBefore = model.s.access === 'all' ? await lib.checkAccess().catch(() => null) : null;
-  const items = await lib.loadItems();
+  // Every lookup is timed (the re-read 5 of 2026-11-25: one that never answered held every later reload back).
+  const accessBefore = model.s.access === 'all' ? await io(lib.checkAccess(), CHECK_MS).catch(() => null) : null;
+  const items = await io(lib.loadItems(), LIST_MS);
   // The saved burst frames are checked too: one deleted, hidden away or made its burst's own photo since goes (full
   // access); only the frames shared now show (limited).
-  const frameLive = ask.had.size && C.isLive(ask.askedWith) ? await check([...ask.had.keys()], false).catch(() => null) : undefined;
+  // Frames deleted here are asked about too: one restored from Recently Deleted comes back.
+  const ids = [...ask.had.keys(), ...[...ask.back.keys()].filter(id => !ask.had.has(id))];
+  const frameLive = ids.length && C.isLive(ask.askedWith) ? await io(check(ids, false), CHECK_MS).catch(() => null) : undefined;
   // No lookup removes a choice (the re-read 3 of 2026-11-25): a photo not listed now keeps its mark, out of view.
   // Removing frames from the index: Photos is asked whether access is still full first (round 4).
   let accessNow: lib.Access | null | undefined;
   if (!C.loadStale(model, ask) && C.framesAfter(model, ask, frameLive).hidden !== model.s.hidden)
-    accessNow = await lib.checkAccess().catch(() => null);
+    accessNow = await io(lib.checkAccess(), CHECK_MS).catch(() => null);
   const out = dispatch(m => C.libraryLoaded(m, { ask, items, frameLive, accessNow, accessBefore }));
   if (out === 'again') again = true;
 }
@@ -634,7 +683,7 @@ export async function commitSet(
       // The preview's way, through the photo list's own library.
       const s = model.s;
       const listed = toss.map(id => s.byId.get(id)).filter((i): i is Item => !!i && !s.hidden.has(i.id));
-      const [favs, shown] = await Promise.all([Promise.all(toss.map(id => lib.isFavorite(id))), lib.stillListed(listed)]);
+      const [favs, shown] = await io(Promise.all([Promise.all(toss.map(id => lib.isFavorite(id))), lib.stillListed(listed)]), LIST_MS);
       const inList = new Set(listed.map(i => i.id));
       ok = new Set(toss.filter((id, n) => !favs[n] && (!inList.has(id) || shown.has(id))));
     }

@@ -11,6 +11,8 @@ jest.mock('../../../modules/smart-clear', () => ({
 const mockAssetDelete = jest.fn();
 /** What the photo list's library lists, one answer per query (the last one repeats). */
 const mockListed: { id: string }[][] = [];
+/** Which listing (counted from 1) throws or never answers (the after-check of a delete, the re-read 5 of 2026-11-25). */
+const mockQuery = { calls: 0, failAt: 0, hangAt: 0 };
 jest.mock('expo-media-library', () => ({
   AssetField: { MEDIA_TYPE: 'mediaType', CREATION_TIME: 'creationTime' },
   MediaType: { IMAGE: 'image', VIDEO: 'video' },
@@ -23,6 +25,9 @@ jest.mock('expo-media-library', () => ({
       return this;
     }
     async exeForMetadata() {
+      mockQuery.calls++;
+      if (mockQuery.calls === mockQuery.failAt) throw new Error('photos busy');
+      if (mockQuery.calls === mockQuery.hangAt) return new Promise(() => {});
       const rows = mockListed.length > 1 ? mockListed.shift() : mockListed[0];
       return (rows ?? []).map(r => ({ ...r, creationTime: 1, mediaType: 'image' }));
     }
@@ -45,6 +50,7 @@ beforeEach(() => {
   mockSmart.check.mockReset();
   mockAssetDelete.mockReset();
   mockListed.length = 0;
+  Object.assign(mockQuery, { calls: 0, failAt: 0, hangAt: 0 });
 });
 
 describe('42v phone: Photos is asked through Smart Clear, burst frames included', () => {
@@ -73,6 +79,23 @@ describe('42v phone: Photos is asked through Smart Clear, burst frames included'
     expect(await phone.deleteItems(['a'])).toBe('cancelled');
     mockAssetDelete.mockRejectedValueOnce(new Error('disk'));
     expect(await phone.deleteItems(['a'])).toBe('failed');
+  });
+
+  it('without Smart Clear, an after-check that fails or never answers reports nothing deleted (M7: fails closed)', async () => {
+    mockSmart.on = false;
+    mockListed.push([{ id: 'a' }]); // 'b' left Photos before the delete was asked
+    mockAssetDelete.mockResolvedValue(undefined);
+    mockQuery.failAt = 2;
+    expect(await phone.deleteItems(['a', 'b'])).toEqual([]);
+    jest.useFakeTimers();
+    try {
+      Object.assign(mockQuery, { calls: 0, failAt: 0, hangAt: 2 });
+      const r = phone.deleteItems(['a', 'b']);
+      await jest.advanceTimersByTimeAsync(31_000);
+      expect(await r).toEqual([]);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('a check gives each photo Photos still has, nothing for one gone, and null without Smart Clear', async () => {

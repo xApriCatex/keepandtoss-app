@@ -28,14 +28,16 @@ app does.
 4. **Saving is a single loop that writes snapshots.** Each pass takes one snapshot of the model, writes the files
    from it, then reports back with a command (`savedMarks(version)`). A file is "clean" when the version on disk is
    the version in memory; the loop runs until everything is clean. Writes never race each other because there is only
-   one loop. The daily count is written only after the choices it paid for are on disk (or are already clean). A count
-   that goes down on any day (an Undo) is written first, day by day the smaller of old and new, and if that write
-   fails or must wait the choices wait too: **a refund that is not on disk never lets the Undo be recorded.**
+   one loop. The daily count and the deletion total travel inside the choices file, so one atomic write records a
+   choice and what it cost together (round 4, below).
    **Repairs run once**: a damaged copy found at launch is rewritten at once, never re-applied at every launch.
    **The slow-save warning uses a clock that never goes backwards** (`performance.now`), never the phone's date.
 5. **Atomic writes.** Each file is written to a temporary name and moved over the old one (`storage.native.ts`, with
-   a `.old` copy as a fallback for a crash mid-move); the keychain write is a single key. A reader always sees a whole
-   old file or a whole new one.
+   a `.old` copy as a fallback for a crash mid-move). A reader always sees a whole old file or a whole new one.
+   **Every native call has a time limit** (`io()` in `store.ts`, `JOB_MS` in `storage.native.ts`): a write that never
+   answers is given up on, its job number goes stale, and its late steps stop before they touch a newer job's file. The
+   delete prompt and the system access prompt are the only calls without one (the person may take as long as they like,
+   and the delete freeze must hold until Photos answers).
 6. **A failed read locks saving.** A file that exists but cannot be read (phone locked after restart, damaged bytes)
    is never treated as "nothing saved": that file is not written over, the app shows the save warning with Try again,
    and choices made meanwhile are merged in when a read works (the newer choice wins). Damaged bytes are copied aside
@@ -45,6 +47,34 @@ app does.
    call, only what Photos really deleted is removed. **While a delete is out, its photos are frozen:** the list is
    frozen in the same step it is made (`sending`), and Undo, set Undo, rescue, Keep and Start over are refused for
    them with a plain message until Photos answers; its answer is then applied to those same photos, by identity.
+
+## Round 4 (2026-11-25): one store, the keychain only a mirror
+
+**Decision.** `marks.json` alone holds the choices, the deletion total and today's free count, written in one atomic
+write. The keychain keeps a copy of the highest count per day so a reinstall does not hand out a fresh 100. It is
+written after the file, best effort, and only ever upward; a failure there is only logged. It is read once at
+start-up. Undo never touches it. Every refund, rollback and reconcile path between the two is deleted.
+
+**Why.** Five outside reads in a row found new ways for the two stores to disagree: a refund on one side and not the
+other, a rollback that raced a newer write, a reconcile that read one store late. Each fix added a path, and each path
+was a new place to disagree. Two stores that must agree only become safe with a transaction across both, which iOS does
+not offer for a file and the keychain. One store with one write cannot disagree with itself.
+
+**What the count is.** The count in the choices file wins whenever it is valid. The keychain fills in only when the
+file holds none: a fresh install, a reinstall, an old file from before round 4, or a file that cannot be read or holds a
+damaged count. A damaged count in the file counts the day as used up. (The brief said "the higher of the two"; that
+would take back every Undo refund at the next start-up, because the keychain never goes down, so the file wins.)
+
+**Accepted, and why.**
+- A reinstall after an Undo can come back with the higher count from before the Undo. It is the owner's side of the
+  trade: free swipes are never handed out twice, at the cost of a refund now and then lost across a reinstall.
+- A keychain read that fails followed by a mirror write can lower the keychain to the file's true count. It is still
+  the truth about today; only the reinstall copy of a day's peak is lost.
+- A late, older keychain write can land after a newer one. Same reach: the reinstall copy only.
+- `b.gone` (photos Photos confirmed deleted) protects only the running session; a choices file read later in that
+  session is filtered by it, and Photos itself no longer lists those photos after a restart.
+- A Smart-Clear-less delete whose after-check fails or never answers reports nothing deleted: those photos keep their
+  Toss and the deletion total undercounts. Wrongly dropping a choice for a photo that may still be there is worse.
 
 ## Would a small database (expo-sqlite) beat this?
 
@@ -68,7 +98,8 @@ of choices, measured by `extremes.test.ts`) or if a second process (a widget, a 
   of the old commit), not only one that passes after.
 - Apply a platform's answer in the same command that receives it; follow-up lookups only narrow what stays hidden.
 - Anything Photos confirmed deleted goes in `b.gone` and every later read of saved choices filters it out.
-- A refund that cannot be saved is recorded in `b.refundOwed`; the save pass writes the choices with that Undo put
-  back (`marksHeld`) so other choices still reach the disk.
+- Never add a second place that must agree with the choices file. If a copy elsewhere is needed (the keychain for a
+  reinstall), it is a mirror: written after the file, best effort, only ever upward, read once at start-up, and its
+  failure is a log line, never a save warning or a reason to hold a choice back.
 - Frames kept out of view (`b.unshared`) leave it only on a positive answer that they exist.
 - Side jobs go through `side()`, which waits for the job before it only up to STALL_MS.

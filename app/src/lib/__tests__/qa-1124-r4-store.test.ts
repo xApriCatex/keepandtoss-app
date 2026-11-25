@@ -315,10 +315,18 @@ describe('round 4 / 43bn: every kind of damaged daily count counts the day as us
     });
   }
 
-  it('the damaged record is written over at once, even while the choices file is locked', async () => {
+  it('round 4 makes "written over while the choices file is locked" impossible: the keychain is only ever written after the file, and then holds the used-up day', async () => {
     const s = await boot({ 'secret:quota': '{"day":"20' }, ['marks.json']);
     await settle();
     expect(s.getState().marksLocked).toBe(true);
+    expect(mockFiles['secret:quota']).toBe('{"day":"20'); // nothing written before the file
+    expect(s.decide('a', 'keep', false)).toBe(false);
+    mockBroken.delete('marks.json');
+    await s.retrySave();
+    await settle();
+    expect(s.getState().marksLocked).toBe(false);
+    // No file had a count: the damaged keychain counts the day as used up; it is written into the file, then mirrored.
+    expect(JSON.parse(mockFiles['marks.json']).quota).toEqual({ day: today, used: quota.FREE_PER_DAY });
     expect(JSON.parse(mockFiles['secret:quota'])).toEqual({ day: today, used: quota.FREE_PER_DAY });
   });
 });
