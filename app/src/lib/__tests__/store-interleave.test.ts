@@ -10,7 +10,9 @@
 //  - nothing decided is lost across a restart, and what is on disk is what is in memory once saving settles;
 //  - the free daily count is never more generous than the decisions made, and exact when the keychain is healthy;
 //  - a damaged save is copied aside before it is written over, never written while it cannot be read, and a damaged
-//    daily count gives no free decisions that day.
+//    daily count gives no free decisions that day;
+//  - while Photos is deleting, the photos sent are frozen: Undo, rescue and Start over are refused for them, and a
+//    refusal only ever happens while a delete is out (the re-read 3 of 2026-11-25).
 import type { Item } from '../sessions';
 
 type Access = 'all' | 'limited' | 'denied';
@@ -29,6 +31,10 @@ const mockW = {
   lockedReads: new Set<string>(), // file names that cannot be read (phone locked after restart)
   failWrites: new Set<string>(),
   keychainLocked: false,
+  /** The keychain is readable but turns writes down (the re-read 3 of 2026-11-25: a refund it rejected). */
+  keychainWritesFail: false,
+  /** While set, Photos holds every delete request until the step that set it lets go. */
+  deleteGate: null as Promise<void> | null,
   /** The damaged marks bytes that must be copied aside before marks.json is written over. */
   damaged: null as string | null,
   /** Start over tapped since the lock: writing over the unreadable file is then what was asked. */
@@ -44,6 +50,8 @@ const mockItem = (id: string): Item => ({ id, time: T0 - 1000 * Number(id.slice(
 const mockExists = (id: string) => mockW.items.has(id) || mockW.frames.has(id);
 const mockVisible = (id: string) =>
   mockExists(id) && (mockW.access === 'all' || (mockW.access === 'limited' && mockW.shared.has(id)));
+/** The bytes are among the damaged copies kept aside (one per line, added to, never written over). */
+const mockAside = (raw: string) => (mockW.files['marks.unreadable.json'] ?? '').split('\n').includes(raw);
 const mockTick = () => new Promise<void>(r => setImmediate(r));
 /** One answer from outside: worked out now or when it lands, after 0-2 turns. An instance killed meanwhile (a
  *  restart) never hears back. */
@@ -101,7 +109,20 @@ jest.mock('../library', () => ({
     for (const id of ids)
       if (mockExists(id) && mockW.truth.get(id) !== 'toss') mockW.violations.push(`sent to delete but ${mockW.truth.get(id) ?? 'undecided'}: ${id}`);
     mockW.sent.push([...ids]);
-    return mockOp(() => {
+    const gate = mockW.deleteGate;
+    if (gate) return gate.then(() => mockDelete(ids));
+    return mockDelete(ids);
+  },
+  onLibraryChange: (cb: () => void) => {
+    mockW.libCbs.push({ gen: mockW.gen, cb });
+    return () => {};
+  },
+  listId: (id: string) => id,
+  isFavorite: async () => false,
+  stillListed: async (l: { id: string }[]) => new Set(l.map(i => i.id)),
+}));
+function mockDelete(ids: string[]) {
+  return mockOp(() => {
       const r = mockW.rnd();
       if (r < 0.15) return 'cancelled';
       if (r < 0.25) return 'failed';
@@ -115,15 +136,7 @@ jest.mock('../library', () => ({
       if (done.length) mockLibChanged();
       return done.length === ids.length ? 'deleted' : done;
     }, false);
-  },
-  onLibraryChange: (cb: () => void) => {
-    mockW.libCbs.push({ gen: mockW.gen, cb });
-    return () => {};
-  },
-  listId: (id: string) => id,
-  isFavorite: async () => false,
-  stillListed: async (l: { id: string }[]) => new Set(l.map(i => i.id)),
-}));
+}
 jest.mock('../storage', () => ({
   readText: (n: string) =>
     mockOp(() => {
@@ -135,7 +148,7 @@ jest.mock('../storage', () => ({
       if (mockW.failWrites.has(n)) throw new Error('disk full');
       if (n === 'marks.json') {
         if (mockW.lockedReads.has(n) && !mockW.resetSinceLock) mockW.violations.push('marks.json written while it could not be read');
-        if (mockW.damaged !== null && mockW.files['marks.unreadable.json'] !== mockW.damaged)
+        if (mockW.damaged !== null && !mockAside(mockW.damaged))
           mockW.violations.push('damaged marks.json written over before it was copied aside');
       }
       mockW.files[n] = t;
@@ -151,7 +164,7 @@ jest.mock('../storage', () => ({
     }),
   writeSecret: (k: string, v: string) =>
     mockOp(() => {
-      if (mockW.keychainLocked) throw new Error('keychain locked');
+      if (mockW.keychainLocked || mockW.keychainWritesFail) throw new Error('keychain locked');
       mockW.files[`secret:${k}`] = v;
     }, false),
 }));
@@ -184,6 +197,10 @@ class Run {
   /** The choices on disk when the marks file could not be read: an undo meanwhile brings the saved one back. */
   lockedTruth: Map<string, Kind> | null = null;
   pending: Promise<unknown>[] = [];
+  /** Empty Bin calls not yet answered in this instance: a 'deleting' refusal needs one. */
+  deletesOut = 0;
+  /** A scan taken earlier, handed back late (an old snapshot), or as the scanner's 'hot' cached list. */
+  oldScan: { list: Item[]; from: import('../store').ScanFrom } | null = null;
   nextId = 100; // Photos never reuses an id
   constructor(
     public seed: number,
@@ -252,6 +269,7 @@ class Run {
       s = require('../store');
     });
     this.s = s;
+    this.deletesOut = 0;
     await s.init();
     await this.settle();
   }
@@ -294,7 +312,7 @@ class Run {
     if (!st.marksLocked && !mockW.failWrites.size && !st.saveFailed) {
       const raw = mockW.files['marks.json'] ?? '{"kept":[],"tossed":[]}';
       // A damaged file nothing new was chosen over may stay as it is, once its bytes are kept aside.
-      const aside = raw === mockW.files['marks.unreadable.json'];
+      const aside = mockAside(raw);
       const disk = this.s.parseMarks(aside ? '{"kept":[],"tossed":[]}' : raw);
       if (!disk) this.fail(`${where}: marks.json unreadable after saving settled`);
       const a = JSON.stringify([[...disk.marks.kept].sort(), [...disk.marks.tossed].sort()]);
@@ -325,6 +343,11 @@ class Run {
     const u = this.undo.pop();
     if (!u) return 'undo: nothing';
     const ok = this.s.unmark(u.id, u.charged, u.kind);
+    if (ok === 'deleting') {
+      this.refused(`undo ${u.id}`, u.id);
+      this.undo.push(u); // the screen keeps it in its history
+      return `undo ${u.id} -> refused, deleting`;
+    }
     if (ok && u.charged && u.charged === this.today) this.ledger.set(u.charged, (this.ledger.get(u.charged) ?? 0) - 1);
     this.sync(u.id);
     return `undo ${u.id} -> ${ok}`;
@@ -332,13 +355,58 @@ class Run {
   rescue() {
     const id = this.pick(this.s.binIds());
     if (!id) return 'rescue: bin empty';
-    this.s.rescue(id);
+    if (this.s.rescue(id) === 'deleting') {
+      this.refused(`rescue ${id}`, id);
+      return `rescue ${id} -> refused, deleting`;
+    }
     this.sync(id);
     return `rescue ${id}`;
   }
+  /** A refusal because Photos is deleting: only while a delete is out, and nothing about the photo changed. */
+  refused(what: string, id: string | null) {
+    if (!this.deletesOut) this.fail(`${what} refused as deleting with no delete out`);
+    if (id && this.kindOf(id) !== 'toss') this.fail(`${what} refused as deleting but ${id} is ${this.kindOf(id) ?? 'unmarked'}`);
+  }
   emptyBin() {
-    this.fire(this.s.emptyBin());
+    this.deletesOut++;
+    const g = mockW.gen;
+    this.fire(
+      this.s.emptyBin().finally(() => {
+        if (g === mockW.gen) this.deletesOut--;
+      }),
+    );
     return `empty bin (${this.s.binIds().length})`;
+  }
+  /** Empty Bin with Photos holding the request: every change to a photo sent is tried, and each must be refused, until
+   *  the answer lands; then the result is applied to those same photos (the re-read 3 of 2026-11-25 High). */
+  async deletePending() {
+    if (!this.s.binIds().length) return 'delete pending: bin empty';
+    let release!: () => void;
+    mockW.deleteGate = new Promise<void>(r => (release = r));
+    const before = mockW.sent.length;
+    this.emptyBin();
+    await this.settle();
+    mockW.deleteGate = null;
+    const sent = mockW.sent.slice(before).flat();
+    const tried: string[] = [];
+    if (sent.length) {
+      for (const id of sent) {
+        if (this.kindOf(id) !== 'toss') this.fail(`delete pending: ${id} sent but ${this.kindOf(id) ?? 'unmarked'}`);
+        if (this.s.rescue(id) !== 'deleting') this.fail(`delete pending: rescue of ${id} was not refused`);
+        const u = this.undo.find(x => x.id === id);
+        if (u && this.s.unmark(u.id, u.charged, u.kind) !== 'deleting') this.fail(`delete pending: undo of ${id} was not refused`);
+        if (this.kindOf(id) !== 'toss') this.fail(`delete pending: ${id} changed while Photos was deleting it`);
+        tried.push(id);
+      }
+      if (this.s.startOver() !== 'deleting') this.fail('delete pending: Start over was not refused');
+    }
+    // Other changes meanwhile: a swipe, an Undo of something not sent, a scan.
+    if (this.r() < 0.5) this.log.push(`  meanwhile ${this.swipe()}`);
+    if (this.r() < 0.3) this.log.push(`  meanwhile ${this.scan()}`);
+    release();
+    await this.settle();
+    for (const id of sent) this.sync(id);
+    return `delete pending [${sent.join(',')}]: refused ${tried.length} changes`;
   }
   reload() {
     this.fire(this.s.reload());
@@ -378,22 +446,49 @@ class Run {
     if (st.access !== 'all' && st.access !== 'limited') return 'scan: no access';
     // The scanner lists the frames it can see with the access it ran under (which may be stale).
     const list = [...mockW.frames].filter(mockVisible).map(mockItem);
+    if (this.r() < 0.4) {
+      // Begun now, its list handed back later (the re-read 3 of 2026-11-25: an old scan relisted a pulled frame).
+      this.oldScan = { list, from: this.s.scanStart() };
+      return `scan begun [${list.map(i => i.id).join(',')}]`;
+    }
     this.s.setHidden(list);
     return `scan [${list.map(i => i.id).join(',')}]`;
+  }
+  lateScan() {
+    const o = this.oldScan;
+    if (!o) return 'late scan: none begun';
+    this.oldScan = null;
+    // Half the time as the scanner's cached 'hot' list, which may never heal anything.
+    const hot = this.r() < 0.5;
+    this.s.setHidden(o.list, hot ? { access: null, epoch: -1, v: -1 } : o.from);
+    return `${hot ? 'hot' : 'late'} scan [${o.list.map(i => i.id).join(',')}]`;
+  }
+  keychainRejects() {
+    mockW.keychainWritesFail = true;
+    return 'keychain turns writes down';
   }
   togglePaid() {
     this.paid = !this.paid;
     return this.paid ? 'purchase' : 'refund';
   }
   nextDay() {
+    // Now and then the phone's clock is put back an hour, within the same day (the re-read 3 of 2026-11-25).
+    if (this.r() < 0.15 && quota.dayOf(new Date(this.now - 3600_000)) === this.today) {
+      this.now -= 3600_000;
+      jest.setSystemTime(this.now);
+      return `clock back -> ${new Date(this.now).toISOString()}`;
+    }
     this.now += this.r() < 0.5 ? DAY : 6 * 3600_000;
     jest.setSystemTime(this.now);
     if (this.r() < 0.7) this.app('active');
     return `clock -> ${new Date(this.now).toISOString()}`;
   }
   startOver() {
-    mockW.resetSinceLock = true; // first: an answer with no wait lands inside the call
-    this.s.startOver();
+    if (this.s.startOver() === 'deleting') {
+      this.refused('start over', null);
+      return 'start over -> refused, deleting';
+    }
+    mockW.resetSinceLock = true; // an answer with no wait lands inside the call
     mockW.truth.clear();
     this.lockedTruth = null;
     this.undo = [];
@@ -408,6 +503,7 @@ class Run {
   }
   async healWrites() {
     mockW.failWrites.clear();
+    mockW.keychainWritesFail = false;
     this.fire(this.s.retrySave());
     return 'writes work again; Try again';
   }
@@ -424,6 +520,7 @@ class Run {
     mockW.failWrites.clear();
     mockW.lockedReads.clear();
     mockW.keychainLocked = false;
+    mockW.keychainWritesFail = false;
     this.lockedTruth = null;
     this.fire(this.s.retrySave());
     await this.settle();
@@ -431,6 +528,7 @@ class Run {
     await this.settle();
     await this.checkSettled('before restart');
     this.undo = [];
+    this.oldScan = null;
     if (harm === 'damaged-marks' && mockW.files['marks.json']) {
       const raw = mockW.files['marks.json'];
       mockW.files['marks.json'] = raw.slice(0, Math.max(1, Math.floor(raw.length / 2)));
@@ -480,6 +578,9 @@ class Run {
     else if (r < 0.9) what = await this.restart('damaged-marks');
     else if (r < 0.915) what = await this.restart('damaged-quota');
     else if (r < 0.94) what = await this.restart('locked');
+    else if (r < 0.955) what = await this.deletePending();
+    else if (r < 0.965) what = this.lateScan();
+    else if (r < 0.97) what = this.keychainRejects();
     else {
       await this.checkSettled('settled');
       what = 'settle';
@@ -510,6 +611,8 @@ function resetWorld(seed: number) {
   mockW.lockedReads.clear();
   mockW.failWrites.clear();
   mockW.keychainLocked = false;
+  mockW.keychainWritesFail = false;
+  mockW.deleteGate = null;
   mockW.truth.clear();
   return r;
 }

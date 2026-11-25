@@ -141,11 +141,14 @@ describe('C2 / 43bp, round 3: a damaged row or an older index never costs a deci
     expect(mockFiles['hidden.json']).toBe(bad);
   });
 
-  it('a frame missing from an older index keeps its Toss after a restart: only a photo Photos says is gone loses it', async () => {
+  it('a frame missing from an older index keeps its Toss after a restart, and no lookup removes a choice', async () => {
     const s = await boot({ 'marks.json': marks(['f1', 'a', 'gone']), 'hidden.json': '[]' });
     await settle();
-    expect(s.getState().tossed).toEqual(['f1', 'a']); // 'gone' is in neither the library nor Photos
-    expect(disk().tossed).toEqual(['f1', 'a']);
+    // 'gone' is in neither the library nor Photos: out of view, but its choice stays (the re-read 3 of 2026-11-25:
+    // a lookup that called a photo gone erased choices for photos that were back, or only out of a selection).
+    expect(s.getState().tossed).toEqual(['f1', 'a', 'gone']);
+    expect(s.binIds()).not.toContain('gone');
+    expect(disk().tossed).toEqual(['f1', 'a', 'gone']);
   });
 
   it('a scan with fewer frames than the index (made with limited access) does not remove a frame’s mark', async () => {

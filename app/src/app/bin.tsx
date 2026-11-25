@@ -2,12 +2,12 @@
 // (iOS asks first).
 import { useRouter } from 'expo-router';
 import { useEffect, useId, useMemo, useState } from 'react';
-import { FlatList, Modal, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { Alert, FlatList, Modal, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { countOf, deletedLabel, formatDate, formatDuration, type Item } from '@/lib/sessions';
 import { askIfDue, noteEmptied } from '@/lib/review';
-import { emptyBin, rescue, useStore } from '@/lib/store';
+import { DELETING_MESSAGE, emptyBin, rescue, useStore } from '@/lib/store';
 import { Button } from '@/ui/Button';
 import { useAnnounce } from '@/ui/announce';
 import { LookPhoto } from '@/ui/LookPhoto';
@@ -131,7 +131,7 @@ export default function Bin() {
         onKeep={() => {
           if (look) {
             haptic.decide();
-            rescue(look);
+            if (rescue(look) === 'deleting') Alert.alert('Not yet', DELETING_MESSAGE);
           }
           setLook(null);
         }}

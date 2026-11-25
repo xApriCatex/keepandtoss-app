@@ -3,6 +3,7 @@ import { useLocalSearchParams, useRouter } from "expo-router";
 import { useHeaderHeight } from "expo-router/react-navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  Alert,
   AppState,
   Pressable,
   ScrollView,
@@ -21,6 +22,7 @@ import { useResults } from "@/lib/smartclear/results";
 import { useScan } from "@/lib/smartclear/scanner";
 import { kindOf, PILE_INFO, pileDeck } from "@/lib/smartclear/view";
 import {
+  DELETING_MESSAGE,
   dayDate,
   decide,
   getState,
@@ -156,7 +158,8 @@ export default function Swipe() {
   const today = useStore((s) => s.today);
   const ready = useStore((s) => s.ready);
   const deleted = useStore((s) => s.deleted);
-  const quotaUnread = useStore((s) => s.quotaUnread);
+  // The free count is not known (the keychain's or the copy in the saved choices could not be read): free swipes pause.
+  const quotaUnread = useStore((s) => s.quotaUnread || s.marksLocked);
   const scanning = useScan((s) => s.status === "scanning");
   const { unlimited, price: shownPrice, product } = useUnlock();
   // Round 4: a price being fetched again is not shown (the storefront may have changed).
@@ -247,7 +250,11 @@ export default function Swipe() {
   const undo = () => {
     if (!undoReady) return;
     const last = undoable[undoable.length - 1];
-    unmark(last.id, last.charged, last.kind, last.v);
+    // Photos is deleting this photo right now: the Undo waits, kept in the history (the re-read 3 of 2026-11-25).
+    if (unmark(last.id, last.charged, last.kind, last.v) === "deleting") {
+      Alert.alert("Not yet", DELETING_MESSAGE);
+      return;
+    }
     setHistory(undoable.slice(0, -1));
     setLater((l) => l.filter((x) => x !== last.id));
     setBack({ id: last.id, kind: last.kind });

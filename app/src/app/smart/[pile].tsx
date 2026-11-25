@@ -2,7 +2,7 @@
 // tap a photo to change it, press and hold to see it big. One button decides the whole set; Undo takes it back.
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { AccessibilityInfo, FlatList, Modal, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { AccessibilityInfo, Alert, FlatList, Modal, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { formatDate, formatDuration, photos } from '@/lib/sessions';
@@ -13,7 +13,7 @@ import type { Group, GroupKind, Scored } from '@/lib/smartclear/types';
 import { useResults } from '@/lib/smartclear/results';
 import { PILE_INFO, REASON_TEXT } from '@/lib/smartclear/view';
 import { left as quotaLeft, shortfall } from '@/lib/quota';
-import { commitSet, dayDate, getState, unmarkMany, useStore, type SetCommit } from '@/lib/store';
+import { commitSet, dayDate, DELETING_MESSAGE, getState, unmarkMany, useStore, type SetCommit } from '@/lib/store';
 import { isUnlimited, useUnlock } from '@/lib/unlock';
 import { Button } from '@/ui/Button';
 import { Icon } from '@/ui/Icon';
@@ -45,7 +45,7 @@ export default function SetReview() {
   const today = useStore(s => s.today);
   const access = useStore(s => s.access);
   // Today's free count could not be read (rule 43bn): free sets wait, Unlimited carries on.
-  const paused = useStore(s => s.quotaUnread) && !unlimited;
+  const paused = useStore(s => s.quotaUnread || s.marksLocked) && !unlimited;
   // Kept on an earlier visit: never suggested for the bin, and can't be ticked here.
   const kept = useStore(s => s.kept);
   const results = useResults(!!kind);
@@ -158,7 +158,11 @@ export default function SetReview() {
   const undo = () => {
     const last = history[history.length - 1];
     if (!last) return;
-    unmarkMany(last.commit);
+    // Photos is deleting some of this set right now: the Undo waits, kept in the history (the re-read 3 of 2026-11-25).
+    if (unmarkMany(last.commit) === 'deleting') {
+      Alert.alert('Not yet', DELETING_MESSAGE);
+      return;
+    }
     setHistory(history.slice(0, -1));
     setShortNeed(null);
     haptic.edge();

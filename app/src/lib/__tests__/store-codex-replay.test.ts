@@ -735,9 +735,12 @@ describe('re-read 2 2026-11-25', () => {
     mockF.lockedReads.add('marks.json');
     await boot();
     expect(st().marksLocked).toBe(true);
-    expect(s.decide('B', 'keep', false)).toMatchObject({ charged: '2026-11-25' });
+    // Free decisions pause while the choices (and the count saved with them) cannot be read (re-read 3).
+    expect(s.decide('B', 'keep', false)).toBe(false);
     mockF.lockedReads.clear();
     await s.retrySave();
+    await settle();
+    expect(s.decide('B', 'keep', false)).toMatchObject({ charged: '2026-11-25' });
     await settle();
     expect(s.freeLeft(new Date(T0))).toBe(86);
     await restart();
@@ -897,5 +900,278 @@ describe('re-read 2 2026-11-25', () => {
     await settle();
     expect(mockF.files['marks.unreadable.json']).toBeUndefined();
     expect(s.saveBlocked(st())).toBe(false);
+  });
+});
+
+describe('re-read 3 2026-11-25', () => {
+  const fakeAll = () =>
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'clearImmediate', 'queueMicrotask', 'hrtime', 'performance'] });
+  const HOUR = 3_600_000;
+
+  it('Undo while Photos deletes the photo is refused, and the photo it deletes is not kept afterwards (High)', async () => {
+    mockF.files['marks.json'] = JSON.stringify({ v: 1, kept: ['A'], tossed: [], deleted: 0 });
+    mockF.lockedReads.add('marks.json');
+    await boot();
+    const r = s.decide('A', 'toss', true); // the saved Keep could not be read yet
+    expect(r).toMatchObject({ charged: null });
+    mockF.lockedReads.clear();
+    await s.retrySave();
+    await settle();
+    expect(s.binIds()).toEqual(['A']);
+    hold('deleteItems');
+    const done = s.emptyBin(['A']);
+    await settle();
+    expect(mockF.sent.at(-1)).toEqual(['A']);
+    expect(s.unmark('A', null, 'toss', r ? r.v : null)).toBe('deleting');
+    expect(s.rescue('A')).toBe('deleting');
+    expect(s.startOver()).toBe('deleting');
+    expect(st().tossedSet.has('A')).toBe(true);
+    await land('deleteItems');
+    expect(await done).toBe(1);
+    expect(mockF.items.has('A')).toBe(false);
+    expect(st().kept.has('A')).toBe(false);
+    await restart();
+    expect(st().kept.has('A')).toBe(false);
+    expect(disk().kept).not.toContain('A');
+  });
+
+  it('a free Toss whose Undo is refused while Photos deletes it gives no swipe back (High)', async () => {
+    await boot();
+    const r = s.decide('A', 'toss', false);
+    expect(r).toMatchObject({ charged: '2026-11-25' });
+    await settle();
+    hold('deleteItems');
+    const done = s.emptyBin(['A']);
+    await settle();
+    expect(s.unmark('A', '2026-11-25', 'toss', r ? r.v : null)).toBe('deleting');
+    expect(s.freeLeft(new Date(T0))).toBe(99);
+    await land('deleteItems');
+    await done;
+    expect(s.freeLeft(new Date(T0))).toBe(99);
+    // Once Photos has answered, an Undo of something it did not delete goes through again.
+    keep('B');
+    expect(s.unmark('B', null, 'keep')).toBe(true);
+  });
+
+  it('Undo of a set is refused whole while Photos deletes part of it (High)', async () => {
+    await boot();
+    const c = s.decideMany(
+      [
+        { id: 'A', kind: 'toss' },
+        { id: 'B', kind: 'toss' },
+      ],
+      true,
+    );
+    await settle();
+    hold('deleteItems');
+    const done = s.emptyBin(['A']);
+    await settle();
+    expect(c && 'ids' in c).toBe(true);
+    if (c && 'ids' in c) expect(s.unmarkMany(c)).toBe('deleting');
+    expect(st().tossedSet.has('A') && st().tossedSet.has('B')).toBe(true);
+    await land('deleteItems');
+    await done;
+    expect(st().tossedSet.has('B')).toBe(true);
+  });
+
+  it('a damaged count saved with the choices costs only the day it was found, not each later day it opens (Medium)', async () => {
+    const raw = JSON.stringify({ v: 1, kept: ['A'], tossed: [], deleted: 0, quota: { day: '2026-11-25', used: 0, past: { '2026-11-24': 'x' } } });
+    mockF.files['marks.json'] = raw;
+    await boot();
+    expect(s.freeLeft(new Date(T0))).toBe(0);
+    await settle(); // repaired at once: no new choice is needed to rewrite it
+    for (const d of [1, 2]) {
+      jest.setSystemTime(T0 + d * 24 * HOUR);
+      await restart();
+      expect(s.freeLeft(new Date(T0 + d * 24 * HOUR))).toBe(100);
+    }
+    expect(mockF.files['marks.unreadable.json']).toBe(raw);
+    expect(st().kept.has('A')).toBe(true);
+  });
+
+  it('an Undo whose swipe the keychain will not give back is not recorded: after a restart they still match (Medium)', async () => {
+    await boot();
+    expect(s.decide('A', 'keep', false)).toMatchObject({ charged: '2026-11-25' });
+    await settle();
+    mockF.keychainWritesFail = true;
+    expect(s.unmark('A', '2026-11-25', 'keep')).toBe(true);
+    await settle();
+    expect(s.saveBlocked(st())).toBe(true);
+    expect(disk().kept).toContain('A'); // the choices wait for the count
+    await restart();
+    expect(st().kept.has('A')).toBe(true);
+    expect(s.freeLeft(new Date(T0))).toBe(99);
+  });
+
+  it('the save warning still shows when the phone clock is put back an hour while a write hangs (Medium)', async () => {
+    let mono = 1000;
+    const spy = jest.spyOn(performance, 'now').mockImplementation(() => mono);
+    try {
+      fakeAll();
+      jest.setSystemTime(T0);
+      await boot();
+      hold('write:marks.json');
+      keep('A');
+      await settle();
+      toss('B'); // waits behind the slow write
+      mono += 2900;
+      jest.advanceTimersByTime(2900);
+      expect(s.saveBlocked(st())).toBe(false);
+      jest.setSystemTime(Date.now() - HOUR); // the phone's clock is put back between the two passes
+      await landThen('write:marks.json', () => hold('write:marks.json')); // the second pass is slow too
+      mono += 200;
+      jest.advanceTimersByTime(200);
+      expect(s.saveBlocked(st())).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('a Bin frame Photos called gone, restored and found by a scan just after the delete reply, keeps its Toss (Medium)', async () => {
+    mockF.frames = new Set(['F']);
+    await boot();
+    s.setHidden(frames());
+    toss('F');
+    await settle();
+    hold('deleteItems');
+    const emptied = s.emptyBin(['F']);
+    await settle();
+    mockF.frames.delete('F'); // iOS skipped it, and Photos now says it is gone
+    await land('deleteItems');
+    mockF.frames.add('F'); // restored, and a scan finds it right after the reply
+    s.setHidden(frames());
+    expect(await emptied).toBe(0);
+    await settle();
+    await restart();
+    expect(s.binIds()).toContain('F');
+  });
+
+  it('a kept photo gone from Photos for a moment and restored later keeps its Keep (Medium)', async () => {
+    await boot();
+    keep('A');
+    await settle();
+    mockF.items.delete('A');
+    await s.reload(); // the last lookup sees it gone
+    await settle();
+    mockF.items.add('A'); // restored after that lookup, before Photos says so
+    libChanged();
+    await settle();
+    expect(st().kept.has('A')).toBe(true);
+    await restart();
+    expect(st().kept.has('A')).toBe(true);
+  });
+
+  it('a restored Keep outside a Limited selection chosen during the reload is not erased (Medium)', async () => {
+    await boot();
+    keep('A');
+    await settle();
+    mockF.items.delete('A');
+    hold('check');
+    void s.reload();
+    await settle();
+    await landThen('check', () => hold('checkAccess')); // Photos says A is gone; the final access check waits
+    mockF.items.add('A'); // restored before that reply
+    hold('check');
+    await land('checkAccess');
+    mockF.access = 'limited'; // the person switches to Limited before the next lookup; A is not shared
+    mockF.shared = new Set(['B']);
+    await land('check');
+    mockF.access = 'all';
+    app('background');
+    app('active');
+    await settle();
+    await restart();
+    expect(st().kept.has('A')).toBe(true);
+  });
+
+  it("the scanner's cached list never puts back a frame a newer lookup took out of view (Medium)", async () => {
+    mockF.frames = new Set(['F1', 'F2']);
+    await boot();
+    s.setHidden(frames());
+    toss('F2');
+    await settle();
+    expect(s.binIds()).toContain('F2');
+    const old = frames();
+    mockF.frames.delete('F2');
+    await s.reload();
+    await settle();
+    expect(s.binIds()).not.toContain('F2');
+    s.setHidden(old, { access: null, epoch: -1, v: -1 }); // 'hot': the snapshot from before
+    await settle();
+    expect(s.binIds()).not.toContain('F2');
+    expect(st().tossedSet.has('F2')).toBe(true); // its choice stays
+  });
+
+  it('no free decision while the choices file, and the count saved in it, cannot be read (Medium)', async () => {
+    mockF.files['secret:quota'] = JSON.stringify({ day: '2026-11-25', used: 99 });
+    mockF.files['marks.json'] = JSON.stringify({ v: 1, kept: [], tossed: [], deleted: 0, quota: { day: '2026-11-25', used: 100 } });
+    mockF.lockedReads.add('marks.json');
+    await boot();
+    expect(st().marksLocked).toBe(true);
+    expect(s.decide('A', 'keep', false)).toBe(false);
+    expect(s.decide('A', 'keep', true)).toMatchObject({ charged: null }); // paid ones go on
+    mockF.lockedReads.clear();
+    await s.retrySave();
+    await settle();
+    expect(s.freeLeft(new Date(T0))).toBe(0);
+  });
+
+  it("yesterday's refund and today's charge, saved across midnight behind a slow write, both stay as made (Medium)", async () => {
+    const late = new Date(2026, 10, 24, 23, 59).getTime();
+    jest.setSystemTime(late);
+    await boot();
+    const r = s.decide('A', 'keep', false);
+    expect(r).toMatchObject({ charged: '2026-11-24' });
+    await settle();
+    hold('write:marks.json');
+    keep('C'); // a paid choice whose write hangs
+    await settle();
+    expect(s.unmark('A', '2026-11-24', 'keep', r ? r.v : null)).toBe(true); // before midnight: the swipe comes back
+    jest.setSystemTime(T0);
+    expect(s.decide('B', 'keep', false)).toMatchObject({ charged: '2026-11-25' });
+    hold('writeSecret');
+    await land('write:marks.json');
+    await landThen('writeSecret', () => hold('writeSecret')); // the first count lands, the second never does
+    await settle();
+    await restart();
+    expect(st().kept.has('A')).toBe(false);
+    expect(st().kept.has('B') && st().kept.has('C')).toBe(true);
+    expect(s.freeLeft(new Date(T0))).toBe(99);
+    expect(s.freeLeft(new Date(late))).toBe(100);
+  });
+
+  it("yesterday's refund and today's charge across midnight: killed before the count is written, they still match (Medium)", async () => {
+    const late = new Date(2026, 10, 24, 23, 59).getTime();
+    jest.setSystemTime(late);
+    await boot();
+    const r = s.decide('A', 'keep', false);
+    await settle();
+    hold('write:marks.json');
+    keep('C');
+    await settle();
+    expect(s.unmark('A', '2026-11-24', 'keep', r ? r.v : null)).toBe(true);
+    jest.setSystemTime(T0);
+    expect(s.decide('B', 'keep', false)).toMatchObject({ charged: '2026-11-25' });
+    hold('writeSecret'); // the keychain never answers again
+    await land('write:marks.json');
+    await settle();
+    await restart();
+    expect(s.freeLeft(new Date(late))).toBe(st().kept.has('A') ? 99 : 100);
+    expect(s.freeLeft(new Date(T0))).toBe(st().kept.has('B') ? 99 : 100);
+  });
+
+  it('Start over whose cleanup note never answers still removes the old bytes (Low)', async () => {
+    fakeAll();
+    jest.setSystemTime(T0);
+    mockF.files['marks.json'] = JSON.stringify({ v: 1, kept: ['A'], tossed: [], deleted: 0 });
+    mockF.files['marks.unreadable.json'] = 'OLD';
+    await boot();
+    hold('write:marks.forget-owed');
+    s.startOver();
+    await settle();
+    jest.advanceTimersByTime(3100);
+    await settle();
+    expect(mockF.files['marks.unreadable.json']).toBeUndefined();
+    expect(st().kept.size).toBe(0);
   });
 });

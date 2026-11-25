@@ -6,7 +6,7 @@ import { useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { chooseMore, openSettings } from '@/lib/library';
-import { startOver, useStore } from '@/lib/store';
+import { DELETING_MESSAGE, startOver, useStore } from '@/lib/store';
 import { PRIVACY, restore, SITE, useUnlock, type RestoreResult } from '@/lib/unlock';
 import { Icon } from '@/ui/Icon';
 import { SaveBanner } from '@/ui/SaveBanner';
@@ -35,7 +35,14 @@ export default function Settings() {
       'Every photo goes back to unsorted, and the bin is emptied without deleting anything. Your photos are not touched.',
       [
         { text: 'Cancel', style: 'cancel' },
-        { text: 'Start over', style: 'destructive', onPress: startOver },
+        {
+          text: 'Start over',
+          style: 'destructive',
+          // Refused while Photos is deleting from the bin: those photos' choices are frozen until it answers.
+          onPress: () => {
+            if (startOver() === 'deleting') Alert.alert('Not yet', DELETING_MESSAGE);
+          },
+        },
       ],
     );
 

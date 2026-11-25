@@ -425,7 +425,9 @@ async function readMarks(): Promise<boolean> {
             // only one that still held it). Not when Start over owes their removal: those bytes are to be forgotten.
             // A copy that is there but cannot be read: saving stays off, as for the choices themselves.
             const prev = forgetOwed ? null : await readText(UNREADABLE_FILE);
-            const add = bytes.split(SEP).filter(f => !prev?.includes(f));
+            // Compared whole, never as a part of another copy: a file cut off twice is a prefix of the first cut.
+            const have = prev === null ? [] : prev.split(SEP);
+            const add = bytes.split(SEP).filter(f => !have.includes(f));
             if (add.length) await writeText(UNREADABLE_FILE, prev ? [prev, ...add].join(SEP) : add.join(SEP));
             // This newer copy replaced the one owed a removal: the note must not remove it at the next launch. A note
             // that cannot be removed keeps saving off, or the next launch would remove the only copy of these bytes.
