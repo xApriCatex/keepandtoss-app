@@ -991,6 +991,7 @@ describe('re-read 3 2026-11-25', () => {
     expect(st().kept.has('A')).toBe(true);
     const r = await s.decide('A', 'toss', true);
     expect(r).toMatchObject({ charged: null });
+    console.log("DBG", st().items.map(i => i.id), [...st().tossed], st().access, st().kept);
     expect(s.binIds()).toEqual(['A']);
     hold('deleteItems');
     const done = s.emptyBin(['A']);
