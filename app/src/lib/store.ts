@@ -82,11 +82,15 @@ const writeSecret = (k: string, v: string) => call(() => disk.writeSecret(k, v))
 // ---- the one writer: a serial queue ----
 let model: C.Model = C.initial(quota.dayOf(new Date()));
 const listeners = new Set<() => void>();
-const repo = db.repo();
+const repo = db.repo(listId);
 /** What the database holds, as of its last commit; null until it has been read. */
 let saved: db.Snap | null = null;
-/** A write threw: it most likely did not commit, but the next one reads what the database holds before writing. */
+/** A write threw and the database could not be read back: it may have committed. The next write reads what the
+ *  database holds and merges (db.merge), and a change the person makes waits until that has worked. */
 let unsure = false;
+/** The database turned out to hold something the model did not know (a write reported as failed had committed): the
+ *  model takes it, on top of its own changes since `base`, once the command running now has applied (catchUp). */
+let drift: { base: db.Snap; now: db.Snap } | null = null;
 /** The last write failed and its change is still owed. */
 let writeFailed = false;
 /** A database call has been out longer than STALL_MS. */
@@ -174,18 +178,58 @@ async function timed<T>(f: () => Promise<T>): Promise<T> {
 /** Writes what the model now holds, in one transaction. True when it committed. */
 async function write(want: db.Snap, src: string): Promise<boolean> {
   if (!saved) return false;
+  const base = saved;
+  const check = unsure;
+  let got: db.Snap;
   try {
-    await timed(() => repo.save(unsure ? null : saved, want, Date.now(), src));
+    got = await timed(() => repo.save(base, want, Date.now(), src, check));
   } catch {
-    unsure = true;
     writeFailed = true;
-    return false;
+    if (!(await readBack(base, want))) return false;
+    got = want;
   }
-  saved = want;
+  saved = got;
   unsure = false;
   writeFailed = false;
+  if (got !== want && !db.same(got, want)) drift = { base, now: got };
   mirror();
   return true;
+}
+/** A transaction threw. It may have committed all the same (iOS can fail one after its COMMIT, closing its
+ *  connection: Codex SQLite read 1, High 1), so the database is read again at once. True: it holds `want`, the write
+ *  landed. Otherwise what it holds is what is saved, and the model takes what it did not know (drift). Unreadable:
+ *  unsure, and the next write merges. */
+async function readBack(base: db.Snap, want: db.Snap): Promise<boolean> {
+  let now: db.Snap;
+  try {
+    now = await timed(() => repo.read());
+  } catch {
+    unsure = true;
+    return false;
+  }
+  unsure = false;
+  saved = now;
+  if (db.same(now, want)) return true;
+  if (!db.same(now, base)) drift = { base, now };
+  return false;
+}
+/** The model takes what the database turned out to hold, keeping its own changes since then (db.merge). */
+function catchUp() {
+  if (!drift) return;
+  const m = db.merge(drift.base, C.persisted(model), drift.now, new Date());
+  drift = null;
+  if (!db.same(m, C.persisted(model))) {
+    model = C.adopt(model, m);
+    publish();
+  }
+}
+/** After a write that could not be read back: the next transaction reads what the database holds and merges, before
+ *  anything the person does is worked out from the screen. False: still unsure. */
+async function resync(): Promise<boolean> {
+  if (!unsure) return true;
+  await write(C.persisted(model), 'save');
+  catchUp();
+  return !unsure;
 }
 const writable = () => !!saved && !model.s.marksLocked;
 
@@ -197,7 +241,11 @@ function dispatch<R>(cmd: (m: C.Model) => C.Step<R>, src = 'app'): Promise<R> {
     const r = cmd(model);
     const want = C.persisted(r.m);
     if (r.m === model || !writable() || db.same(saved as db.Snap, want)) return apply(r);
-    return write(want, src).then(() => apply(r));
+    return write(want, src).then(() => {
+      const out = apply(r);
+      catchUp();
+      return out;
+    });
   });
 }
 /** A change the person makes: shown only once it is committed. Refused (`fail`) when the database is unread, or the
@@ -205,15 +253,22 @@ function dispatch<R>(cmd: (m: C.Model) => C.Step<R>, src = 'app'): Promise<R> {
 function decided<R>(cmd: (m: C.Model) => C.Step<R>, fail: R, src: string): Promise<R> {
   return enqueue(async () => {
     if (!writable()) return fail;
+    if (!(await resync())) {
+      publish();
+      return fail;
+    }
     const r = cmd(model);
     if (r.m === model) return r.out;
     const want = C.persisted(r.m);
     if (db.same(saved as db.Snap, want)) return apply(r);
     if (!(await write(want, src))) {
+      catchUp();
       publish();
       return fail;
     }
-    return apply(r);
+    const out = apply(r);
+    catchUp();
+    return out;
   });
 }
 
@@ -224,6 +279,7 @@ function flush(): Promise<void> {
     const want = C.persisted(model);
     if (db.same(saved as db.Snap, want) && !unsure) writeFailed = false;
     else await write(want, 'save');
+    catchUp();
     publish();
   });
 }
@@ -582,22 +638,32 @@ export async function emptyBin(shown?: readonly string[]): Promise<number | 'can
   // as Tosses, not held and not already out with Photos, and records them as out (frozen) before anything is sent. A
   // photo rescued, undone or forgotten meanwhile is not sent; nor is one whose choice never reached the database.
   const send = await enqueue(async (): Promise<string[] | null> => {
+    // A write that could not be read back is settled first, so a rescue that committed while reported as failed is
+    // what the gate works from (Codex SQLite read 1, High 1).
+    if (writable() && !(await resync())) {
+      apply(C.deleteEnd(model));
+      return null;
+    }
     const list = C.deleteList(model, ids);
     if (!list.length || !writable()) {
       apply(C.deleteSend(model, []));
       return [];
     }
     const to = C.persisted(model);
+    const base = saved as db.Snap;
     let granted: string[];
     try {
-      granted = await timed(() => repo.claim(unsure ? null : saved, to, list, Date.now()));
+      granted = await timed(() => repo.claim(base, to, list, Date.now()));
     } catch {
-      unsure = true;
+      // Nothing is sent. If it did commit, the photos it marked as out are freed by the next write (never sent, so
+      // never held); the database is read back so the next write knows.
       writeFailed = true;
+      await readBack(base, to);
       apply(C.deleteEnd(model));
+      catchUp();
       return null;
     }
-    saved = { ...to, pending: new Set(granted) };
+    saved = { ...to, pending: new Set([...to.pending, ...granted]) };
     unsure = false;
     writeFailed = false;
     return apply(C.deleteSend(model, granted));

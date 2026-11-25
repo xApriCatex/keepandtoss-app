@@ -687,18 +687,42 @@ function webRepo(): Repo {
       }
       return { snap, notice };
     },
-    async save(from, to) {
-      if ((from?.aside ?? true) && !to.aside) await disk.removeText(WEB_ASIDE);
-      await disk.writeText(WEB_FILE, webText(to));
+    async read() {
+      const raw = await disk.readText(WEB_FILE);
+      if (raw === null) return EMPTY;
+      const r = importOld({ 'marks.json': raw }, new Date());
+      let pending: string[] = [];
+      try {
+        const p = (JSON.parse(raw) as { pending?: unknown }).pending;
+        if (Array.isArray(p)) pending = p.filter((x): x is string => typeof x === 'string');
+      } catch {}
+      const kept = new Set(r.kept);
+      return {
+        kept,
+        tossed: r.tossed.filter(id => !kept.has(id)),
+        held: r.held,
+        deleted: r.deleted,
+        quota: r.quota,
+        frames: new Map(r.frames.map(i => [i.id, i])),
+        pending: new Set(pending),
+        aside: (await disk.readText(WEB_ASIDE)) !== null,
+      };
     },
-    async claim(_from, to, ids) {
+    async save(base, to) {
+      if (base.aside && !to.aside) await disk.removeText(WEB_ASIDE);
+      await disk.writeText(WEB_FILE, webText(to));
+      return to;
+    },
+    async claim(_base, to, ids) {
       const ok = ids.filter(id => to.tossed.includes(id) && !to.kept.has(id) && !to.held.has(id) && !to.pending.has(id));
       await disk.writeText(WEB_FILE, webText({ ...to, pending: new Set([...to.pending, ...ok]) }));
       return ok;
     },
+    async seen() {},
   };
 }
 
-export function repo(): Repo {
-  return openDb ? sqlRepo(openDb) : webRepo();
+/** `name`: the photo list's name for a photo id (the import makes one name of two). */
+export function repo(name: (id: string) => string = id => id): Repo {
+  return openDb ? sqlRepo(openDb, name) : webRepo();
 }
