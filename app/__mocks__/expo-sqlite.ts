@@ -123,6 +123,9 @@ function rows(db: SqlJsDb, sql: string, params: unknown[]) {
 function conn(name: string, gen: number): Live {
   let l = live.get(name);
   if (!l || l.gen !== gen) {
+    // The older run's connection is never used again (its statements never settle): closed, or sql.js's memory fills
+    // up after a few hundred restarts and every later open fails (a long random run, 2026-11-25).
+    l?.db.close();
     l = { gen, db: new (engine().Database)(ctl.disk.get(name)), inTx: false };
     live.set(name, l);
   }
