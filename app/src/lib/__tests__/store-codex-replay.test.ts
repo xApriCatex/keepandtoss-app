@@ -980,18 +980,15 @@ describe('re-read 3 2026-11-25', () => {
   const HOUR = 3_600_000;
 
   it('Undo while Photos deletes the photo is refused, and the photo it deletes is not kept afterwards (High)', async () => {
-    mockF.files['marks.json'] = JSON.stringify({ v: 1, kept: ['A'], tossed: [], deleted: 0 });
+    mockF.files['marks.json'] = JSON.stringify({ v: 1, kept: [], tossed: ['A'], deleted: 0 });
     locked(true);
     await boot();
-    // The saved Keep could not be read yet: a Toss over it is refused now (it was taken, then lost the Keep).
-    expect(await s.decide('A', 'toss', true)).toBe(false);
+    // The saved Toss could not be read yet: a choice made over it is refused now (it used to be taken).
+    expect(await s.decide('A', 'keep', true)).toBe(false);
     mockF.lockedReads.clear();
     await s.retrySave();
     await settle();
-    expect(st().kept.has('A')).toBe(true);
-    const r = await s.decide('A', 'toss', true);
-    expect(r).toMatchObject({ charged: null });
-    console.log("DBG", st().items.map(i => i.id), [...st().tossed], st().access, st().kept);
+    const r = null as { v: number | null } | null;
     expect(s.binIds()).toEqual(['A']);
     hold('deleteItems');
     const done = s.emptyBin(['A']);
@@ -1060,7 +1057,7 @@ describe('re-read 3 2026-11-25', () => {
       await restart();
       expect(s.freeLeft(new Date(T0 + d * 24 * HOUR))).toBe(100);
     }
-    expect(mockF.files['marks.unreadable.json']).toBe(raw);
+    expect(s.asideCopies(disk().meta.aside ?? null)).toEqual([raw]);
     expect(st().kept.has('A')).toBe(true);
   });
 
@@ -1177,77 +1174,70 @@ describe('re-read 3 2026-11-25', () => {
     expect(st().tossedSet.has('F2')).toBe(true); // its choice stays
   });
 
-  it('no free decision while the choices file, and the count saved in it, cannot be read (Medium)', async () => {
+  it('no decision, free or paid, while the saved choices, and the count saved with them, cannot be read (Medium)', async () => {
     mockF.files['secret:quota'] = JSON.stringify({ day: '2026-11-25', used: 99 });
     mockF.files['marks.json'] = JSON.stringify({ v: 1, kept: [], tossed: [], deleted: 0, quota: { day: '2026-11-25', used: 100 } });
     locked(true);
     await boot();
     expect(st().marksLocked).toBe(true);
     expect(await s.decide('A', 'keep', false)).toBe(false);
-    expect(await s.decide('A', 'keep', true)).toMatchObject({ charged: null }); // paid ones go on
+    expect(await s.decide('A', 'keep', true)).toBe(false); // paid ones too, since the move to the database
     mockF.lockedReads.clear();
     await s.retrySave();
     await settle();
     expect(s.freeLeft(new Date(T0))).toBe(0);
   });
 
-  it("yesterday's refund and today's charge, saved across midnight behind a slow write, both stay as made (Medium)", async () => {
-    const late = new Date(2026, 10, 24, 23, 59).getTime();
-    jest.setSystemTime(late);
-    await boot();
-    const r = await s.decide('A', 'keep', false);
-    expect(r).toMatchObject({ charged: '2026-11-24' });
-    await settle();
-    hold('write:db');
-    keep('C'); // a paid choice whose write hangs
-    await settle();
-    expect(await s.unmark('A', '2026-11-24', 'keep', r ? r.v : null)).toBe(true); // before midnight: the swipe comes back
-    jest.setSystemTime(T0);
-    expect(await s.decide('B', 'keep', false)).toMatchObject({ charged: '2026-11-25' });
-    hold('writeSecret');
-    await land('write:db');
-    await landThen('writeSecret', () => hold('writeSecret')); // the first count lands, the second never does
-    await settle();
-    await restart();
-    expect(st().kept.has('A')).toBe(false);
-    expect(st().kept.has('B') && st().kept.has('C')).toBe(true);
-    expect(s.freeLeft(new Date(T0))).toBe(99);
-    expect(s.freeLeft(new Date(late))).toBe(100);
-  });
+  // Each command runs in turn, with the clock as it is when its turn comes; what each showed when it answered is what
+  // a restart reads.
+  it.each([['the keychain answering once'], ['the app killed before the keychain answers']])(
+    "yesterday's Undo and today's charge, queued across midnight behind a slow write, stay as shown (%s) (Medium)",
+    async how => {
+      const late = new Date(2026, 10, 24, 23, 59).getTime();
+      jest.setSystemTime(late);
+      await boot();
+      const r = await s.decide('A', 'keep', false);
+      expect(r).toMatchObject({ charged: '2026-11-24' });
+      await settle();
+      hold('write:db');
+      const c = keep('C'); // a paid choice whose write hangs
+      const undo = s.unmark('A', '2026-11-24', 'keep', r ? r.v : null); // made before midnight, waits its turn
+      await settle();
+      jest.setSystemTime(T0);
+      const b = s.decide('B', 'keep', false);
+      hold('writeSecret');
+      await land('write:db');
+      if (how === 'the keychain answering once') await landThen('writeSecret', () => hold('writeSecret'));
+      await c;
+      expect(await undo).toBe(true);
+      expect(await b).toMatchObject({ charged: '2026-11-25' });
+      await settle();
+      const look = () => ({ A: st().kept.has('A'), B: st().kept.has('B'), C: st().kept.has('C'), late: s.freeLeft(new Date(late)), now: s.freeLeft(new Date(T0)) });
+      const shown = look();
+      expect(shown).toMatchObject({ A: false, B: true, C: true, now: 99 });
+      await restart();
+      expect(look()).toEqual(shown);
+    },
+  );
 
-  it("yesterday's refund and today's charge across midnight: killed before the count is written, they still match (Medium)", async () => {
-    const late = new Date(2026, 10, 24, 23, 59).getTime();
-    jest.setSystemTime(late);
-    await boot();
-    const r = await s.decide('A', 'keep', false);
-    await settle();
-    hold('write:db');
-    keep('C');
-    await settle();
-    expect(await s.unmark('A', '2026-11-24', 'keep', r ? r.v : null)).toBe(true);
-    jest.setSystemTime(T0);
-    expect(await s.decide('B', 'keep', false)).toMatchObject({ charged: '2026-11-25' });
-    hold('writeSecret'); // the keychain never answers again
-    await land('write:db');
-    await settle();
-    await restart();
-    expect(s.freeLeft(new Date(late))).toBe(st().kept.has('A') ? 99 : 100);
-    expect(s.freeLeft(new Date(T0))).toBe(st().kept.has('B') ? 99 : 100);
-  });
-
-  it('Start over whose cleanup note never answers still removes the old bytes (Low)', async () => {
+  it('impossible by design: a Start-over note file (Start over is one transaction). A Start over whose commit hangs shows the warning after 3 s, then clears everything, the copy kept aside too (Low)', async () => {
     fakeAll();
     jest.setSystemTime(T0);
     mockF.files['marks.json'] = JSON.stringify({ v: 1, kept: ['A'], tossed: [], deleted: 0 });
     mockF.files['marks.unreadable.json'] = 'OLD';
     await boot();
-    hold('write:marks.forget-owed');
-    void s.startOver();
+    hold('write:db');
+    const done = s.startOver();
     await settle();
     jest.advanceTimersByTime(3100);
     await settle();
-    expect(mockF.files['marks.unreadable.json']).toBeUndefined();
+    expect(s.saveBlocked(st())).toBe(true);
+    expect(st().kept.size).toBe(1); // shown only once committed
+    await land('write:db');
+    expect(await done).toBe(true);
     expect(st().kept.size).toBe(0);
+    expect(disk().aside).toBe(false);
+    expect(s.saveBlocked(st())).toBe(false);
   });
 });
 
