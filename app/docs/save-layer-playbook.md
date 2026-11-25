@@ -106,6 +106,42 @@ back to the Bin from `.old` and be deleted. Round 5 (fa9fdf3) closes the class r
   refills it (this also closes "a count repaired from the mirror forgets yesterday"). The older genuine Toss that
   lived only in the archive now comes back held, so the person can toss it again.
 
+## Round 6 (2026-11-25): a note for saves that fail, held photos named one by one
+
+Re-read 8 (reports/kt-save-rebuild-reread8-2026-11-25.md, on fa9fdf3) found three High. Round 6 (524c9e2) fixed them,
+each with a test that fails on fa9fdf3:
+- **"Toss these again" names the photos.** `confirmHeld` needs the ids; the Bin passes only the held photos it shows,
+  so one out of a Limited choice stays held.
+- **The hold note (`marks.hold.json`).** `b.maybeDisk` is every Toss the main file may hold as an ordinary one. After a
+  marks write fails, the note lists those that are no longer ordinary Tosses here (rescued, deleted, held); the next
+  launch holds each. A damaged note holds every Toss; an unreadable one locks the choices. A note found is written into
+  the file as held at once, and removed when a later write leaves nothing to list.
+- **Unproven deletes are held.** A photo sent but not confirmed gone (Expo Go's fallback; a partial Smart Clear answer)
+  is held, so one restored from Recently Deleted needs "Toss these again".
+- **A failed write closes the gate** (`marksWriteFailed`) until a write lands.
+
+**Re-read 9 (reports/kt-save-rebuild-reread9-2026-11-25.md, on 524c9e2): verdict hold. Not fixed (the brief stopped
+the rounds here).** All need a save to fail and the app to close before a retry, or a damaged note; in each the photo is
+shown in the Bin before Delete, and iOS keeps deleted photos in Recently Deleted for 30 days.
+- High: Start over while the file is locked drops the read result, so a failed write then removes a valid note; the old
+  Toss comes back after a restart.
+- High: a rescue newer than both the file and the note: the note write also fails or takes over 3 s; an older snapshot
+  lands while the rescue's write waits and the app closes; a second rescue while the first note waits; Expo Go hold not
+  yet saved when the photo is restored.
+- High: a note reading `[]` or `[""]` (never written by the app; only a damaged file) is taken as "nothing held".
+- Medium: while the native swap's last move is still out, the gate can send a genuine Toss with only `.old` on disk; a
+  late note removal can leave a fully saved Toss marked Check; an unreadable note blocks Start over; reverse id
+  migration (`["A"]` note beside `ph://A`).
+- Read-8 Mediums 2-5 still open: repair allowance and damaged bytes; Undo after a locked read loses a held Toss; Expo Go
+  Limited cannot empty the Bin; web preview tabs and storage.
+
+**The way out is not a tenth patch.** Nine reads have each found a new sequence in the same class: a protection that
+lives in memory or in a second file can always be lost by a failure plus a close. The proven designs either make each
+decision durable before the screen shows it (write-ahead log: append the decision, fsync, then update the UI, as SQLite
+and every journaling store do) or never act without the person seeing the exact list (what the Bin and iOS's own prompt
+already do). Recommended next round: one append-only decision log written before a rescue is shown as done, replacing
+the main file, `.old`, `.bad` and the hold note, with the gate reading only the log. Owner call.
+
 **Open by design after round 5.**
 - `Asset.delete` has no time limit: while iOS holds the delete prompt, Rescue and Start over are refused for those
   photos. A time limit would release the freeze while the request may still land, which could delete a photo rescued
