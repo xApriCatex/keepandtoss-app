@@ -40,8 +40,8 @@ const binnable = (l: lib.Live | undefined) => !!l && !l.fav && !l.away && !l.pic
 
 // ---- calls to Photos and the keychain are timed (round 4 of 2026-11-25) ----
 /** One that has not answered in this long is abandoned: it counts as failed and its late answer is ignored. The
- *  database is not timed: a transaction that has not answered may still commit, so the queue waits for it (the save
- *  warning shows after STALL_MS meanwhile). */
+ *  database's writes are not timed: a transaction that has not answered may still commit, so the queue waits for it
+ *  (the save warning shows after STALL_MS meanwhile). Its read is (LOAD_MS, readDb). */
 const IO_MS = 10_000;
 const CHECK_MS = 15_000;
 const LIST_MS = 60_000;
@@ -94,8 +94,8 @@ let stalled = false;
 /** A change not committed this long after its transaction began shows the save warning: a write that hangs must never
  *  look like a save. */
 const STALL_MS = 3000;
-/** How long start-up waits for the database before it opens locked (see init). */
-const START_MS = 10_000;
+/** How long a read of the database waits before it counts as failed (see readDb). */
+const LOAD_MS = 15_000;
 
 type Job = () => void | Promise<void>;
 const jobs: Job[] = [];
@@ -348,10 +348,12 @@ async function readDb(): Promise<void> {
   if (model.b.marksLoaded) return;
   let r: db.Loaded;
   try {
-    r = await timed(() => repo.load(Date.now()));
+    r = await timed(() => io(repo.load(Date.now()), LOAD_MS));
   } catch {
     // Could not be opened or read (the phone still locked after a restart): never "nothing saved". Nothing that would
-    // change it is made until a read works; Try again and the return to the app read again.
+    // change it is made until a read works; Try again and the return to the app read again. A read that has not
+    // answered by LOAD_MS counts as failed, so the app never stays on its splash screen: it opens locked. Abandoning it
+    // is safe: nothing is written while locked, and a late commit of its import is found by the next read.
     apply(C.marksLocked(model));
     return;
   }
@@ -364,12 +366,7 @@ let started = false;
 export async function init() {
   if (started) return;
   started = true;
-  // A database that has not answered by START_MS does not keep the app on its splash screen: it opens locked (nothing
-  // can be chosen, so nothing chosen is lost) with the save warning and Try again, and the read lands when it answers.
-  let waited: ReturnType<typeof setTimeout> | undefined;
-  await Promise.race([loadDb(), new Promise<void>(r => (waited = setTimeout(r, START_MS)))]);
-  clearTimeout(waited);
-  if (!model.b.marksLoaded) apply(C.marksLocked(model));
+  await loadDb();
   await readQuota();
   AppState.addEventListener('change', s => {
     if (s !== 'active') {

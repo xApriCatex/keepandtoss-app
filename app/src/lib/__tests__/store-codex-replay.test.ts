@@ -825,9 +825,11 @@ describe('re-read 2 2026-11-25', () => {
       await settle();
       expect(mockF.files['secret:quota']).toContain('"used":1');
       hold(held);
-      expect(await s.unmark('A', '2026-11-25', 'keep')).toBe(true);
-      expect(s.freeLeft(new Date(T0))).toBe(100);
+      const undo = s.unmark('A', '2026-11-25', 'keep');
       await settle();
+      // The swipe comes back only once the Undo is committed; the keychain copy is never waited for.
+      if (held === 'writeSecret') expect(await undo).toBe(true);
+      expect(s.freeLeft(new Date(T0))).toBe(held === 'writeSecret' ? 100 : 99);
       await restart();
       const kept = st().kept.has('A');
       expect(s.freeLeft(new Date(T0))).toBe(kept ? 99 : 100);
@@ -839,9 +841,9 @@ describe('re-read 2 2026-11-25', () => {
     jest.setSystemTime(T0);
     await boot();
     hold('write:db', 'writeSecret');
-    expect(await s.decide('A', 'keep', false)).toMatchObject({ charged: '2026-11-25' });
-    toss('B');
-    keep('C');
+    const a = s.decide('A', 'keep', false);
+    void toss('B');
+    void keep('C');
     await settle();
     jest.advanceTimersByTime(2900);
     expect(s.saveBlocked(st())).toBe(false);
@@ -849,6 +851,7 @@ describe('re-read 2 2026-11-25', () => {
     expect(s.saveBlocked(st())).toBe(true);
     await land('write:db');
     await settle();
+    expect(await a).toMatchObject({ charged: '2026-11-25' });
     expect(s.saveBlocked(st())).toBe(false); // the keychain write is still out: nothing waits on it
     expect(disk().kept.sort()).toEqual(['A', 'C']);
     await land('writeSecret');
@@ -896,37 +899,43 @@ describe('re-read 2 2026-11-25', () => {
     expect(st().kept.has('A')).toBe(true);
   });
 
-  it('a copy-aside write that hangs at start-up does not keep the app on its splash screen (Medium)', async () => {
+  it('impossible by design: a copy-aside write at start-up (there are none). A database read that hangs at start-up does not keep the app on its splash screen: it opens locked, and Try again reads once it answers (Medium)', async () => {
     fakeAll();
     jest.setSystemTime(T0);
-    const damaged = '{"v":1,"kept":["A"';
-    mockF.files['marks.json'] = damaged;
+    await boot();
+    void keep('A');
+    await settle();
     mockF.gen++;
     mockF.held.clear();
     mockF.waiting = [];
-    hold('write:marks.unreadable.json');
+    relaunch();
     jest.isolateModules(() => {
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       s = require('../store');
     });
+    wireDb();
+    hold('read:db');
     let started = false;
     void s.init().then(() => (started = true));
     await settle();
     expect(started).toBe(false);
-    jest.advanceTimersByTime(3100);
+    jest.advanceTimersByTime(15_100);
     await settle();
     expect(started).toBe(true);
     expect(st().ready).toBe(true);
+    expect(st().marksLocked).toBe(true);
     expect(s.saveBlocked(st())).toBe(true); // saving stays off, and says so
-    keep('C');
-    await settle();
-    expect(mockF.files['marks.json']).toBe(damaged);
-    await land('write:marks.unreadable.json');
+    expect(await s.decide('C', 'keep', true)).toBe(false);
+    await land('read:db'); // the abandoned read answers late: ignored
+    expect(st().marksLocked).toBe(true);
     await s.retrySave();
     await settle();
-    expect(mockF.files['marks.unreadable.json']).toBe(damaged);
+    expect(st().marksLocked).toBe(false);
+    expect(st().kept.has('A')).toBe(true);
+    void keep('C');
+    await settle();
+    expect(disk().kept.sort()).toEqual(['A', 'C']);
     expect(s.saveBlocked(st())).toBe(false);
-    expect(disk().kept).toEqual(['C']);
   });
 
   it('the save warning clears once a slow write lands after Try again (Low)', async () => {
@@ -946,20 +955,21 @@ describe('re-read 2 2026-11-25', () => {
     expect(s.saveBlocked(st())).toBe(false);
   });
 
-  it('Start over whose cleanup fails twice says so, and Try again finishes it (Low)', async () => {
+  it('impossible by design: Start over half done (one transaction now). A Start over that does not commit is refused and changes nothing; the next one clears the choices and the copy kept aside (Low)', async () => {
     mockF.files['marks.json'] = JSON.stringify({ v: 1, kept: ['A'], tossed: [], deleted: 0 });
     mockF.files['marks.unreadable.json'] = 'OLD';
     await boot();
-    mockF.failWrites.add('marks.forget-owed');
-    mockF.failWrites.add('remove:marks.unreadable.json');
-    void s.startOver();
-    await settle();
-    expect(st().kept.size).toBe(0);
+    expect(s.asideCopies(disk().meta.aside ?? null)).toEqual(['OLD']);
+    mockF.failWrites.add('db');
+    expect(await s.startOver()).toBe(false);
+    expect(st().kept.size).toBe(1);
     expect(s.saveBlocked(st())).toBe(true);
     mockF.failWrites.clear();
-    await s.retrySave();
+    expect(await s.startOver()).toBe(true);
     await settle();
-    expect(mockF.files['marks.unreadable.json']).toBeUndefined();
+    expect(st().kept.size).toBe(0);
+    expect(disk().kept).toEqual([]);
+    expect(disk().aside).toBe(false);
     expect(s.saveBlocked(st())).toBe(false);
   });
 });
@@ -973,11 +983,14 @@ describe('re-read 3 2026-11-25', () => {
     mockF.files['marks.json'] = JSON.stringify({ v: 1, kept: ['A'], tossed: [], deleted: 0 });
     locked(true);
     await boot();
-    const r = await s.decide('A', 'toss', true); // the saved Keep could not be read yet
-    expect(r).toMatchObject({ charged: null });
+    // The saved Keep could not be read yet: a Toss over it is refused now (it was taken, then lost the Keep).
+    expect(await s.decide('A', 'toss', true)).toBe(false);
     mockF.lockedReads.clear();
     await s.retrySave();
     await settle();
+    expect(st().kept.has('A')).toBe(true);
+    const r = await s.decide('A', 'toss', true);
+    expect(r).toMatchObject({ charged: null });
     expect(s.binIds()).toEqual(['A']);
     hold('deleteItems');
     const done = s.emptyBin(['A']);
