@@ -242,7 +242,32 @@ harness over the real engine (KT_SEEDS=200 for a long run). `store-codex-replay.
 the nine reads; the ones the database makes impossible are rewritten to test the new behaviour and say "impossible by
 design" in their names. `upgrade-v110.test.ts` imports the real 1.1.0 sample and kills the import at every statement.
 
-**Known limits.** A database statement that truly never returns (not seen on iOS: SQLite runs on a native thread)
+**Outside read 1 of the SQLite layer (reports/kt-sqlite-read1-2026-11-25.md, 4 High, 6 Medium) and what changed.**
+- *A transaction can report failure after its COMMIT landed* (iOS closes the connection on some errors after the
+  commit). So "failed" means "unknown": after any failed transaction the store reads the database again at once. If
+  it holds what was wanted, the write counts as saved; if it holds something else, that is what is saved and the model
+  takes it on top of its own later changes (`db.merge`, `C.adopt`, one rule: a field the model changed since the last
+  known commit wins, otherwise the database's value; a photo out with Photos keeps the database's). If the read fails
+  too, the store is `unsure`: the next transaction reads inside itself and merges, and no decision or Empty Bin is
+  worked out until that has worked. Empty Bin's claim that throws reads back and frees what it may have frozen.
+- *Ids are normalised before any comparison* (1.1.0 may hold one photo as "A" and "ph://A"): the import puts every id
+  through the photo list's name first, and a Keep under either name wins.
+- *The older copy is read beside a good main file too:* a Toss of a photo it keeps is held; beside a repaired main
+  file its Keeps come back. A hold note that is not a non-empty list of photo ids holds every Toss.
+- *The old files are fingerprinted per file at import.* A later launch removes them only when each one still there is
+  unchanged (a removal that stopped part way is no change); otherwise they are imported again on top: Keeps applied,
+  a Toss never over a Keep, new Tosses held.
+- *Rows in `pending` carry the run that made them*, so a start-up read that lands late never holds a delete this run
+  has out. A claim returns only the rows it recorded.
+- *Counts err toward fewer free swipes:* a damaged or unreadable main file counts today as used up; the keychain
+  mirror is never written until a keychain read has worked (it may hold more than the database).
+- *The import's notice is kept in the database until it is dismissed* (or Start over), so a kill does not hide it.
+- *Tests:* the SQLite mock's `failAfter` runs a statement (a COMMIT commits) and then reports failure;
+  `store-crash.test.ts` runs it at every statement of every command beside kill-before, kill-after and fail-before.
+
+**Known limits.** Photos confirmed a delete, then the transaction saving its answer failed and the app was killed
+before the next write: the photo is held (never sent again) but the lifetime deletion count misses it. Two live
+stores at once are impossible by design (one JavaScript runtime, one store module). A database statement that truly never returns (not seen on iOS: SQLite runs on a native thread)
 keeps its transaction open; the app stays locked, safely, until it is reopened. The browser preview keeps a small
 file-based store (`db.ts`, web repo); it is not what ships.
 
