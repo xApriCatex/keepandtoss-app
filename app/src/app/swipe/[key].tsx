@@ -28,6 +28,7 @@ import {
   getState,
   protectedNow,
   retrySave,
+  saveBlocked,
   unmark,
   useSessions,
   useStore,
@@ -221,13 +222,14 @@ export default function Swipe() {
   const cardH = Math.min(room, maxW * 1.45);
   const cardW = Math.min(maxW, cardH / 1.3);
 
-  const onDecide = (id: string, kind: Decision) => {
-    setFlying((f) => (f === id ? null : f));
+  const onDecide = async (id: string, kind: Decision) => {
     // A card already on its way when the cards went inactive: not decided, dealt back instead.
     const b = blockedRef.current;
     const held = !!smartKind && (recheckRef.current || b.failed || b.stale.has(id));
     // Unlimited read now, not from the last drawing: a swipe begun before a purchase or refund uses the answer of now.
-    const r = recheck || held ? false : decide(id, kind, isUnlimited());
+    // The choice shows once it is saved (a moment); one that could not be saved is dealt back, with the save warning.
+    const r = recheck || held ? false : await decide(id, kind, isUnlimited());
+    setFlying((f) => (f === id ? null : f));
     if (!r) {
       setBack({ id, kind });
       setDeal((n) => n + 1);
@@ -247,15 +249,18 @@ export default function Swipe() {
       haptic.done();
   };
 
-  const undo = () => {
+  const undo = async () => {
     if (!undoReady) return;
     const last = undoable[undoable.length - 1];
     // Photos is deleting this photo right now: the Undo waits, kept in the history (the re-read 3 of 2026-11-25).
-    if (unmark(last.id, last.charged, last.kind, last.v) === "deleting") {
+    const r = await unmark(last.id, last.charged, last.kind, last.v);
+    if (r === "deleting") {
       Alert.alert("Not yet", DELETING_MESSAGE);
       return;
     }
-    setHistory(undoable.slice(0, -1));
+    // Not saved: the choice stands, and so does its Undo (the save warning says why).
+    if (r === false && saveBlocked(getState())) return;
+    setHistory((h) => h.filter((x) => x !== last));
     setLater((l) => l.filter((x) => x !== last.id));
     setBack({ id: last.id, kind: last.kind });
   };

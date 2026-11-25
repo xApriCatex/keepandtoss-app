@@ -1,6 +1,6 @@
 // Rule 40q (C1): one "couldn't save" notice for every screen that changes the saved choices, so none can miss it.
-// Rule 43bm (round 2): it shows whenever anything saved could not be read or written (the choices, the burst-frame
-// index, today's free count), from one selector, `saveBlocked`, with Try again; VoiceOver hears it once (shared
+// Rule 43bm (round 2): it shows whenever anything saved could not be read or written (the database, today's free
+// count), from one selector, `saveBlocked`, with Try again; VoiceOver hears it once (shared
 // channel, rule 41l).
 import { Pressable, StyleSheet, Text, type StyleProp, type ViewStyle } from 'react-native';
 
@@ -8,16 +8,16 @@ import { retrySave, saveBlocked, useStore, type State } from '@/lib/store';
 import { useAnnounce } from '@/ui/announce';
 import { useColors } from '@/ui/theme';
 
-export const SAVE_FAILED = 'Couldn’t save your latest choices. Your iPhone may be full.';
-export const READ_LOCKED = 'Couldn’t open your saved choices, so nothing is saved over them. New choices are kept until they open.';
+export const SAVE_FAILED = 'Couldn’t save, so your last change didn’t go through. Your iPhone may be full.';
+export const READ_LOCKED = 'Couldn’t open your saved choices, so sorting is paused until they open. Nothing is lost.';
 export const QUOTA_UNREAD = 'Couldn’t read today’s free swipes, so free swipes are paused.';
 
-/** What the warning says, or null when nothing is blocked. A write that just failed comes first (round 3): a choice
- *  made a moment ago is not on the phone, which no read lock explains. */
+/** What the warning says, or null when nothing is blocked. A write that just failed comes first (round 3): the change
+ *  just made did not happen, which no read lock explains. */
 export function saveMessage(s: State): string | null {
   if (!saveBlocked(s)) return null;
   if (s.saveFailed) return SAVE_FAILED;
-  if (s.marksLocked || s.hiddenLocked) return READ_LOCKED;
+  if (s.marksLocked) return READ_LOCKED;
   if (s.quotaUnread) return QUOTA_UNREAD;
   return SAVE_FAILED;
 }

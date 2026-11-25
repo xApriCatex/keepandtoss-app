@@ -114,7 +114,9 @@ export default function Bin() {
                   hint="They can then be deleted with the rest"
                   onPress={() => {
                     // Only the held photos this screen shows (re-read 8 of 2026-11-25): never one out of view.
-                    if (tossAgain(ids.filter(id => held.has(id))) === 'deleting') Alert.alert('Not yet', DELETING_MESSAGE);
+                    void tossAgain(ids.filter(id => held.has(id))).then(r => {
+                      if (r === 'deleting') Alert.alert('Not yet', DELETING_MESSAGE);
+                    });
                   }}
                 />
               </View>
@@ -161,7 +163,10 @@ export default function Bin() {
         onKeep={() => {
           if (look) {
             haptic.decide();
-            if (rescue(look) === 'deleting') Alert.alert('Not yet', DELETING_MESSAGE);
+            // Shown once saved; one that could not be saved stays in the Bin, and the save warning says so.
+            void rescue(look).then(r => {
+              if (r === 'deleting') Alert.alert('Not yet', DELETING_MESSAGE);
+            });
           }
           setLook(null);
         }}

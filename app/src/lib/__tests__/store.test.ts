@@ -1,6 +1,7 @@
 /// <reference types="jest" />
 // The store against a fake photo library: the daily cap, undo, the bin, and a refused delete.
 import type { Item } from '../sessions';
+import { diskFull, must } from './saved-db';
 
 const mockItems: Item[] = Array.from({ length: 120 }, (_, i) => ({
   id: `p${i}`,
@@ -12,7 +13,6 @@ const mockItems: Item[] = Array.from({ length: 120 }, (_, i) => ({
 const mockLib = {
   allow: true,
   deleted: [] as string[],
-  diskFull: false,
 };
 const mockFiles: Record<string, string> = {};
 
@@ -30,7 +30,6 @@ jest.mock('../library', () => ({
 jest.mock('../storage', () => ({
   readText: async (n: string) => mockFiles[n] ?? null,
   writeText: async (n: string, t: string) => {
-    if (mockLib.diskFull) throw new Error('disk full');
     mockFiles[n] = t;
   },
   removeText: async (n: string) => {
@@ -55,51 +54,53 @@ it('loads the library', () => {
   expect(store.getState().items).toHaveLength(120);
 });
 
-it('stops a free user at the daily cap, and undo gives a swipe back', () => {
-  let last: ReturnType<typeof store.decide> = false;
+it('stops a free user at the daily cap, and undo gives a swipe back', async () => {
+  let last: Awaited<ReturnType<typeof store.decide>> = false;
   for (let i = 0; i < FREE_PER_DAY; i++) {
-    last = store.decide(`p${i}`, i % 2 ? 'keep' : 'toss', false);
+    last = await store.decide(`p${i}`, i % 2 ? 'keep' : 'toss', false);
     expect(last).toBeTruthy();
   }
   expect(store.freeLeft()).toBe(0);
-  expect(store.decide('p100', 'keep', false)).toBe(false);
+  expect(await store.decide('p100', 'keep', false)).toBe(false);
   expect(store.getState().kept.has('p100')).toBe(false);
 
   expect(last && last.charged).toBe(dayOf(new Date()));
-  store.unmark('p99', last ? last.charged : null);
+  await store.unmark('p99', last ? last.charged : null);
   expect(store.freeLeft()).toBe(1);
-  expect(store.decide('p99', 'toss', false)).toBeTruthy();
+  expect(await store.decide('p99', 'toss', false)).toBeTruthy();
   expect(store.freeLeft()).toBe(0);
 });
 
-it('lets Unlimited past the cap without counting', () => {
-  expect(store.decide('p100', 'keep', true)).toMatchObject({ charged: null });
+it('lets Unlimited past the cap without counting', async () => {
+  expect(await store.decide('p100', 'keep', true)).toMatchObject({ charged: null });
   expect(store.freeLeft()).toBe(0);
 });
 
-it('deciding the same photo twice costs nothing', () => {
+it('deciding the same photo twice costs nothing', async () => {
   const before = store.getState().quota;
-  expect(store.decide('p0', 'keep', false)).toMatchObject({ charged: null });
+  expect(await store.decide('p0', 'keep', false)).toMatchObject({ charged: null });
   expect(store.getState().quota).toBe(before);
 });
 
-it('undoing a swipe charged on an earlier day gives nothing back today', () => {
+it('undoing a swipe charged on an earlier day gives nothing back today', async () => {
   const left = store.freeLeft();
-  store.unmark('p98', '2000-01-01');
+  await store.unmark('p98', '2000-01-01');
   expect(store.freeLeft()).toBe(left);
   expect(store.getState().kept.has('p98') || store.getState().tossed.includes('p98')).toBe(false);
-  store.decide('p98', 'keep', true);
+  await store.decide('p98', 'keep', true);
 });
 
-it('every choice is saved straight away', async () => {
-  store.decide('p101', 'toss', true);
-  await new Promise(r => setTimeout(r, 0));
-  expect(JSON.parse(mockFiles['marks.json']).tossed).toContain('p101');
+it('a choice shows only once it is saved', async () => {
+  const p = store.decide('p101', 'toss', true);
+  expect(store.getState().tossed).not.toContain('p101');
+  await p;
+  expect(store.getState().tossed).toContain('p101');
+  expect(must().tossed).toContain('p101');
 });
 
-it('rescue moves a photo from the bin to kept', () => {
+it('rescue moves a photo from the bin to kept', async () => {
   const n = store.binIds().length;
-  store.rescue('p0');
+  await store.rescue('p0');
   expect(store.binIds()).toHaveLength(n - 1);
   expect(store.getState().kept.has('p0')).toBe(true);
 });
@@ -119,30 +120,30 @@ it('an allowed delete empties the bin, counts, and saves', async () => {
   expect(store.binIds()).toHaveLength(0);
   expect(store.getState().deleted).toBe(n);
   expect(store.getState().items).toHaveLength(120 - n);
-  expect(JSON.parse(mockFiles['marks.json']).deleted).toBe(n);
+  expect(must().deleted).toBe(n);
+  expect(must().tossed).toEqual([]);
+  expect(must().pending).toEqual([]);
   expect(mockLib.deleted).toHaveLength(n);
 });
 
 it('start over forgets marks but deletes nothing', async () => {
   const count = store.getState().items.length;
-  mockFiles['marks.unreadable.json'] = '{"v":1,"kept":["p1"]';
-  store.startOver();
-  await new Promise(r => setTimeout(r, 0));
-  expect(mockFiles['marks.unreadable.json']).toBeUndefined();
-  expect(JSON.parse(mockFiles['marks.json'])).toMatchObject({ kept: [], tossed: [] });
+  expect(await store.startOver()).toBe(true);
+  expect(must()).toMatchObject({ kept: [], tossed: [], aside: false });
   expect(store.getState().kept.size).toBe(0);
   expect(store.getState().tossed).toHaveLength(0);
   expect(store.getState().items).toHaveLength(count);
 });
 
-it('a failed save is shown, kept, and saved on the next try', async () => {
-  mockLib.diskFull = true;
-  store.decide('p110', 'keep', true);
-  await new Promise(r => setTimeout(r, 0));
+it('a choice that cannot be saved is refused and shown as not saved; the next try works', async () => {
+  diskFull(true);
+  expect(await store.decide('p110', 'keep', true)).toBe(false);
   expect(store.getState().saveFailed).toBe(true);
-  expect(JSON.parse(mockFiles['marks.json']).kept).not.toContain('p110');
-  mockLib.diskFull = false;
+  expect(store.getState().kept.has('p110')).toBe(false);
+  expect(must().kept).not.toContain('p110');
+  diskFull(false);
   await store.retrySave();
   expect(store.getState().saveFailed).toBe(false);
-  expect(JSON.parse(mockFiles['marks.json']).kept).toContain('p110');
+  expect(await store.decide('p110', 'keep', true)).toBeTruthy();
+  expect(must().kept).toContain('p110');
 });

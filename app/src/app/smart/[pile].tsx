@@ -155,15 +155,18 @@ export default function SetReview() {
     setHistory(h => [...h, { key: g.key, commit: commitRes, binned }]);
   };
 
-  const undo = () => {
+  const undo = async () => {
     const last = history[history.length - 1];
     if (!last) return;
     // Photos is deleting some of this set right now: the Undo waits, kept in the history (the re-read 3 of 2026-11-25).
-    if (unmarkMany(last.commit) === 'deleting') {
+    const r = await unmarkMany(last.commit);
+    if (r === 'deleting') {
       Alert.alert('Not yet', DELETING_MESSAGE);
       return;
     }
-    setHistory(history.slice(0, -1));
+    // Not saved: nothing was taken back, so it stays in the history (the save warning says why).
+    if (r === false) return;
+    setHistory(h => (h[h.length - 1] === last ? h.slice(0, -1) : h));
     setShortNeed(null);
     haptic.edge();
   };
