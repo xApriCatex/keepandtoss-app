@@ -1,11 +1,16 @@
 /// <reference types="jest" />
-// Every store-level scenario from the five Codex reads of 2026-11-24 (reports/qa-sweep-2026-11-24-keepandtoss*.md)
-// and the faults the random-interleaving harness found (store-interleave.test.ts), replayed as fixed tests against the
-// rebuilt save layer. A fake Photos and fake storage answer at once unless a test holds a kind of answer; a held
-// answer is worked out when the test lets it land, so it lands late, after whatever the test did meanwhile.
+// Every store-level scenario from the Codex reads of 2026-11-24 and 2026-11-25 (reports/qa-sweep-2026-11-24-keepandtoss*.md,
+// the re-reads 1-9) and the faults the random-interleaving harness found (store-interleave.test.ts), replayed as fixed
+// tests against the save layer, now SQLite (2026-11-25). A fake Photos and fake storage answer at once unless a test
+// holds a kind of answer; a held answer is worked out when the test lets it land, so it lands late, after whatever the
+// test did meanwhile. The database is the real SQLite engine (sql.js, __mocks__/expo-sqlite.ts); its statements are
+// held, failed or locked by the same names: 'write:db' / 'read:db' (hold), failWrites 'db', lockedReads 'db'.
+// A scenario the database makes impossible (two files out of step, a ".old" copy after launch, a hold-note file) is
+// kept under a name that begins "impossible by design:" and tests the nearest thing that can still happen.
 import * as fs from 'fs';
 import * as path from 'path';
 import type { Item } from '../sessions';
+import { must, newPhone, relaunch, sq, warm } from './saved-db';
 
 type Access = 'all' | 'limited' | 'denied';
 
@@ -92,6 +97,7 @@ jest.mock('../library', () => ({
   isFavorite: async () => false,
   stillListed: async (l: { id: string }[]) => new Set(l.map(i => i.id)),
 }));
+// Files now hold only the view settings and, before the first launch of this version, what 1.1.0 left to import.
 jest.mock('../storage', () => ({
   readText: (n: string) =>
     mockAsk(`read:${n}`, () => {
@@ -101,32 +107,12 @@ jest.mock('../storage', () => ({
   writeText: (n: string, t: string) =>
     mockAsk(`write:${n}`, () => {
       if (mockF.failWrites.has(n)) throw new Error('disk full');
-      // As on the phone: the main file is moved to ".old" before the new one goes in, and that last move can fail.
-      if (mockF.failWrites.has(`move:${n}`)) {
-        if (mockF.files[n] !== undefined) {
-          mockF.files[`${n}.old`] = mockF.files[n];
-          delete mockF.files[n];
-        }
-        throw new Error('move failed');
-      }
       mockF.files[n] = t;
-      // As on the phone (round 5 of 2026-11-25): a good file in, the copies beside it go.
-      delete mockF.files[`${n}.old`];
-      delete mockF.files[`${n}.bad`];
     }),
   removeText: (n: string) =>
     mockAsk(`remove:${n}`, () => {
       if (mockF.failWrites.has(`remove:${n}`)) throw new Error('file busy');
       delete mockF.files[n];
-    }),
-  // As on the phone: the main file is moved aside to ".bad" (never deleted) only when the copy a save leaves aside is
-  // there.
-  discardMain: (n: string) =>
-    mockAsk(`discard:${n}`, () => {
-      if (mockF.files[`${n}.old`] !== undefined && mockF.files[n] !== undefined) {
-        mockF.files[`${n}.bad`] = mockF.files[n];
-        delete mockF.files[n];
-      }
     }),
   readSecret: (k: string) =>
     mockAsk('readSecret', () => {
@@ -168,27 +154,61 @@ async function landThen(name: string, then: () => void) {
 const app = (st: string) => mockF.app.filter(l => l.gen === mockF.gen).forEach(l => l.cb(st));
 const libChanged = () => mockF.libCbs.filter(l => l.gen === mockF.gen).forEach(l => l.cb());
 
+const WRITE = /^\s*(INSERT|UPDATE|DELETE|REPLACE|COMMIT|END|CREATE|PRAGMA user_version =)/i;
+const READ = /^\s*SELECT/i;
+/** The database answers through the same holds and faults as everything else. */
+function wireDb() {
+  const c = sq();
+  const g = mockF.gen;
+  c.gate = (_n, sql) => {
+    const name = WRITE.test(sql) ? 'write:db' : READ.test(sql) ? 'read:db' : null;
+    if (!name || !mockF.held.has(name)) return;
+    return new Promise<void>(res => mockF.waiting.push({ name, land: () => g === mockF.gen && res() }));
+  };
+  c.failWhen = (_n, sql) => mockF.failWrites.has('db') && WRITE.test(sql);
+  Object.defineProperty(c, 'locked', { configurable: true, get: () => mockF.lockedReads.has('db'), set() {} });
+}
+/** The phone locked: the database and every file cannot be read (or written). */
+function locked(on: boolean) {
+  for (const n of ['db', 'marks.json']) if (on) mockF.lockedReads.add(n);
+  else mockF.lockedReads.delete(n);
+}
+
+let fresh = true;
 async function boot() {
   mockF.gen++;
   mockF.held.clear();
   mockF.waiting = [];
+  if (fresh) newPhone();
+  else relaunch();
+  fresh = false;
   jest.isolateModules(() => {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     s = require('../store');
   });
+  wireDb();
   await s.init();
   await settle();
 }
-/** The app is killed (whatever was still being asked is never answered) and opened again. */
+/** The app is killed (whatever was still being asked is never answered, nothing uncommitted is kept) and opened again. */
 async function restart() {
   await boot();
 }
 const st = () => s.getState();
-const disk = () => JSON.parse(mockF.files['marks.json'] ?? '{"kept":[],"tossed":[]}') as { kept: string[]; tossed: string[] };
-const toss = (...ids: string[]) => ids.forEach(id => expect(s.decide(id, 'toss', true)).toMatchObject({ charged: null }));
-const keep = (...ids: string[]) => ids.forEach(id => expect(s.decide(id, 'keep', true)).toMatchObject({ charged: null }));
+/** What is committed: what a restarted app reads. */
+const disk = () => must();
+/** Choices a test expects to go through; any refused one fails the test at its end. */
+let refused: string[] = [];
+const decideOk = (id: string, kind: 'keep' | 'toss') =>
+  s.decide(id, kind, true).then(r => {
+    if (!r || r.charged !== null) refused.push(`${kind} ${id}`);
+    return r;
+  });
+const toss = (...ids: string[]) => Promise.all(ids.map(id => decideOk(id, 'toss')));
+const keep = (...ids: string[]) => Promise.all(ids.map(id => decideOk(id, 'keep')));
 const frames = () => [...mockF.frames].filter(mockVisible).map(mockItem);
 
+beforeAll(() => warm());
 beforeEach(() => {
   jest.useFakeTimers({
     doNotFake: ['nextTick', 'setImmediate', 'clearImmediate', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout', 'queueMicrotask', 'hrtime', 'performance'],
@@ -211,8 +231,13 @@ beforeEach(() => {
   mockF.lockedReads.clear();
   mockF.failWrites.clear();
   mockF.held.clear();
+  fresh = true;
+  refused = [];
 });
-afterEach(() => jest.useRealTimers());
+afterEach(() => {
+  jest.useRealTimers();
+  expect(refused).toEqual([]);
+});
 
 describe('round 4 and 5: deletion', () => {
   it('a photo rescued while the final access check waits is never sent to delete (r4 High)', async () => {
@@ -429,7 +454,7 @@ describe('the marks file, read late', () => {
     keep('A');
     toss('B');
     await settle();
-    mockF.lockedReads.add('marks.json');
+    locked(true);
     await restart();
     expect(st().marksLocked).toBe(true);
     // The photos look unsorted while the file is locked; the person sorts them again.
@@ -453,14 +478,14 @@ describe('the marks file, read late', () => {
     await boot();
     keep('A');
     await settle();
-    mockF.lockedReads.add('marks.json');
+    locked(true);
     await restart();
-    hold('read:marks.json');
+    hold('read:db');
     app('active'); // a re-read starts and is still failing
     await settle();
     mockF.lockedReads.clear();
     const retried = s.retrySave();
-    await land('read:marks.json');
+    await land('read:db');
     await retried;
     await settle();
     expect(st().marksLocked).toBe(false);
@@ -472,7 +497,7 @@ describe('the marks file, read late', () => {
     keep('A');
     toss('B');
     await settle();
-    mockF.lockedReads.add('marks.json');
+    locked(true);
     await restart();
     s.startOver();
     await settle();
@@ -490,17 +515,17 @@ describe('the marks file, read late', () => {
     await boot();
     keep('A');
     await settle();
-    mockF.lockedReads.add('marks.json');
+    locked(true);
     await restart();
-    hold('read:marks.json');
+    hold('read:db');
     app('active'); // read 1, will fail
     await settle();
     mockF.lockedReads.clear();
-    await land('read:marks.json');
+    await land('read:db');
     await s.retrySave();
     await settle();
     expect(st().marksLocked).toBe(false);
-    mockF.lockedReads.add('marks.json'); // a stray failing read now must not lock a loaded store
+    locked(true); // a stray failing read now must not lock a loaded store
     app('active');
     await settle();
     expect(st().marksLocked).toBe(false);
@@ -536,7 +561,7 @@ describe('re-read 2026-11-25', () => {
     jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'clearImmediate', 'queueMicrotask', 'hrtime', 'performance'] });
     jest.setSystemTime(T0);
     await boot();
-    hold('write:marks.json');
+    hold('write:db');
     keep('A');
     toss('B');
     keep('C');
@@ -544,7 +569,7 @@ describe('re-read 2026-11-25', () => {
     expect(s.saveBlocked(st())).toBe(false);
     jest.advanceTimersByTime(3100);
     expect(s.saveBlocked(st())).toBe(true);
-    await land('write:marks.json');
+    await land('write:db');
     expect(s.saveBlocked(st())).toBe(false);
     expect(disk().kept.sort()).toEqual(['A', 'C']);
   });
@@ -569,7 +594,7 @@ describe('re-read 2026-11-25', () => {
 
   it('Undo of a swipe that found a saved choice already there leaves the saved choice (Medium)', async () => {
     mockF.files['marks.json'] = JSON.stringify({ v: 1, kept: ['A'], tossed: [], deleted: 0 });
-    mockF.lockedReads.add('marks.json');
+    locked(true);
     await boot();
     expect(st().marksLocked).toBe(true);
     mockF.lockedReads.clear();
@@ -706,12 +731,12 @@ describe('re-read 2026-11-25', () => {
 
   it('Try again tapped while a write is out gets its own pass when that write fails (Low)', async () => {
     await boot();
-    hold('write:marks.json');
-    mockF.failWrites.add('marks.json');
+    hold('write:db');
+    mockF.failWrites.add('db');
     keep('A');
     await settle();
     const retried = s.retrySave();
-    await landThen('write:marks.json', () => mockF.failWrites.clear());
+    await landThen('write:db', () => mockF.failWrites.clear());
     await retried;
     await settle();
     expect(disk().kept).toEqual(['A']);
@@ -760,7 +785,7 @@ describe('re-read 2 2026-11-25', () => {
   it('a late marks read adds the charge the keychain missed on top of one made since: each counts once (Medium)', async () => {
     mockF.files['secret:quota'] = JSON.stringify({ day: '2026-11-25', used: 12 });
     mockF.files['marks.json'] = JSON.stringify({ v: 1, kept: ['A'], tossed: [], deleted: 0, quota: { day: '2026-11-25', used: 13 } });
-    mockF.lockedReads.add('marks.json');
+    locked(true);
     await boot();
     expect(st().marksLocked).toBe(true);
     // Free decisions pause while the choices (and the count saved with them) cannot be read (re-read 3).
@@ -786,7 +811,7 @@ describe('re-read 2 2026-11-25', () => {
     expect(JSON.parse(mockF.files['marks.json']).quota).toEqual({ day: '2026-11-25', used: 12 });
   });
 
-  it.each([['writeSecret'], ['write:marks.json']])(
+  it.each([['writeSecret'], ['write:db']])(
     'an Undo killed between its two writes (%s held) leaves the count matching the choices (Medium)',
     async held => {
       await boot();
@@ -807,7 +832,7 @@ describe('re-read 2 2026-11-25', () => {
     fakeAll();
     jest.setSystemTime(T0);
     await boot();
-    hold('write:marks.json', 'writeSecret');
+    hold('write:db', 'writeSecret');
     expect(s.decide('A', 'keep', false)).toMatchObject({ charged: '2026-11-25' });
     toss('B');
     keep('C');
@@ -816,7 +841,7 @@ describe('re-read 2 2026-11-25', () => {
     expect(s.saveBlocked(st())).toBe(false);
     jest.advanceTimersByTime(200);
     expect(s.saveBlocked(st())).toBe(true);
-    await land('write:marks.json');
+    await land('write:db');
     await settle();
     expect(s.saveBlocked(st())).toBe(false); // the keychain write is still out: nothing waits on it
     expect(disk().kept.sort()).toEqual(['A', 'C']);
@@ -902,13 +927,13 @@ describe('re-read 2 2026-11-25', () => {
     fakeAll();
     jest.setSystemTime(T0);
     await boot();
-    hold('write:marks.json');
+    hold('write:db');
     keep('A');
     await settle();
     jest.advanceTimersByTime(3100);
     expect(s.saveBlocked(st())).toBe(true);
     const retried = s.retrySave();
-    await land('write:marks.json');
+    await land('write:db');
     await retried;
     await settle();
     expect(disk().kept).toEqual(['A']);
@@ -940,7 +965,7 @@ describe('re-read 3 2026-11-25', () => {
 
   it('Undo while Photos deletes the photo is refused, and the photo it deletes is not kept afterwards (High)', async () => {
     mockF.files['marks.json'] = JSON.stringify({ v: 1, kept: ['A'], tossed: [], deleted: 0 });
-    mockF.lockedReads.add('marks.json');
+    locked(true);
     await boot();
     const r = s.decide('A', 'toss', true); // the saved Keep could not be read yet
     expect(r).toMatchObject({ charged: null });
@@ -1040,7 +1065,7 @@ describe('re-read 3 2026-11-25', () => {
       fakeAll();
       jest.setSystemTime(T0);
       await boot();
-      hold('write:marks.json');
+      hold('write:db');
       keep('A');
       await settle();
       toss('B'); // waits behind the slow write
@@ -1048,7 +1073,7 @@ describe('re-read 3 2026-11-25', () => {
       jest.advanceTimersByTime(2900);
       expect(s.saveBlocked(st())).toBe(false);
       jest.setSystemTime(Date.now() - HOUR); // the phone's clock is put back between the two passes
-      await landThen('write:marks.json', () => hold('write:marks.json')); // the second pass is slow too
+      await landThen('write:db', () => hold('write:db')); // the second pass is slow too
       mono += 200;
       jest.advanceTimersByTime(200);
       expect(s.saveBlocked(st())).toBe(true);
@@ -1135,7 +1160,7 @@ describe('re-read 3 2026-11-25', () => {
   it('no free decision while the choices file, and the count saved in it, cannot be read (Medium)', async () => {
     mockF.files['secret:quota'] = JSON.stringify({ day: '2026-11-25', used: 99 });
     mockF.files['marks.json'] = JSON.stringify({ v: 1, kept: [], tossed: [], deleted: 0, quota: { day: '2026-11-25', used: 100 } });
-    mockF.lockedReads.add('marks.json');
+    locked(true);
     await boot();
     expect(st().marksLocked).toBe(true);
     expect(s.decide('A', 'keep', false)).toBe(false);
@@ -1153,14 +1178,14 @@ describe('re-read 3 2026-11-25', () => {
     const r = s.decide('A', 'keep', false);
     expect(r).toMatchObject({ charged: '2026-11-24' });
     await settle();
-    hold('write:marks.json');
+    hold('write:db');
     keep('C'); // a paid choice whose write hangs
     await settle();
     expect(s.unmark('A', '2026-11-24', 'keep', r ? r.v : null)).toBe(true); // before midnight: the swipe comes back
     jest.setSystemTime(T0);
     expect(s.decide('B', 'keep', false)).toMatchObject({ charged: '2026-11-25' });
     hold('writeSecret');
-    await land('write:marks.json');
+    await land('write:db');
     await landThen('writeSecret', () => hold('writeSecret')); // the first count lands, the second never does
     await settle();
     await restart();
@@ -1176,14 +1201,14 @@ describe('re-read 3 2026-11-25', () => {
     await boot();
     const r = s.decide('A', 'keep', false);
     await settle();
-    hold('write:marks.json');
+    hold('write:db');
     keep('C');
     await settle();
     expect(s.unmark('A', '2026-11-24', 'keep', r ? r.v : null)).toBe(true);
     jest.setSystemTime(T0);
     expect(s.decide('B', 'keep', false)).toMatchObject({ charged: '2026-11-25' });
     hold('writeSecret'); // the keychain never answers again
-    await land('write:marks.json');
+    await land('write:db');
     await settle();
     await restart();
     expect(s.freeLeft(new Date(late))).toBe(st().kept.has('A') ? 99 : 100);
@@ -1241,7 +1266,7 @@ describe('re-read 4 2026-11-25', () => {
 
   it('a choices file read late never puts back the Toss of a photo Photos deleted meanwhile (M2)', async () => {
     mockF.files['marks.json'] = JSON.stringify({ v: 1, kept: [], tossed: ['A'], deleted: 0 });
-    mockF.lockedReads.add('marks.json');
+    locked(true);
     await boot();
     toss('A');
     await settle();
@@ -1283,7 +1308,7 @@ describe('re-read 4 2026-11-25', () => {
   it('Start over while the choices file is locked keeps the charges and the deletion count it holds (M4)', async () => {
     mockF.files['secret:quota'] = JSON.stringify({ day: '2026-11-25', used: 99 });
     mockF.files['marks.json'] = JSON.stringify({ v: 1, kept: ['A'], tossed: [], deleted: 8, quota: { day: '2026-11-25', used: 100 } });
-    mockF.lockedReads.add('marks.json');
+    locked(true);
     await boot();
     expect(s.startOver()).toBe(true);
     await settle();
@@ -1459,7 +1484,7 @@ describe('re-read 5 2026-11-25, round 4 (each failed on 0b7ec3c)', () => {
     s.setHidden(frames());
     toss('F');
     await settle(); // the file holds F's Toss and its frame record
-    mockF.lockedReads.add('marks.json');
+    locked(true);
     await restart();
     expect(st().marksLocked).toBe(true);
     s.setHidden(frames());
@@ -1514,12 +1539,12 @@ describe('re-read 5 2026-11-25, round 4 (each failed on 0b7ec3c)', () => {
   it('a choices write that never answers counts as failed after a while, and Try again saves (M6)', async () => {
     fakeAll();
     await boot();
-    hold('write:marks.json');
+    hold('write:db');
     keep('A');
     await settle();
     await advance(11_000);
     expect(st().saveFailed).toBe(true);
-    mockF.held.delete('write:marks.json');
+    mockF.held.delete('write:db');
     const r = s.retrySave();
     await advance(1000);
     await r;
@@ -1530,14 +1555,14 @@ describe('re-read 5 2026-11-25, round 4 (each failed on 0b7ec3c)', () => {
   it('a choices-file read that never answers shows the save warning, and Try again reads again (M6)', async () => {
     fakeAll();
     mockF.files['marks.json'] = JSON.stringify({ v: 1, kept: ['A'], tossed: [], deleted: 0 });
-    hold('read:marks.json');
+    hold('read:db');
     const started = bootLoose();
     await advance(21_000);
     await advance(21_000);
     await started;
     expect(st().marksLocked).toBe(true);
     expect(s.saveBlocked(st())).toBe(true);
-    mockF.held.delete('read:marks.json');
+    mockF.held.delete('read:db');
     const r = s.retrySave();
     await advance(1000);
     await r;
@@ -1545,8 +1570,8 @@ describe('re-read 5 2026-11-25, round 4 (each failed on 0b7ec3c)', () => {
     expect(st().kept.has('A')).toBe(true);
     // The abandoned read answering late, with other bytes, changes nothing.
     mockF.files['marks.json'] = JSON.stringify({ v: 1, kept: [], tossed: ['A'], deleted: 0 });
-    mockF.held.add('read:marks.json');
-    await land('read:marks.json');
+    mockF.held.add('read:db');
+    await land('read:db');
     expect(st().kept.has('A')).toBe(true);
   });
 
@@ -1554,7 +1579,7 @@ describe('re-read 5 2026-11-25, round 4 (each failed on 0b7ec3c)', () => {
     mockF.files['secret:quota'] = JSON.stringify({ day: '2026-11-25', used: 99 });
     mockF.files['marks.json'] = '{"v":1,"kept":["A"';
     mockF.files['marks.json.old'] = JSON.stringify({ v: 1, kept: ['A'], tossed: [], deleted: 8, quota: { day: '2026-11-25', used: 100 } });
-    mockF.lockedReads.add('marks.json');
+    locked(true);
     mockF.lockedReads.add('marks.json.old');
     await boot();
     expect(st().marksLocked).toBe(true);
@@ -1597,13 +1622,13 @@ describe('re-read 6 2026-11-25 (each failed on e1c9436)', () => {
     mockF.files['marks.json'] = JSON.stringify({ v: 1, kept: [], tossed: ['A'], deleted: 0 });
     await boot();
     expect(s.binIds()).toEqual(['A']);
-    hold('write:marks.json');
-    mockF.failWrites.add('marks.json');
+    hold('write:db');
+    mockF.failWrites.add('db');
     keep('B');
     await settle();
     s.rescue('A'); // made while B's write is still out
     await settle();
-    await landThen('write:marks.json', () => mockF.failWrites.clear()); // B's write fails; later ones work
+    await landThen('write:db', () => mockF.failWrites.clear()); // B's write fails; later ones work
     expect(disk().kept.sort()).toEqual(['A', 'B']);
     await restart();
     expect(s.binIds()).toEqual([]);
@@ -1690,13 +1715,13 @@ describe('round 5 2026-11-25: the older copy and the last gate (each failed on 8
     await boot();
     expect(s.binIds().sort()).toEqual(['A', 'C']);
     s.rescue('C');
-    hold('write:marks.json');
+    hold('write:db');
     expect(s.tossAgain(['A'])).toBe(1);
     expect(st().held.has('A')).toBe(false);
     // Its save has not landed: the gate waits a moment for it, then sends nothing.
     expect(await s.emptyBin()).toBe(0);
     expect(mockF.sent.flat()).toEqual([]);
-    await land('write:marks.json');
+    await land('write:db');
     expect(disk()).toMatchObject({ kept: ['C'], tossed: ['A'] });
     expect(await s.emptyBin()).toBe(1);
     expect(mockF.sent.flat()).toEqual(['A']);
@@ -1708,7 +1733,7 @@ describe('round 5 2026-11-25: the older copy and the last gate (each failed on 8
 
   it('the last gate: a fresh Toss whose save failed is never sent; once saved it is', async () => {
     await boot();
-    mockF.failWrites.add('marks.json');
+    mockF.failWrites.add('db');
     toss('A');
     await settle();
     expect(st().saveFailed).toBe(true);
@@ -1723,7 +1748,7 @@ describe('round 5 2026-11-25: the older copy and the last gate (each failed on 8
 
   it('the last gate: nothing is sent while the saved choices cannot be read, even a Toss made meanwhile', async () => {
     mockF.files['marks.json'] = JSON.stringify({ v: 1, kept: [], tossed: ['A'], deleted: 0 });
-    mockF.lockedReads.add('marks.json');
+    locked(true);
     await boot();
     expect(st().marksLocked).toBe(true);
     toss('B');
@@ -1753,7 +1778,7 @@ describe('re-read 8 2026-11-25: a rescue that never reached the file, and held p
   it('a rescue whose save failed is not undone by closing the app (re-read 8 High 2)', async () => {
     mockF.files['marks.json'] = MAIN;
     await boot();
-    mockF.failWrites.add('marks.json');
+    mockF.failWrites.add('db');
     s.rescue('A');
     await settle();
     expect(st().saveFailed).toBe(true);
@@ -1772,7 +1797,7 @@ describe('re-read 8 2026-11-25: a rescue that never reached the file, and held p
   it('a deleted photo whose clearing save failed, restored from Recently Deleted, is not sent again (re-read 8 High 2b)', async () => {
     mockF.files['marks.json'] = MAIN;
     await boot();
-    mockF.failWrites.add('marks.json');
+    mockF.failWrites.add('db');
     expect(await s.emptyBin()).toBe(1);
     await settle();
     expect(mockF.files['marks.json']).toBe(MAIN);
