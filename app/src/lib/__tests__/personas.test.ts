@@ -48,7 +48,12 @@ const photo = (id: string, time: number, extra: Partial<Item> = {}): Item => ({
 const oct = (i: number) => photo(`p${i}`, new Date(2026, 9, 1 + (i % 28), 12).getTime());
 const settle = () => new Promise(r => setTimeout(r, 20));
 
+/** A cold start: on a fresh install with these files (1.1.0's, imported at the first launch), or, with `keepFiles`,
+ *  on the same phone as the last one (its database too). */
 async function fresh(setup: Partial<Lib> = {}, files: Record<string, string> = {}, keepFiles = false) {
+  const g = globalThis as { __sqlite?: { wipe(): void; restart(): void } };
+  g.__sqlite?.restart();
+  if (!keepFiles) g.__sqlite?.wipe();
   Object.assign(mockLib, { access: 'all', items: [], deleteCalls: 0, deleteResult: 'deleted' }, setup);
   if (!keepFiles) for (const k of Object.keys(mockFiles)) delete mockFiles[k];
   Object.assign(mockFiles, files);

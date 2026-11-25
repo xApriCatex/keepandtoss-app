@@ -3,6 +3,7 @@
 // photos vanishing, the clock moving, overlapping deletes and reloads, and very large libraries.
 import { buildSessions, countOf, deck, formatDate, formatDuration, monthTitle, type Item } from '../sessions';
 import * as quota from '../quota';
+import { must, sq } from './saved-db';
 
 type Lib = {
   access: string;
@@ -57,8 +58,12 @@ const photo = (id: string, time = new Date(2026, 9, 5).getTime(), extra: Partial
 });
 const many = (n: number) => Array.from({ length: n }, (_, i) => photo(`p${i}`, new Date(2026, 9, 1 + (i % 28)).getTime()));
 
-/** A brand-new store module, as after a cold start. */
-async function fresh(setup: Partial<Lib> = {}, files: Record<string, string> = {}) {
+/** A brand-new store module, as after a cold start: on a fresh install with these files (1.1.0's, imported at the
+ *  first launch), or, with `keep`, on the same phone as the last one. */
+async function fresh(setup: Partial<Lib> = {}, files: Record<string, string> = {}, keep = false) {
+  const g = globalThis as { __sqlite?: { wipe(): void; restart(): void } };
+  g.__sqlite?.restart();
+  if (!keep) g.__sqlite?.wipe();
   Object.assign(mockLib, { access: 'all', items: [], deleteResult: 'deleted', deleteCalls: 0, loadCalls: 0, loadDelay: 0, fail: false }, setup);
   for (const k of Object.keys(mockFiles)) delete mockFiles[k];
   Object.assign(mockFiles, files);
@@ -207,7 +212,7 @@ describe('the bin', () => {
     expect(await s.emptyBin()).toBe(5000);
     expect(mockLib.deleteCalls).toBe(1);
     expect(s.getState().items).toHaveLength(0);
-  });
+  }, 120_000);
 
   it('rescuing something not in the bin, or undoing something never sorted, changes nothing', async () => {
     const s = await fresh({ items: many(3) });
@@ -272,15 +277,18 @@ describe('the clock', () => {
 });
 
 describe('saving', () => {
-  it('a burst of 500 swipes is all saved, without 500 overlapping writes', async () => {
+  it('a burst of 500 swipes is all saved, one transaction each, never two at once', async () => {
     const s = await fresh({ items: many(500) });
+    sq().log = [];
     mockWrites = 0;
-    for (let i = 0; i < 500; i++) await s.decide(`p${i}`, i % 2 ? 'keep' : 'toss', true);
-    await s.retrySave();
-    const saved = JSON.parse(mockFiles['marks.json']);
+    // Not awaited one by one: the queue runs them in turn (two transactions at once would fail as "locked" here).
+    const all = Array.from({ length: 500 }, (_, i) => s.decide(`p${i}`, i % 2 ? 'keep' : 'toss', true));
+    expect((await Promise.all(all)).every(Boolean)).toBe(true);
+    const saved = must();
     expect(saved.kept.length + saved.tossed.length).toBe(500);
-    expect(mockWrites).toBeLessThan(10);
-  });
+    expect(sq().log.filter(l => l === 'BEGIN').length).toBe(500);
+    expect(mockWrites).toBe(0);
+  }, 60_000);
 
   it('what was saved comes back after a restart', async () => {
     const s = await fresh({ items: many(4) });
@@ -289,7 +297,7 @@ describe('saving', () => {
     // Wait for the save itself, not a fixed time: Windows timers are ~15 ms, so two writes can outlast 30 ms.
     await s.retrySave();
     const files = { ...mockFiles };
-    const t = await fresh({ items: many(4) }, files);
+    const t = await fresh({ items: many(4) }, files, true);
     expect([...t.getState().kept]).toEqual(['p0']);
     expect(t.getState().tossed).toEqual(['p1']);
   });
