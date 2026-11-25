@@ -1273,11 +1273,11 @@ describe('re-read 4 2026-11-25', () => {
     expect(s.binIds()).not.toContain('A');
   });
 
-  it('a choices file read late never puts back the Toss of a photo Photos deleted meanwhile (M2)', async () => {
+  it('a choices file read late never puts back the Toss of a photo Photos deleted meanwhile (M2; no Toss can be made while locked now)', async () => {
     mockF.files['marks.json'] = JSON.stringify({ v: 1, kept: [], tossed: ['A'], deleted: 0 });
     locked(true);
     await boot();
-    toss('A');
+    expect(await s.decide('A', 'toss', true)).toBe(false);
     await settle();
     // Round 5 of 2026-11-25: nothing is deleted while the saved choices cannot be read (the last gate).
     expect(await s.emptyBin()).toBe(0);
@@ -1314,15 +1314,18 @@ describe('re-read 4 2026-11-25', () => {
     expect(s.freeLeft(new Date(T0))).toBe(100); // B was a paid Keep: nothing charged today in the end
   });
 
-  it('Start over while the choices file is locked keeps the charges and the deletion count it holds (M4)', async () => {
+  it('impossible by design: Start over while the saved choices are locked is refused. Once read, Start over keeps the charges and the deletion count they hold (M4)', async () => {
     mockF.files['secret:quota'] = JSON.stringify({ day: '2026-11-25', used: 99 });
     mockF.files['marks.json'] = JSON.stringify({ v: 1, kept: ['A'], tossed: [], deleted: 8, quota: { day: '2026-11-25', used: 100 } });
     locked(true);
     await boot();
-    expect(await s.startOver()).toBe(true);
-    await settle();
+    expect(await s.startOver()).toBe(false);
+    expect(st().kept.size).toBe(0); // nothing read yet, nothing shown
     mockF.lockedReads.clear();
     await s.retrySave();
+    await settle();
+    expect(st().kept.has('A')).toBe(true);
+    expect(await s.startOver()).toBe(true);
     await settle();
     await restart();
     expect(st().kept.size).toBe(0);
@@ -1394,17 +1397,18 @@ describe('re-read 4 2026-11-25', () => {
     expect(st().kept.has('A')).toBe(false);
   });
 
-  it('Try again unlocks the choices behind a copy-aside write that never answers (M8)', async () => {
+  it('impossible by design: a copy-aside write of its own (the damaged bytes go in with the import, one transaction). An import whose commit never answers leaves the app locked after 15 s; once it lands, Try again finds it (M8)', async () => {
     fakeAll();
     jest.setSystemTime(T0);
     mockF.files['marks.json'] = '{"v":1,"kept":["A"';
     const booting = boot();
-    hold('write:marks.unreadable.json');
+    hold('write:db');
     await settle();
-    jest.advanceTimersByTime(3100);
+    jest.advanceTimersByTime(15_100);
     await booting;
     expect(st().marksLocked).toBe(true);
-    mockF.held.delete('write:marks.unreadable.json'); // that one write never answers; later ones do
+    expect(await s.decide('B', 'keep', true)).toBe(false);
+    await land('write:db'); // the late commit lands
     const retry = s.retrySave();
     for (let i = 0; i < 3; i++) {
       await settle();
@@ -1413,7 +1417,8 @@ describe('re-read 4 2026-11-25', () => {
     await retry;
     await settle();
     expect(st().marksLocked).toBe(false);
-    expect(s.asideCopies(mockF.files['marks.unreadable.json'] ?? null)).toEqual(['{"v":1,"kept":["A"']);
+    expect(s.asideCopies(disk().meta.aside ?? null)).toEqual(['{"v":1,"kept":["A"']);
+    expect(disk().import).toBe('done');
   });
 
   it('damaged copies that hold line breaks are each kept byte for byte (M10)', async () => {
@@ -1423,9 +1428,10 @@ describe('re-read 4 2026-11-25', () => {
     mockF.files['marks.json'] = two;
     await boot();
     await settle();
-    expect(s.asideCopies(mockF.files['marks.unreadable.json'] ?? null)).toEqual([one, two]);
+    expect(s.asideCopies(disk().meta.aside ?? null)).toEqual([one, two]);
     await restart(); // read again: nothing is added twice
-    expect(s.asideCopies(mockF.files['marks.unreadable.json'] ?? null)).toEqual([one, two]);
+    expect(s.asideCopies(disk().meta.aside ?? null)).toEqual([one, two]);
+    expect(mockF.files['marks.unreadable.json']).toBeUndefined(); // the file goes once the import is confirmed
   });
 });
 
