@@ -83,24 +83,39 @@ stand, its Tosses are kept aside with the damaged bytes (not put back in the Bin
 Smart-Clear-less delete times its first listing and asks Photos by id about each photo missing from the second, so a
 photo only out of view keeps its Toss. An abandoned write removes its own temporary file.
 
-**Still open after re-read 7 (reports/kt-save-rebuild-reread7-2026-11-25.md, on 87a0400). Two High, not fixed:**
-- A main file iOS reports as "not there" while a readable `.old` sits beside it: `readText` returns `.old` before it
-  asks the folder, so an older Toss of a photo rescued in the main file goes back in the Bin and Empty Bin sends it.
-  Fix: list the folder before falling back to `.old`; a listed main file throws.
-- A repair that moves the damaged main away (`discardMain`) and then fails to install its replacement leaves `.old`
-  looking like an interrupted save on the next read, so its Tosses come back. Fix (rule 43ev): `.old` restores Keeps
-  only, whatever the reason it is read; or a save number in each copy, compared on read; and the damaged main is not
-  removed before the replacement is in.
-- Medium: the Smart-Clear-less delete (Expo Go only; shipped builds have Smart Clear) counts a photo as deleted when
-  Photos answers "Asset not found" for it, which iOS also says for a photo out of a Limited choice or in a locked
-  Hidden album: its Toss is dropped and the total overcounts. Fix: that path reports nothing deleted.
-- Medium: an older genuine Toss found only in `.old` lives on only in the archive file; the app has no restore button.
+## Round 5 (2026-11-25): the older copy brings back Keeps only, and a last gate on Empty Bin
 
-**Also still open after re-read 6 (Medium or Low, none deletes a kept photo; owner call whether to work on them):**
-- Over 100 free decisions in a day is possible after a reinstall when the last mirror write was missed, or when the
-  file is wholly damaged and the mirror is behind. One or a few swipes, rare; the file is still the truth.
-- Clock history: a day pushed out of the 14-day history by 15 later dates is a fresh day again; a count repaired from
-  the mirror forgets yesterday. Needs the phone clock moved around on purpose.
+Re-read 7 (reports/kt-save-rebuild-reread7-2026-11-25.md, on 87a0400) found two more ways for a rescued photo to come
+back to the Bin from `.old` and be deleted. Round 5 (fa9fdf3) closes the class rather than the two sequences.
+
+- **`.old` restores Keeps only (rule 43ev).** `readText` reads the exact name and never falls back; the store reads
+  `marks.json`, then `marks.json.old` by its own name. Anything from `.old`, and the Tosses of a main file repaired
+  around dropped entries, are **held**: shown in the Bin with a Check badge and a plain note, saved in a `held` key,
+  never deleted until the person taps "Toss these again". Today counts as used up (the copy's count may be behind).
+- **A damaged main is moved to `marks.json.bad`, never deleted,** and a later good write removes `.old` and `.bad`.
+  A repair that fails halfway therefore leaves the evidence, and its `.old` is still only a source of Keeps.
+- **The last gate (rule 43ew).** `model.sendable` lets a photo go only if the choices are loaded and not locked, it
+  is tossed, not kept, not held, and its Toss is in the main file as this run last read or wrote it (`b.diskTossed`:
+  set by a main-file read, narrowed while a write is out, set by the write that lands). `deleteBegin` and the list
+  made right before the call both check it, and Empty Bin first waits up to 3 s for a save under way. The random
+  harness checks at every delete that each photo sent is in the Toss list of the bytes on disk, not held, and the app
+  not locked (switching the gate off in a scratch copy makes it fail within a few seeds).
+- **Re-read 7 Mediums.** The Smart-Clear-less delete (Expo Go only) reports nothing as deleted: "Asset not found" also
+  means out of view, and the reload that follows settles what really went. The daily count keeps a `floor`: a day
+  pushed out of the 14-day history, or a day whose count was damaged, is used up, so moving the clock back never
+  refills it (this also closes "a count repaired from the mirror forgets yesterday"). The older genuine Toss that
+  lived only in the archive now comes back held, so the person can toss it again.
+
+**Open by design after round 5.**
+- `Asset.delete` has no time limit: while iOS holds the delete prompt, Rescue and Start over are refused for those
+  photos. A time limit would release the freeze while the request may still land, which could delete a photo rescued
+  in the meantime. Proving a real hang needs a device.
+- Over 100 free decisions in a day after a reinstall when the last mirror write was missed: the keychain is a best
+  effort mirror (round 4); closing it would put the keychain back in the save path.
+
+**Also still open from re-read 6 (Medium or Low, none deletes a kept photo; owner call whether to work on them):**
+- Over 100 free decisions in a day is possible after a reinstall when the last mirror write was missed (a wholly
+  damaged file now counts today as used up). One or a few swipes, rare; the file is still the truth.
 - A burst frame deleted in Photos can come back to the Bin after a restart through a cached scan or a late index read;
   Empty Bin then asks iOS to delete a frame that is already gone (nothing real is lost).
 - A real frame can stay out of view after a failed Limited lookup or past the last 500 checked deletions, until the
@@ -133,6 +148,8 @@ of choices, measured by `extremes.test.ts`) or if a second process (a widget, a 
   of the old commit), not only one that passes after.
 - Apply a platform's answer in the same command that receives it; follow-up lookups only narrow what stays hidden.
 - Anything Photos confirmed deleted goes in `b.gone` and every later read of saved choices filters it out.
+- Nothing is sent to Photos for deletion that `sendable` refuses; a new path to deletion goes through `deleteList`.
+- A choice that comes from any copy other than the main file as read or written by this run is held, never acted on.
 - Never add a second place that must agree with the choices file. If a copy elsewhere is needed (the keychain for a
   reinstall), it is a mirror: written after the file, best effort, only ever upward, read once at start-up, and its
   failure is a log line, never a save warning or a reason to hold a choice back.
