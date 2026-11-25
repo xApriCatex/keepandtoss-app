@@ -988,13 +988,12 @@ describe('re-read 3 2026-11-25', () => {
     mockF.lockedReads.clear();
     await s.retrySave();
     await settle();
-    const r = null as { v: number | null } | null;
     expect(s.binIds()).toEqual(['A']);
     hold('deleteItems');
     const done = s.emptyBin(['A']);
     await settle();
     expect(mockF.sent.at(-1)).toEqual(['A']);
-    expect(await s.unmark('A', null, 'toss', r ? r.v : null)).toBe('deleting');
+    expect(await s.unmark('A', null, 'toss')).toBe('deleting');
     expect(await s.rescue('A')).toBe('deleting');
     expect(await s.startOver()).toBe('deleting');
     expect(st().tossedSet.has('A')).toBe(true);
