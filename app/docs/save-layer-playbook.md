@@ -164,12 +164,87 @@ the main file, `.old`, `.bad` and the hold note, with the gate reading only the 
 
 ## Would a small database (expo-sqlite) beat this?
 
-Not here, for now. SQLite gives transactions and a write lock, which is what the serial queue already gives for one
-process with three small files. It would add a native module (a new build and robot run), a migration from the
-current files, and it would not cover the keychain count (which must survive a reinstall). The ordering faults were
-in the app's own async logic, which a database would not have fixed: the reads from Photos still come back late and
-still need the version re-check. Revisit if the marks grow past what one JSON file writes quickly (tens of thousands
-of choices, measured by `extremes.test.ts`) or if a second process (a widget, a background task) needs to write.
+The answer above was "not yet". It changed on 2026-11-25: nine outside reads in a row each found a new way the
+hand-made file layer (main file, `.old` copy, hold note, copy-aside file, Start-over note) could delete a photo the
+person had kept or rescued. Every one came from the file layer keeping several files in step. The owner approved the
+move; the section below is how it is built.
+
+## SQLite layer (2026-11-25)
+
+Sources: Expo's expo-sqlite reference for SDK 58 (docs.expo.dev/versions/v58.0.0/sdk/sqlite), SQLite's own pages
+on WAL (sqlite.org/wal.html), atomic commit (sqlite.org/atomiccommit.html) and `PRAGMA user_version`, and Apple's
+File System Programming Guide and data-protection notes.
+
+**Version.** `expo-sqlite ~58.0.18`, the line `npx expo install` picks for SDK 58. No other package changed. Tests run
+the real SQLite engine compiled to WebAssembly (`sql.js`, dev only) behind the same adapter (`__mocks__/expo-sqlite.ts`),
+so transactions, rollback, triggers and constraints are SQLite's own, not a stand-in's.
+
+**Transactions on iOS.** `withTransactionAsync` runs its task on the shared connection: any other query the app
+starts while it is open joins the transaction, so an unrelated write can be committed or rolled back with it. Expo's
+docs say so and recommend `withExclusiveTransactionAsync`, which opens its own connection: nothing outside the task can
+run inside it, and a write elsewhere while it is open fails with "database is locked" instead of joining. Every write
+here uses the exclusive form (`sqlite.native.ts`, `tx`). The serial queue in `store.ts` already runs one command at a
+time, so the lock is never contended in practice; it is the guarantee, not the scheduler.
+
+**One command, one transaction, shown after commit.** Every command from the serial queue (a decision, an Undo, a
+rescue, Toss again, Start over, a Smart Clear set) is written in one transaction, and the screen changes only after
+it commits. A write that fails rolls back whole: the screen keeps showing what is saved, and the save warning shows.
+There is nothing owed to retry, because nothing was shown. A commit that is slow shows the warning after STALL_MS
+(3 s) and is never given up on (a commit cannot be abandoned half-way).
+
+**WAL.** `PRAGMA journal_mode = WAL` on every open (a no-op once set; the mode is stored in the file). A commit is one
+append to the log; a kill mid-write leaves the last commit whole, and readers never block the writer.
+
+**Migrations.** `PRAGMA user_version` holds the schema version, and `migrate` runs inside the load's transaction, so a
+kill during a migration leaves the old version and the next launch does it again. A database from a newer app is
+refused (read as "cannot be read", never as "nothing saved"). Each later version is one step: `if (v < 2) { ... }`.
+
+**Where the file lives.** expo-sqlite's default folder, `Documents/SQLite`, inside the app's own container. iOS never
+purges Documents (only Caches and tmp), and it is in the phone's backups, so a restore brings the choices back.
+
+**The locked phone.** iOS keeps app files encrypted until the first unlock after a restart (data protection). A
+background launch before then cannot open or read the database. That is treated exactly as the old unreadable file
+was: the app opens with the saved choices locked (`marksLocked`), the Try again bar shows, and no decision, Undo,
+rescue, Start over or Empty Bin is accepted until a read succeeds. The load itself is timed (LOAD_MS, 15 s): a read
+that hangs leaves the splash screen and opens locked; abandoning it is safe because nothing is written while locked,
+and a late commit of its import is found by the next read.
+
+**Schema.** One row per decision (`decision`: keep or toss, with when and from where); per-day charges (`charge`); the
+lifetime deletion total (`tally`); the photos out with Photos (`pending`, the freeze); the holds (`hold`); the burst
+frame index (`frame`); and single values (`meta`: the import state, today's day, the bytes of a damaged 1.1.0 file).
+The rules that keep a photo safe are triggers, so no mistake in the code above can break them: a hold is always of a
+Toss; only a Toss that is not held can be put out to Photos; a decision out with Photos cannot be changed or removed
+until Photos answers; a Keep clears its hold.
+
+**Empty Bin.** One transaction reads the Tosses from the database (not from the screen), keeps only those that are
+Tosses, not held and not already out, and records them in `pending` before anything is sent. Photos' answer is
+applied by photo id in its own transaction: the deleted ones lose their decision and add to the total; the rest
+leave `pending`. A kill between the two leaves `pending` rows; the next launch turns each into a hold (Photos may or
+may not have deleted it), so it is never sent again without the person tossing it again.
+
+**The one-time import of 1.1.0's files.** On the first launch that finds no import mark, the files are read (outside
+any transaction, with a time limit on each read), then one transaction checks again that no import has landed,
+writes everything (choices, the burst frame in the Bin, the deleted total, today's count, the damaged bytes), and sets
+the import mark to `done` in the same commit. A kill at any point leaves either nothing or all of it. The old files
+stay until a later launch reads `done`, removes them and sets `clean`. Tosses that came from a damaged main file's
+older copy, or from a backup copy alone, come in held: shown in the Bin, never sent until tossed again. The tests use
+`fixtures/saved-v1.1.0.json`, made by the live 1.1.0 build's own code, not by hand.
+
+**What stays from the file layer.** The serial queue (one command at a time); the keychain one-way mirror of today's
+count (written after the commit, best effort, never awaited, only upward, read once at start-up); the freeze; the
+rule that a stale lookup from Photos never erases a decision; the final deletion gate. Everything else (the `.old`
+copy, the hold note, the copy-aside file, the Start-over note, the side jobs) is gone.
+
+**Tests.** `store-crash.test.ts` kills the app before and after every statement of every command, and fails each
+statement in turn (COMMIT included); each time the reopened app must read the state before or after the command,
+never a mix, and no kept or rescued photo is ever sent. `store-interleave.test.ts` keeps the random interleaving
+harness over the real engine (KT_SEEDS=200 for a long run). `store-codex-replay.test.ts` keeps every scenario from
+the nine reads; the ones the database makes impossible are rewritten to test the new behaviour and say "impossible by
+design" in their names. `upgrade-v110.test.ts` imports the real 1.1.0 sample and kills the import at every statement.
+
+**Known limits.** A database statement that truly never returns (not seen on iOS: SQLite runs on a native thread)
+keeps its transaction open; the app stays locked, safely, until it is reopened. The browser preview keeps a small
+file-based store (`db.ts`, web repo); it is not what ships.
 
 ## Rules for new code
 
@@ -185,9 +260,13 @@ of choices, measured by `extremes.test.ts`) or if a second process (a widget, a 
 - Apply a platform's answer in the same command that receives it; follow-up lookups only narrow what stays hidden.
 - Anything Photos confirmed deleted goes in `b.gone` and every later read of saved choices filters it out.
 - Nothing is sent to Photos for deletion that `sendable` refuses; a new path to deletion goes through `deleteList`.
-- A choice that comes from any copy other than the main file as read or written by this run is held, never acted on.
-- Never add a second place that must agree with the choices file. If a copy elsewhere is needed (the keychain for a
-  reinstall), it is a mirror: written after the file, best effort, only ever upward, read once at start-up, and its
+- A choice that comes from any copy other than the database (a 1.1.0 backup copy, an older copy beside a damaged
+  file) is held, never acted on.
+- Never add a second place that must agree with the database. If a copy elsewhere is needed (the keychain for a
+  reinstall), it is a mirror: written after the commit, best effort, only ever upward, read once at start-up, and its
   failure is a log line, never a save warning or a reason to hold a choice back.
 - Frames kept out of view (`b.unshared`) leave it only on a positive answer that they exist.
-- Side jobs go through `side()`, which waits for the job before it only up to STALL_MS.
+- Every write is one exclusive transaction from the serial queue, and the screen changes only after it commits.
+- A rule that keeps a photo safe goes into the schema as a trigger or constraint, not only into the code.
+- A schema change is one `if (v < N)` step in `migrate`, tested from a database the previous version wrote.
+- Every start-up read has a time limit, so the app never stays on its splash screen; a read that runs out opens locked.
