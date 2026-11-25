@@ -49,6 +49,11 @@ export function isUnlimited() {
   return state.status === 'owned';
 }
 
+/** The current state outside React (tests). */
+export function getUnlockState(): UnlockState {
+  return state;
+}
+
 function grant(): Promise<boolean> {
   changes++;
   set({ status: 'owned', busy: false, error: null });
@@ -152,13 +157,23 @@ async function readSaved(read: () => Promise<string | null>): Promise<string | n
 let savedFree = false;
 
 const NO_STORE = "Couldn't reach the App Store. Check your connection and try again.";
+const WAITING = 'Waiting for approval. Unlimited opens as soon as the purchase is approved.';
+
+// Rule 43cb: a purchase Apple has taken back (refund, revoked family share) can still be listed or reported, carrying
+// the date it was revoked: it never counts as owned.
+const live = (p: object) => !(p as { revocationDateIOS?: number | null }).revocationDateIOS;
+/** Rule 43cc: Ask to Buy. The request is with the family organiser; nothing unlocks until Apple reports the purchase. */
+const isPending = (code: unknown) => !!iap && (code === iap.ErrorCode.DeferredPayment || code === iap.ErrorCode.Pending);
+function waiting() {
+  if (state.status !== 'owned') set({ busy: false, error: WAITING });
+}
 
 /** Asks StoreKit whether this Apple account owns Unlimited. True/false, or null when StoreKit could not answer. */
 async function owns(): Promise<boolean | null> {
   if (!iap) return null;
   try {
     const owned = await iap.getAvailablePurchases({ onlyIncludeActiveItemsIOS: true });
-    return owned.some(p => p.productId === SKU);
+    return owned.some(p => p.productId === SKU && p.purchaseState !== 'pending' && live(p));
   } catch {
     return null;
   }
@@ -200,7 +215,9 @@ function listen(kit: typeof IAP): boolean {
   let bought: { remove(): void } | undefined;
   try {
     bought = kit.purchaseUpdatedListener(async p => {
-        if (p.productId !== SKU) return;
+      if (p.productId !== SKU) return;
+      if (p.purchaseState === 'pending') return waiting();
+      if (!live(p)) return void refresh(); // a revoked purchase reported: ask Apple, never unlock from it
       // Finished only once the unlock is saved on the phone (C3, rule 43bq): a transaction left unfinished is handed
       // over again by StoreKit at the next launch, so a buyer whose two saves both failed is not left without it.
       if (!(await grant())) return;
@@ -208,9 +225,10 @@ function listen(kit: typeof IAP): boolean {
         await kit.finishTransaction({ purchase: p, isConsumable: false });
       } catch {}
     });
-    kit.purchaseErrorListener(e =>
-      set({ busy: false, error: e.code === kit.ErrorCode.UserCancelled ? null : e.message || NO_STORE }),
-    );
+    kit.purchaseErrorListener(e => {
+      if (isPending(e.code)) return waiting();
+      set({ busy: false, error: e.code === kit.ErrorCode.UserCancelled ? null : e.message || NO_STORE });
+    });
   } catch {
     try {
       bought?.remove();
@@ -322,6 +340,7 @@ export async function buy() {
   } catch (e) {
     // Usually also reported by purchaseErrorListener; handled here too so a failure is never silent.
     const err = e as { code?: string; message?: string };
+    if (isPending(err?.code)) return waiting();
     if (state.status !== 'owned') {
       set({ busy: false, error: err?.code === iap.ErrorCode.UserCancelled ? null : err?.message || NO_STORE });
     }
