@@ -1,0 +1,618 @@
+// App state: the photo list, the person's keep/toss marks, the bin and the daily allowance.
+import { useSyncExternalStore } from 'react';
+import { AppState } from 'react-native';
+
+import * as lib from './library';
+import * as quota from './quota';
+import { buildSessions, type Item, type Session } from './sessions';
+import { readSecret, readText, writeSecret, writeText } from './storage';
+
+export type State = {
+  ready: boolean;
+  access: lib.Access | null;
+  items: readonly Item[];
+  /** Every photo the app can sort or bin: `items` plus `hidden`. */
+  byId: ReadonlyMap<string, Item>;
+  /** Burst frames the photo list leaves out (iOS shows only the picked frame). The Smart Clear scanner finds them, so a
+   *  burst's spare frames can be binned; they never appear in the month sessions. */
+  hidden: ReadonlyMap<string, Item>;
+  kept: ReadonlySet<string>;
+  /** Oldest first. */
+  tossed: readonly string[];
+  tossedSet: ReadonlySet<string>;
+  /** Photos moved to Recently Deleted through the app, all time. */
+  deleted: number;
+  quota: quota.Quota | null;
+  deleting: boolean;
+  /** The phone's local date; moves on at midnight and whenever the app comes back, so the free allowance refills. */
+  today: string;
+  /** The last photo-library read failed (and nothing was loaded yet, or it may be out of date). */
+  loadFailed: boolean;
+  /** The last save of the marks failed (a full phone, say). Kept and retried on the next change or return. */
+  saveFailed: boolean;
+  /** 'unreadable': the saved choices could not be read (damaged, cut off, or from a newer version), so sorting
+   *  starts fresh. 'repaired': a few damaged entries were skipped and the rest loaded. Either way the file was kept
+   *  aside as marks.unreadable.json, and Home says so until it is dismissed. */
+  marksNotice: 'unreadable' | 'repaired' | null;
+  /** The saved choices are there but could not be read (the phone still locked after a restart, say), or their
+   *  damaged bytes could not be kept aside. Saving stays off so nothing on disk is overwritten; choices made
+   *  meanwhile are kept in memory and merged in when a later read works (on return to the app, or Try again). */
+  marksLocked: boolean;
+};
+
+const MARKS_FILE = 'marks.json';
+const UNREADABLE_FILE = 'marks.unreadable.json';
+const MARKS_VERSION = 1;
+
+/** The saved choices, or null when the file is damaged, cut off, not ours, or from a newer version. A bad entry
+ *  inside an otherwise good file is skipped and counted in `dropped`, never a reason to lose the rest. */
+export function parseMarks(raw: string): { marks: Pick<State, 'kept' | 'tossed' | 'deleted'>; dropped: number } | null {
+  let m: unknown;
+  try {
+    m = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!m || typeof m !== 'object' || Array.isArray(m)) return null;
+  const o = m as { v?: unknown; kept?: unknown; tossed?: unknown; deleted?: unknown };
+  if (o.v !== undefined && o.v !== MARKS_VERSION) return null;
+  if (!Array.isArray(o.kept) || !Array.isArray(o.tossed)) return null;
+  let dropped = 0;
+  const ids = (a: unknown[]) => {
+    const good = [...new Set(a.filter((x): x is string => typeof x === 'string' && x.length > 0))];
+    dropped += a.length - good.length;
+    return good;
+  };
+  const kept = new Set(ids(o.kept));
+  // A photo is in one place only: if it shows up as both kept and tossed, keeping it is the safe reading.
+  const tossed = ids(o.tossed).filter(id => {
+    if (!kept.has(id)) return true;
+    dropped++;
+    return false;
+  });
+  let deleted = 0;
+  if (typeof o.deleted === 'number' && Number.isFinite(o.deleted) && o.deleted >= 0) deleted = Math.floor(o.deleted);
+  else if (o.deleted !== undefined) dropped++;
+  return { marks: { kept, tossed, deleted }, dropped };
+}
+const HIDDEN_FILE = 'hidden.json';
+
+/** The photos the app can see: the photo list, plus the hidden burst frames it does not already hold. */
+function indexOf(items: readonly Item[], hidden: ReadonlyMap<string, Item>): Map<string, Item> {
+  const m = new Map(hidden);
+  for (const i of items) m.set(i.id, i);
+  return m;
+}
+const QUOTA_KEY = 'quota';
+
+/** Photos' own word on these photos right now (burst frames included), or null where it cannot be asked this way
+ *  (the browser preview). A photo that is gone has no entry. */
+function check(ids: readonly string[], deep: boolean): Promise<Map<string, lib.Live> | null> {
+  return lib.check ? lib.check(ids, deep) : Promise.resolve(null);
+}
+const listId = (id: string) => (lib.listId ? lib.listId(id) : id);
+/** Still fair game for the bin: there, and not a favourite, hidden away, a burst's pick or edited. */
+const binnable = (l: lib.Live | undefined) => !!l && !l.fav && !l.away && !l.pick && l.edited !== true;
+
+let state: State = {
+  ready: false,
+  access: null,
+  items: [],
+  byId: new Map(),
+  hidden: new Map(),
+  kept: new Set(),
+  tossed: [],
+  tossedSet: new Set(),
+  deleted: 0,
+  quota: null,
+  deleting: false,
+  today: quota.dayOf(new Date()),
+  loadFailed: false,
+  saveFailed: false,
+  marksNotice: null,
+  marksLocked: false,
+};
+const listeners = new Set<() => void>();
+
+function set(next: Partial<State>) {
+  state = { ...state, ...next };
+  if (next.tossed) state.tossedSet = new Set(next.tossed);
+  listeners.forEach(l => l());
+}
+
+export function getState() {
+  return state;
+}
+
+export function subscribe(l: () => void) {
+  listeners.add(l);
+  return () => {
+    listeners.delete(l);
+  };
+}
+
+export function useStore<T>(pick: (s: State) => T): T {
+  return useSyncExternalStore(subscribe, () => pick(state), () => pick(state));
+}
+
+// Sessions are rebuilt only when the photo list itself changes.
+let sessionCache: { items: readonly Item[]; sessions: Session[] } | null = null;
+export function sessionsOf(items: readonly Item[]): Session[] {
+  if (sessionCache?.items !== items) sessionCache = { items, sessions: buildSessions(items) };
+  return sessionCache.sessions;
+}
+
+export function useSessions(): Session[] {
+  return sessionsOf(useStore(s => s.items));
+}
+
+// ---- saving marks: written straight away after every change, one write at a time (a newer state replaces any
+// waiting one), so killing the app loses at most the change being written. The file write itself is atomic.
+// A failed write is not dropped: the screen says so, and the next change, a return to the app or Try again saves again.
+// The daily count is written to the keychain only after the marks it paid for are on disk: a failed save never
+// leaves a charge for a decision the app has forgotten.
+let writing: Promise<void> | null = null;
+let pending = false;
+let storedQuota: string | null = null;
+function save() {
+  pending = true;
+  if (writing || state.marksLocked) return;
+  writing = (async () => {
+    while (pending && !state.marksLocked) {
+      pending = false;
+      const q = state.quota ? JSON.stringify(state.quota) : null;
+      try {
+        await writeText(MARKS_FILE, JSON.stringify({ v: 1, kept: [...state.kept], tossed: state.tossed, deleted: state.deleted }));
+        if (q !== null && q !== storedQuota) {
+          storedQuota = q;
+          await writeSecret(QUOTA_KEY, q);
+        }
+        if (state.saveFailed && !pending) set({ saveFailed: false });
+      } catch {
+        if (!state.saveFailed) set({ saveFailed: true });
+        break;
+      }
+    }
+    writing = null;
+  })();
+}
+/** Try again to save the marks (after a failed save). */
+export function dismissMarksNotice() {
+  set({ marksNotice: null });
+}
+export async function retrySave() {
+  if (state.marksLocked) await loadMarks();
+  save();
+  return writing;
+}
+const flush = save;
+
+// ---- start-up ----
+/** Reads the saved choices, checked whole before anything changes: the main file first, then the copy a save leaves
+ *  aside on the phone. A file that is there but cannot be read is not "no saved choices": saving stays off
+ *  (marksLocked) until a read works, and choices made meanwhile are merged in (the newer choice wins). */
+async function loadMarks(): Promise<boolean> {
+  let unreadable: string | null = null;
+  let notice: State['marksNotice'] = null;
+  let found: ReturnType<typeof parseMarks> = null;
+  for (const name of [MARKS_FILE, `${MARKS_FILE}.old`]) {
+    let raw: string | null;
+    try {
+      raw = await readText(name);
+    } catch {
+      if (!state.marksLocked) set({ marksLocked: true });
+      return false;
+    }
+    if (!raw) continue;
+    const m = parseMarks(raw);
+    if (m) {
+      found = m;
+      if (m.dropped) {
+        unreadable = raw;
+        notice = 'repaired';
+      } else unreadable = null;
+      break;
+    }
+    unreadable ??= raw;
+    notice = 'unreadable';
+  }
+  if (unreadable !== null) {
+    // Keep the damaged bytes before any save can overwrite them; if that copy cannot be written, saving stays off.
+    try {
+      await writeText(UNREADABLE_FILE, unreadable);
+    } catch {
+      if (!state.marksLocked) set({ marksLocked: true });
+      return false;
+    }
+  }
+  if (found) {
+    const f = found.marks;
+    const memKept = state.kept;
+    const memTossed = new Set(state.tossed);
+    const kept = new Set([...f.kept].filter(id => !memTossed.has(id)));
+    for (const id of memKept) kept.add(id);
+    const tossed = [...f.tossed.filter(id => !memKept.has(id) && !memTossed.has(id)), ...state.tossed];
+    set({ kept, tossed, deleted: f.deleted + state.deleted });
+  }
+  // Marks read late (the first read failed) may still carry burst frames' old names.
+  const named = renameMarks();
+  const wasLocked = state.marksLocked;
+  set({ marksLocked: false, ...(notice ? { marksNotice: notice } : {}) });
+  if (wasLocked || named) save();
+  return true;
+}
+
+let started = false;
+export async function init() {
+  if (started) return;
+  started = true;
+  await loadMarks();
+  try {
+    const raw = await readText(HIDDEN_FILE);
+    const list = raw ? JSON.parse(raw) : null;
+    if (Array.isArray(list)) adoptHidden(list.filter(validItem));
+  } catch {}
+  const storedRaw = await readSecret(QUOTA_KEY);
+  set({ quota: quota.parse(storedRaw) });
+  storedQuota = state.quota ? JSON.stringify(state.quota) : null;
+  AppState.addEventListener('change', s => {
+    if (s !== 'active') flush();
+    else {
+      if (state.marksLocked) loadMarks();
+      else if (state.saveFailed) save();
+      tick();
+      refreshAccess();
+    }
+  });
+  tick();
+  lib.onLibraryChange(() => reload());
+  const access = await lib.checkAccess().catch(() => 'denied' as const);
+  set({ access });
+  if (access === 'all' || access === 'limited') await reload();
+  set({ ready: true });
+}
+
+// ---- the date: re-checked at midnight while open, and on every return to the app ----
+let midnight: ReturnType<typeof setTimeout> | null = null;
+function tick() {
+  const now = new Date();
+  const today = quota.dayOf(now);
+  if (today !== state.today) set({ today });
+  if (midnight) clearTimeout(midnight);
+  const next = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 1);
+  midnight = setTimeout(tick, Math.max(1000, next.getTime() - now.getTime()));
+  // Node (tests) only: don't let this timer keep the process alive. Absent on iOS.
+  (midnight as { unref?: () => void }).unref?.();
+}
+
+async function refreshAccess() {
+  const access = await lib.checkAccess().catch(() => state.access);
+  if (access !== state.access) {
+    // Access taken away in Settings: forget what we could see, so no stale photo stays on screen or can be sorted.
+    if (access === 'all' || access === 'limited') set({ access });
+    else set({ access, items: [], byId: new Map(), hidden: new Map() });
+    if (access === 'all' || access === 'limited') reload();
+  }
+}
+
+export async function requestAccess() {
+  const access = await lib.askAccess().catch(() => 'denied' as const);
+  set({ access });
+  if (access === 'all' || access === 'limited') await reload();
+  return access;
+}
+
+let reloading: Promise<void> | null = null;
+let again = false;
+/** Goes up each time photos are deleted here, so a reading of the library begun before that is thrown away. */
+let deletions = 0;
+export function reload(): Promise<void> {
+  if (reloading) {
+    again = true;
+    return reloading;
+  }
+  reloading = (async () => {
+    do {
+      again = false;
+      try {
+        const askedWith = state.access;
+        const before = deletions;
+        const items = await lib.loadItems();
+        // The saved burst frames are checked too: one deleted, hidden away or made its burst's own photo since goes.
+        // Only with full access: with limited access a frame we cannot see may simply not be shared with us.
+        const had = state.hidden;
+        let hidden = had;
+        if (had.size && askedWith === 'all') {
+          const live = await check([...had.keys()], false).catch(() => null);
+          if (state.hidden !== had) hidden = state.hidden;
+          else if (live) {
+            const still = new Map(
+              [...had].filter(([id]) => {
+                const l = live.get(id);
+                return !!l && l.frame && !l.away;
+              }),
+            );
+            if (still.size !== had.size) hidden = still;
+          }
+        }
+        // Access changed while reading (limited to full, or taken away): this result is stale, read again.
+        if (state.access !== askedWith) {
+          again = state.access === 'all' || state.access === 'limited';
+          continue;
+        }
+        // The bin was emptied while reading: this list may still hold the deleted photos, read again.
+        if (deletions !== before) {
+          again = true;
+          continue;
+        }
+        const byId = indexOf(items, hidden);
+        const next: Partial<State> = { items, byId };
+        if (hidden !== state.hidden) next.hidden = hidden;
+        // With full access, a mark for a photo that no longer exists can go. With limited access the
+        // photo may just be hidden from us, so the mark stays.
+        if (state.access === 'all') {
+          const kept = new Set([...state.kept].filter(id => byId.has(id)));
+          const tossed = state.tossed.filter(id => byId.has(id));
+          if (kept.size !== state.kept.size) next.kept = kept;
+          if (tossed.length !== state.tossed.length) next.tossed = tossed;
+        }
+        set({ ...next, loadFailed: false });
+        if (next.hidden) saveHidden();
+        if (next.kept || next.tossed) save();
+      } catch {
+        set({ loadFailed: true });
+      }
+    } while (again);
+    reloading = null;
+  })();
+  return reloading;
+}
+
+// ---- decisions ----
+/** A stored day ("2026-11-03") as a Date at noon, for the allowance. Screens pass the store's `today`, so they
+ *  re-render when the date moves on at midnight. */
+export function dayDate(day: string): Date {
+  const [y, m, d] = day.split('-').map(Number);
+  return new Date(y, m - 1, d, 12);
+}
+
+export function freeLeft(now = new Date()) {
+  return quota.left(state.quota, now);
+}
+
+/** Returns false when the free allowance for today is used up; otherwise the day the decision was charged to
+ *  (null when it cost nothing), which Undo needs so it only gives back today's swipes. */
+export function decide(id: string, kind: 'keep' | 'toss', unlimited: boolean): false | { charged: string | null } {
+  if (state.kept.has(id) || state.tossedSet.has(id)) return { charged: null };
+  if (state.access !== 'all' && state.access !== 'limited') return { charged: null };
+  let charged: string | null = null;
+  if (!unlimited) {
+    if (freeLeft() <= 0) return false;
+    const q = quota.spend(state.quota, new Date());
+    charged = q.day;
+    set({ quota: q });
+  }
+  if (kind === 'keep') set({ kept: new Set(state.kept).add(id) });
+  else set({ tossed: [...state.tossed, id] });
+  save();
+  return { charged };
+}
+
+/** Undo: the photo goes back into the pile. A free swipe is given back only if it was taken from today's allowance. */
+export function unmark(id: string, charged: string | null) {
+  const wasMarked = state.kept.has(id) || state.tossedSet.has(id);
+  if (!wasMarked) return;
+  const kept = new Set(state.kept);
+  kept.delete(id);
+  set({ kept, tossed: state.tossed.filter(t => t !== id) });
+  if (charged && charged === quota.dayOf(new Date())) {
+    const q = quota.refund(state.quota, new Date());
+    set({ quota: q });
+  }
+  save();
+}
+
+export type SetEntry = { id: string; kind: 'keep' | 'toss' };
+export type SetCommit = { charged: string | null; ids: string[] };
+
+/** Smart Clear: marks a whole set in one step. Only photos not yet marked are marked and charged (one each);
+ *  ids are de-duplicated (first entry wins). Not enough free decisions left: nothing is marked, and the reply says
+ *  how many are needed and how many are left. */
+export function decideMany(
+  entries: readonly SetEntry[],
+  unlimited: boolean,
+): false | { need: number; left: number } | SetCommit {
+  if (state.access !== 'all' && state.access !== 'limited') return false;
+  const seen = new Set<string>();
+  const fresh: SetEntry[] = [];
+  for (const e of entries) {
+    if (seen.has(e.id)) continue;
+    seen.add(e.id);
+    if (!state.byId.has(e.id) || state.kept.has(e.id) || state.tossedSet.has(e.id)) continue;
+    fresh.push(e);
+  }
+  if (!fresh.length) return { charged: null, ids: [] };
+  let charged: string | null = null;
+  if (!unlimited) {
+    const left = freeLeft();
+    if (left < fresh.length) return { need: fresh.length, left };
+    const q = quota.spendN(state.quota, new Date(), fresh.length);
+    charged = q.day;
+    set({ quota: q });
+  }
+  const kept = new Set(state.kept);
+  const toss: string[] = [];
+  for (const e of fresh) {
+    if (e.kind === 'keep') kept.add(e.id);
+    else toss.push(e.id);
+  }
+  set({ kept, tossed: [...state.tossed, ...toss] });
+  save();
+  return { charged, ids: fresh.map(e => e.id) };
+}
+
+/** Of these photos, the ones Smart Clear must not offer for the bin as Photos has them right now: made a favourite,
+ *  edited, picked for their burst, hidden or deleted since the scan. Empty where Photos cannot be asked this way. */
+export async function protectedNow(ids: readonly string[]): Promise<Set<string>> {
+  const live = await check(ids, true);
+  return new Set(live ? ids.filter(id => !binnable(live.get(id))) : []);
+}
+
+/** Smart Clear's commit: the photos chosen for the bin are checked against Photos right now, since the scan may be
+ *  old. One made a favourite, edited, picked for its burst, hidden or deleted in Photos since is kept instead (a
+ *  deleted one is skipped). When Photos cannot be asked, nothing is decided and the reply says so. */
+export async function commitSet(
+  entries: readonly SetEntry[],
+  unlimited: boolean,
+): Promise<ReturnType<typeof decideMany> | 'unchecked'> {
+  const toss = [...new Set(entries.filter(e => e.kind === 'toss').map(e => e.id))];
+  let ok: Set<string>;
+  let missing = new Set<string>();
+  try {
+    const live = toss.length ? await check(toss, true) : new Map<string, lib.Live>();
+    if (live) {
+      ok = new Set(toss.filter(id => binnable(live.get(id))));
+      missing = new Set(toss.filter(id => !live.has(id)));
+    } else {
+      // The preview's way, through the photo list's own library.
+      const listed = toss.map(id => state.byId.get(id)).filter((i): i is Item => !!i && !state.hidden.has(i.id));
+      const [favs, shown] = await Promise.all([Promise.all(toss.map(id => lib.isFavorite(id))), lib.stillListed(listed)]);
+      const inList = new Set(listed.map(i => i.id));
+      ok = new Set(toss.filter((id, n) => !favs[n] && (!inList.has(id) || shown.has(id))));
+    }
+  } catch {
+    return 'unchecked';
+  }
+  return decideMany(
+    entries
+      .filter(e => !missing.has(e.id))
+      .map(e => (e.kind === 'toss' && !ok.has(e.id) ? { id: e.id, kind: 'keep' as const } : e)),
+    unlimited,
+  );
+}
+
+/** Undo of a set: its photos go back, and what was charged today is given back. Photos already deleted from the
+ *  phone stay deleted (and are not refunded). */
+export function unmarkMany(commit: SetCommit) {
+  const ids = commit.ids.filter(id => state.kept.has(id) || state.tossedSet.has(id));
+  if (!ids.length || state.deleting) return;
+  const drop = new Set(ids);
+  const kept = new Set(state.kept);
+  for (const id of ids) kept.delete(id);
+  set({ kept, tossed: state.tossed.filter(t => !drop.has(t)) });
+  if (commit.charged && commit.charged === quota.dayOf(new Date())) {
+    const q = quota.refundN(state.quota, new Date(), ids.length);
+    set({ quota: q });
+  }
+  save();
+}
+
+/** From the bin: keep it after all. */
+export function rescue(id: string) {
+  // While iOS is deleting, the bin's list is already on its way out: changing it now would not save the photo.
+  if (state.deleting || !state.tossedSet.has(id)) return;
+  set({ tossed: state.tossed.filter(t => t !== id), kept: new Set(state.kept).add(id) });
+  save();
+}
+
+/** The photos in the bin that still exist (and that we can see). */
+export function binIds(s: State = state): string[] {
+  return s.tossed.filter(id => s.byId.has(id));
+}
+
+/** Deletes everything in the bin in one go. iOS asks first. Returns how many went, 'cancelled' when the person said
+ *  no to iOS, or 'failed' when iOS could not delete them. Nothing is deleted in either of the last two. */
+export async function emptyBin(): Promise<number | 'cancelled' | 'failed'> {
+  const ids = binIds();
+  if (!ids.length || state.deleting) return 0;
+  set({ deleting: true });
+  // A delete that throws instead of answering counts as failed: the bin must never stay stuck on "deleting".
+  const r = await lib.deleteItems(ids).catch(() => 'failed' as const);
+  if (r === 'cancelled' || r === 'failed') {
+    set({ deleting: false });
+    return r;
+  }
+  // Only what Photos really deleted counts. A burst frame it did not delete was not there to delete any more (or
+  // has been hidden away in Photos): it leaves the bin without being counted. Any other photo left over is settled
+  // by the reload below.
+  const gone = new Set(r === 'deleted' ? ids : r);
+  deletions++;
+  const out = new Set([...gone, ...ids.filter(id => state.hidden.has(id))]);
+  const items = state.items.filter(i => !gone.has(i.id));
+  const hidden = new Map([...state.hidden].filter(([id]) => !out.has(id)));
+  const hiddenChanged = hidden.size !== state.hidden.size;
+  set({
+    deleting: false,
+    deleted: state.deleted + gone.size,
+    tossed: state.tossed.filter(id => !out.has(id)),
+    items,
+    hidden,
+    byId: indexOf(items, hidden),
+  });
+  flush();
+  if (hiddenChanged) saveHidden();
+  if (gone.size < ids.length) reload();
+  return gone.size;
+}
+
+function validItem(i: unknown): i is Item {
+  const o = i as Item;
+  return !!o && typeof o.id === 'string' && typeof o.time === 'number' && typeof o.video === 'boolean';
+}
+
+/** The saved burst frames. Builds 13 to 16 saved them, and the choices made on them, under the scanner's bare names;
+ *  here they take the photo list's names, so those choices are not lost (keep wins a clash). */
+const renamed = new Map<string, string>();
+
+/** Gives marks saved under a burst frame's old name its new one. True if any changed. */
+function renameMarks(): boolean {
+  if (!renamed.size || ![...state.kept, ...state.tossed].some(id => renamed.has(id))) return false;
+  const to = (id: string) => renamed.get(id) ?? id;
+  const kept = new Set([...state.kept].map(to));
+  set({ kept, tossed: [...new Set(state.tossed.map(to))].filter(id => !kept.has(id)) });
+  return true;
+}
+
+function adoptHidden(list: Item[]) {
+  const hidden = new Map<string, Item>();
+  for (const i of list) {
+    const id = listId(i.id);
+    if (id !== i.id) renamed.set(i.id, id);
+    hidden.set(id, id === i.id ? i : { ...i, id });
+  }
+  set({ hidden });
+  if (!renamed.size) return;
+  saveHidden();
+  if (renameMarks()) save();
+}
+
+function saveHidden() {
+  writeText(HIDDEN_FILE, JSON.stringify([...state.hidden.values()])).catch(() => {});
+}
+
+/** The scanner's full list of burst frames the photo list leaves out. Replaces the last list: a frame no longer in it
+ *  is gone from the phone, so its mark goes too (full access only, as in `reload`). */
+export function setHidden(list: readonly Item[]) {
+  const hidden = new Map(list.filter(validItem).map(i => [i.id, i]));
+  const same = hidden.size === state.hidden.size && [...hidden.keys()].every(id => state.hidden.has(id));
+  if (same) return;
+  const byId = indexOf(state.items, hidden);
+  const next: Partial<State> = { hidden, byId };
+  if (state.access === 'all') {
+    const dropped = [...state.hidden.keys()].filter(id => !byId.has(id));
+    if (dropped.length) {
+      const d = new Set(dropped);
+      next.kept = new Set([...state.kept].filter(id => !d.has(id)));
+      next.tossed = state.tossed.filter(id => !d.has(id));
+    }
+  }
+  set(next);
+  saveHidden();
+  if (next.kept) save();
+}
+
+/** Forgets every keep/toss mark. Deletes nothing. */
+export function startOver() {
+  set({ kept: new Set(), tossed: [] });
+  flush();
+}
