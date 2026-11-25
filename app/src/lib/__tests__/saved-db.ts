@@ -83,3 +83,16 @@ export function warm(): Promise<void> {
 export async function settle(rounds = 3): Promise<void> {
   for (let i = 0; i < rounds; i++) await new Promise(r => setTimeout(r, 0));
 }
+
+const ctl = () => (globalThis as { __sqlite?: Ctl }).__sqlite;
+
+/** A new phone for the next test: the app closed and no database at all. Safe before expo-sqlite has loaded. */
+export function newPhone(): void {
+  ctl()?.restart();
+  ctl()?.wipe();
+}
+
+/** The app is closed and opened again: open handles are gone and fault points cleared; what was committed stays. */
+export function relaunch(): void {
+  ctl()?.restart();
+}

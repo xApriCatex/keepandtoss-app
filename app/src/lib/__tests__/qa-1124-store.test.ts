@@ -1,5 +1,8 @@
 /// <reference types="jest" />
-// Codex QA sweep 2026-11-24, store findings C2, H2, C4, H3, M1, M2: each test failed before its fix.
+// Codex QA sweep 2026-11-24, store findings C2, H2, C4, H3, M1, M2: each test failed before its fix. Since 2026-11-25 the
+// choices live in SQLite: a test seeds 1.1.0's files, which the first launch imports, and checks what the database holds.
+import { must, newPhone } from './saved-db';
+
 const T0 = new Date(2026, 9, 5, 12).getTime();
 const mockFiles: Record<string, string> = {};
 const mockBroken = new Set<string>(); // a name (read), 'write:<name>' or 'secret:<key>' (keychain write)
@@ -72,6 +75,7 @@ function fresh(): Store {
 async function boot(files: Record<string, string>, broken: string[] = []): Promise<Store> {
   for (const k of Object.keys(mockFiles)) delete mockFiles[k];
   mockBroken.clear();
+  newPhone();
   for (const b of broken) mockBroken.add(b);
   mockReadGate = null;
   Object.assign(mockLib, { access: 'all', items: ['a', 'b', 'c'], frames: new Set(['f1']), shared: null, onCheck: null });
@@ -83,22 +87,24 @@ async function boot(files: Record<string, string>, broken: string[] = []): Promi
 const settle = () => new Promise(r => setTimeout(r, 20));
 const marks = (tossed: string[], deleted = 0) => JSON.stringify({ v: 1, kept: [], tossed, deleted });
 const frameFile = (time = T0) => JSON.stringify([{ ...mockItem('f1'), time }]);
-const diskTossed = () => (JSON.parse(mockFiles['marks.json']) as { tossed: string[] }).tossed;
+const diskTossed = () => must().tossed;
 
 describe('C2: a saved burst frame keeps its decision', () => {
-  it('a failed read of hidden.json locks the index only, so the frame’s mark is not erased; a later read brings it back', async () => {
+  // Round 2 locked the index alone and let the other choices save. With one database there is no index on its own: a
+  // 1.1.0 index that cannot be read at the upgrade holds the whole import back (nothing is imported short), Try again.
+  it('impossible by design: an index locked on its own. An unreadable 1.1.0 index holds the import back whole; a later read brings the frame’s mark in', async () => {
     const s = await boot({ 'marks.json': marks(['f1', 'a']), 'hidden.json': frameFile() }, ['hidden.json']);
     await settle();
-    // Round 2: decided per file. The index is locked; the ordinary choices still save.
-    expect(s.getState().hiddenLocked).toBe(true);
-    expect(s.getState().marksLocked).toBe(false);
+    expect(s.getState().marksLocked).toBe(true);
     expect(s.saveBlocked(s.getState())).toBe(true);
-    expect(diskTossed()).toEqual(['f1', 'a']);
+    expect(await s.decide('b', 'keep', true)).toBe(false);
     expect(mockFiles['hidden.json']).toBe(frameFile());
+    expect(mockFiles['marks.json']).toBe(marks(['f1', 'a']));
     mockBroken.delete('hidden.json');
     await s.retrySave();
     await settle();
-    expect(s.getState().hiddenLocked).toBe(false);
+    expect(s.getState().marksLocked).toBe(false);
+    expect(must().hidden).toEqual(['f1']);
     expect(s.binIds()).toEqual(expect.arrayContaining(['f1', 'a']));
     expect(diskTossed()).toEqual(expect.arrayContaining(['f1', 'a']));
   });
@@ -160,7 +166,7 @@ it('H3: two taps on Try again while the saved file opens count the deletions onc
   await Promise.all([one, two]);
   await settle();
   expect(s.getState().deleted).toBe(7);
-  expect(JSON.parse(mockFiles['marks.json']).deleted).toBe(7);
+  expect(must().deleted).toBe(7);
 });
 
 it('M1 (round 4: a keychain refusal is no longer a failed save, the file holds the count): the mirror is written on the retry, and a restart does not give the swipe back', async () => {
@@ -168,7 +174,7 @@ it('M1 (round 4: a keychain refusal is no longer a failed save, the file holds t
   expect(await s.decide('a', 'keep', false)).toBeTruthy();
   await settle();
   expect(s.getState().saveFailed).toBe(false);
-  expect(JSON.parse(mockFiles['marks.json']).quota.used).toBe(1);
+  expect(must().quota?.used).toBe(1);
   mockBroken.delete('secret:quota');
   await s.retrySave();
   await settle();
