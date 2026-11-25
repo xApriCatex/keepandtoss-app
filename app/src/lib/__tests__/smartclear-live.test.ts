@@ -2,6 +2,7 @@
 // The store against a phone-like library: burst frames the photo list cannot see, choices saved by builds 13 to 16
 // under the scanner's bare names, a bin whose delete only partly happens, and photos changed in Photos after the scan.
 import type { Item } from '../sessions';
+import { must } from './saved-db';
 
 const mockPh = (n: number) => `ph://${String(n).padStart(8, '0')}-AAAA/L0/001`;
 const mockBare = (id: string) => id.replace(/^ph:\/\//, '');
@@ -75,8 +76,9 @@ it('choices saved under the scanner’s bare names are carried over to the photo
   expect(s.tossedSet.has(mockPh(5))).toBe(true);
   expect([...s.kept, ...s.tossed].every(id => id.startsWith('ph://'))).toBe(true);
   await tick();
-  expect(JSON.parse(mockFiles['hidden.json']).every((i: Item) => i.id.startsWith('ph://'))).toBe(true);
-  expect(JSON.parse(mockFiles['marks.json']).tossed).toContain(mockPh(101));
+  expect(must().hidden.length).toBeGreaterThan(0);
+  expect(must().hidden.every(id => id.startsWith('ph://'))).toBe(true);
+  expect(must().tossed).toContain(mockPh(101));
 });
 
 it('a set commit keeps what Photos now protects: favourite, edited, picked for its burst, hidden or gone', async () => {

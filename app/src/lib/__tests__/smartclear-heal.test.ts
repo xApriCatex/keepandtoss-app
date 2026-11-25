@@ -1,7 +1,8 @@
 /// <reference types="jest" />
-// Only a snapshot the scan just made, with full access, may heal a burst-frame index that could not be read (the
-// second outside re-read of 2026-11-25): a scan stopped before its first pass (too hot) hands back the last snapshot,
-// which may be an older one made under Limited Access, listing only the frames shared then.
+// A burst-frame index that could not be read (the second outside re-read of 2026-11-25). In 1.1.0 it was a file of
+// its own, locked until a fresh full-access scan healed it. Since the database (2026-11-25) the frames are rows saved
+// with the choices, so an index locked on its own is impossible by design; what is left is 1.1.0's damaged hidden.json
+// at the upgrade: its frames' choices stand, its bytes are kept aside, and the frames show again once a scan lists them.
 const mockFiles: Record<string, string> = {};
 jest.mock('../library', () => ({
   checkAccess: async () => 'all',
@@ -18,7 +19,6 @@ jest.mock('../storage', () => ({
   removeText: async (n: string) => {
     delete mockFiles[n];
   },
-  discardMain: async () => {},
   readSecret: async () => null,
   writeSecret: async () => {},
 }));
@@ -43,20 +43,28 @@ jest.mock('react-native', () => ({
 /* eslint-disable import/first -- the mocks above must be registered first */
 import * as store from '../store';
 import * as scanner from '../smartclear/scanner';
+import { must } from './saved-db';
 
-it('a scan that stops at once hands back an old Limited snapshot: the unreadable index stays locked', async () => {
-  mockFiles['hidden.json'] = '[{"id":"F1"'; // cut off: unreadable, never "no frames"
+it('impossible by design: an index locked on its own. A damaged 1.1.0 index at the upgrade costs no choice, and a scan shows the frames again', async () => {
+  mockFiles['marks.json'] = JSON.stringify({ v: 1, kept: ['K1'], tossed: ['F1'], deleted: 0 });
+  mockFiles['hidden.json'] = '[{"id":"F1"'; // cut off: unreadable
   await store.init();
-  expect(store.getState().hiddenLocked).toBe(true);
+  const s = store.getState();
+  expect(s.marksLocked).toBe(false);
+  expect(store.saveBlocked(s)).toBe(false);
+  // The frame's Toss is kept; with no picture of it the Bin cannot show it, so it cannot be sent.
+  expect(must().tossed).toEqual(['F1']);
+  expect(must().kept).toEqual(['K1']);
+  expect(store.binIds()).not.toContain('F1');
+  expect(must().aside).toBe(true);
+  expect(must().meta.aside).toBe('[{"id":"F1"');
 
-  mockNative.snapshot = { scored: [], pairs: [], report: { limited: true } };
+  // A scan that stops at once hands back an old snapshot: it adds the frame, and takes no choice away.
+  mockNative.snapshot = { scored: [{ id: 'F1', time: 1, video: false, hidden: true, burst: 'B' }], pairs: [], report: { limited: true } };
   mockNative.status = 'hot';
   await scanner.scan();
-  expect(store.getState().hiddenLocked).toBe(true);
-
-  // A scan that finished, with full access, does heal it.
-  mockNative.snapshot = { scored: [], pairs: [], report: { limited: false } };
-  mockNative.status = 'done';
-  await scanner.scan(true);
-  expect(store.getState().hiddenLocked).toBe(false);
+  await new Promise(r => setTimeout(r, 0));
+  expect(store.getState().hidden.has('F1')).toBe(true);
+  expect(must().hidden).toEqual(['F1']);
+  expect(must().tossed).toEqual(['F1']);
 });

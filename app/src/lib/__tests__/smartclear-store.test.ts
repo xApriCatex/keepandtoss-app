@@ -1,6 +1,7 @@
 /// <reference types="jest" />
 // Smart Clear set commits against a fake library: one charge per new photo, all-or-nothing, undo refunds.
 import type { Item } from '../sessions';
+import { must } from './saved-db';
 
 const mockItems: Item[] = Array.from({ length: 120 }, (_, i) => ({
   id: `p${i}`,
@@ -115,7 +116,7 @@ it('hidden burst frames can be marked, binned and deleted, never appear in sessi
   await store.reload();
   expect(store.getState().tossedSet.has('b1')).toBe(true);
   expect(store.binIds()).toContain('b1');
-  expect(JSON.parse(mockFiles['hidden.json']).map((i: Item) => i.id)).toEqual(['b1', 'b2']);
+  expect(must().hidden).toEqual(['b1', 'b2']);
   // The scanner no longer reports b2: neither its frame nor its mark goes on the scan's word (rules 43bt, round 4);
   // this mock cannot ask Photos, so both stay.
   await store.setHidden([frame('b1')]);

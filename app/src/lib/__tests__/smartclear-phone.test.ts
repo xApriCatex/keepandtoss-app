@@ -55,6 +55,7 @@ import * as store from '../store';
 import * as scanner from '../smartclear/scanner';
 import { demoSnapshot } from '../smartclear/demo';
 import { buildPiles } from '../smartclear/piles';
+import { settle } from './saved-db';
 
 /** The phone's scanner knows nothing of "ph://": it reports PHAsset.localIdentifier as it is. */
 const bare = (id: string) => id.replace(/^ph:\/\//, '');
@@ -73,6 +74,8 @@ it('a scan from the phone lands on the photo list’s ids: every pile shows, and
   mockNative.scan = async () => (nativeScans++, 'done');
   expect(await scanner.scan()).toBe('done');
   expect(nativeScans).toBe(1);
+  // The burst frames show once they are saved (one transaction after the piles).
+  await settle();
   const s = scanner.getScan();
   const st = store.getState();
 

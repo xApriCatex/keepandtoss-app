@@ -73,6 +73,12 @@ export function diskFull(on: boolean): void {
   sq().failWhen = on ? (_n, sql) => /^\s*(INSERT|UPDATE|DELETE|REPLACE|COMMIT|END|PRAGMA user_version =|CREATE)/i.test(sql) : null;
 }
 
+/** Waits for the SQLite engine to load (once per test file): call in beforeAll where a test counts microtask turns. */
+export function warm(): Promise<void> {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  return (require('expo-sqlite') as { loaded: Promise<void> }).loaded;
+}
+
 /** Lets every queued job, transaction and timer-free promise chain finish. */
 export async function settle(rounds = 3): Promise<void> {
   for (let i = 0; i < rounds; i++) await new Promise(r => setTimeout(r, 0));

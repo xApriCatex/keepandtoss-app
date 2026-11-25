@@ -35,9 +35,13 @@ jest.mock('react-native', () => ({
 
 /* eslint-disable import/first -- the mocks above must be registered before the store loads */
 import * as store from '../store';
+import { warm } from './saved-db';
+
+beforeAll(warm);
 
 const settle = async () => {
-  for (let i = 0; i < 60; i++) await Promise.resolve(); // every call is timed now (round 4): a few more turns
+  // Every call is timed now (round 4), and each saved change is a database transaction: many more turns.
+  for (let i = 0; i < 400; i++) await Promise.resolve();
 };
 
 it('42t: a slow start-up reading of "denied" that finishes after a newer "all" does not land', async () => {

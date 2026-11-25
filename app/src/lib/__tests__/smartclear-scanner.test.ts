@@ -160,6 +160,8 @@ it('a scan cancelled by going to the background starts again on return; a second
   expect(await a).toBe('cancelled');
   expect(mockNative.scans).toBe(1);
   expect(scanner.getScan().status).toBe('cancelled');
+  // The frames show once they are saved (one transaction after the piles).
+  await jest.advanceTimersByTimeAsync(1);
   expect(store.getState().hidden.has('ph://h1')).toBe(true);
   // Round 4 (rule 43bt): a scan only adds to the frame index; the demo's frames leave it only on Photos' word (this
   // mock store cannot ask), never because a newer scan left them out.

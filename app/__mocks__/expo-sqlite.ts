@@ -54,6 +54,8 @@ const ready: Promise<void> = SQL
   : (require('sql.js/dist/sql-wasm-inline.js') as () => Promise<SqlJs>)().then(s => {
       SQL = g.__sqljs = s;
     });
+/** Tests only: resolves once the engine is loaded (a real wait, not a microtask), so a test can count turns after it. */
+export const loaded = ready;
 const engine = (): SqlJs => {
   if (!SQL) throw new Error('sql.js is not loaded yet');
   return SQL;
