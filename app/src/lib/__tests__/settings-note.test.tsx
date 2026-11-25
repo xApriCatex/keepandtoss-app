@@ -12,7 +12,7 @@ jest.mock('@/lib/unlock', () => ({
   SITE: 'https://example.invalid/',
 }));
 jest.mock('@/lib/store', () => ({
-  startOver: () => {},
+  startOver: async () => true,
   useStore: (pick: (s: { access: string }) => unknown) => pick({ access: 'all' }),
 }));
 jest.mock('@/lib/library', () => ({ chooseMore: async () => {}, openSettings: () => {} }));
