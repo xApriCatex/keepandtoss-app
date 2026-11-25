@@ -149,6 +149,7 @@ function base(): State {
     kept: new Set(),
     tossed: [],
     tossedSet: new Set(),
+    held: new Set(),
     deleted: 0,
     quota: null,
     deleting: false,

@@ -13,7 +13,10 @@
 //  - a damaged save is copied aside before it is written over, never written while it cannot be read, and a damaged
 //    daily count gives no free decisions that day;
 //  - while Photos is deleting, the photos sent are frozen: Undo, rescue and Start over are refused for them, and a
-//    refusal only ever happens while a delete is out (the re-read 3 of 2026-11-25).
+//    refusal only ever happens while a delete is out (the re-read 3 of 2026-11-25);
+//  - the last gate (round 5 of 2026-11-25): a photo is sent to delete only while the saved choices can be read, and
+//    only if the choices file on disk holds its Toss, not held back (a Toss brought back from the older copy is held
+//    until tossed again).
 import type { Item } from '../sessions';
 
 type Access = 'all' | 'limited' | 'denied';
@@ -46,6 +49,8 @@ const mockW = {
   app: [] as { gen: number; cb: (s: string) => void }[],
   libCbs: [] as { gen: number; cb: () => void }[],
   sent: [] as string[][],
+  /** The running app's state, for the last-gate check at the moment of a delete. */
+  peek: null as null | (() => { marksLocked: boolean }),
 };
 const mockItem = (id: string): Item => ({ id, time: T0 - 1000 * Number(id.slice(1)), video: false, duration: null, screenshot: false });
 const mockExists = (id: string) => mockW.items.has(id) || mockW.frames.has(id);
@@ -63,6 +68,14 @@ const mockAside = (raw: string) => {
   } catch {}
   return (copies as string[]).includes(raw);
 };
+/** The choices file on disk as it is now, or null when it is missing or damaged. */
+function mockSaved(): { tossed?: string[]; held?: string[] } | null {
+  try {
+    return JSON.parse(mockW.files['marks.json'] ?? 'null') as { tossed?: string[]; held?: string[] } | null;
+  } catch {
+    return null;
+  }
+}
 const mockTick = () => new Promise<void>(r => setImmediate(r));
 /** One answer from outside: worked out now or when it lands, after 0-2 turns. An instance killed meanwhile (a
  *  restart) never hears back. */
@@ -119,6 +132,12 @@ jest.mock('../library', () => ({
     // A photo already gone from Photos cannot be harmed by being asked for.
     for (const id of ids)
       if (mockExists(id) && mockW.truth.get(id) !== 'toss') mockW.violations.push(`sent to delete but ${mockW.truth.get(id) ?? 'undecided'}: ${id}`);
+    // The last gate (round 5 of 2026-11-25), checked against the bytes on disk, not the app's own idea of them.
+    if (mockW.peek?.().marksLocked) mockW.violations.push(`sent to delete while the saved choices were locked: ${ids.join(',')}`);
+    const saved = mockSaved();
+    for (const id of ids)
+      if (!saved?.tossed?.includes(id) || saved.held?.includes(id))
+        mockW.violations.push(`sent to delete but its Toss is not in the choices file on disk: ${id} (${mockW.files['marks.json'] ?? 'no file'})`);
     mockW.sent.push([...ids]);
     const gate = mockW.deleteGate;
     if (gate) return gate.then(() => mockDelete(ids));
@@ -163,10 +182,21 @@ jest.mock('../storage', () => ({
           mockW.violations.push('damaged marks.json written over before it was copied aside');
       }
       mockW.files[n] = t;
+      // As on the phone: a good file in, the copies beside it go.
+      delete mockW.files[`${n}.old`];
+      delete mockW.files[`${n}.bad`];
+    }, false),
+  // As on the phone: the main file is moved aside (never deleted) only while the older copy is there.
+  discardMain: (n: string) =>
+    mockOp(() => {
+      if (mockW.files[`${n}.old`] !== undefined && mockW.files[n] !== undefined) {
+        mockW.files[`${n}.bad`] = mockW.files[n];
+        delete mockW.files[n];
+      }
     }, false),
   removeText: (n: string) =>
     mockOp(() => {
-      for (const k of [n, `${n}.old`, `${n}.tmp`]) delete mockW.files[k];
+      for (const k of [n, `${n}.old`, `${n}.tmp`, `${n}.bad`]) delete mockW.files[k];
     }, false),
   readSecret: (k: string) =>
     mockOp(() => {
@@ -280,6 +310,7 @@ class Run {
       s = require('../store');
     });
     this.s = s;
+    mockW.peek = () => s.getState();
     this.deletesOut = 0;
     await s.init();
     await this.settle();
@@ -503,6 +534,15 @@ class Run {
     if (this.r() < 0.7) this.app('active');
     return `clock -> ${new Date(this.now).toISOString()}`;
   }
+  /** "Toss these again" in the Bin, for every Toss held back. */
+  tossAgain() {
+    const n = this.s.tossAgain();
+    if (n === 'deleting') {
+      this.refused('toss again', null);
+      return 'toss again -> refused, deleting';
+    }
+    return `toss again (${n})`;
+  }
   startOver() {
     if (this.s.startOver() === 'deleting') {
       this.refused('start over', null);
@@ -536,7 +576,7 @@ class Run {
   }
 
   /** A restart after saving settled. `harm` says what is wrong with the files when it comes back. */
-  async restart(harm: 'none' | 'damaged-marks' | 'damaged-quota' | 'locked') {
+  async restart(harm: 'none' | 'damaged-marks' | 'damaged-quota' | 'locked' | 'backup-only') {
     mockW.failWrites.clear();
     mockW.lockedReads.clear();
     mockW.keychainLocked = false;
@@ -555,6 +595,13 @@ class Run {
       mockW.damaged = mockW.files['marks.json'];
       mockW.truth.clear();
       // The count then comes from the keychain mirror, which an Undo never lowered: never more generous, maybe less.
+      this.fuzzyDay.add(this.today);
+    }
+    // iOS cannot see the main file, or a repair failed halfway: only the older copy is read (round 5 of 2026-11-25). Its
+    // Keeps stand, its Tosses are held, and today counts as used up.
+    if (harm === 'backup-only' && mockW.files['marks.json'] !== undefined) {
+      mockW.files['marks.json.old'] = mockW.files['marks.json'];
+      delete mockW.files['marks.json'];
       this.fuzzyDay.add(this.today);
     }
     let keychainOnly = false;
@@ -619,9 +666,11 @@ class Run {
     else if (r < 0.9) what = await this.restart('damaged-marks');
     else if (r < 0.915) what = await this.restart('damaged-quota');
     else if (r < 0.94) what = await this.restart('locked');
-    else if (r < 0.955) what = await this.deletePending();
-    else if (r < 0.965) what = this.lateScan();
-    else if (r < 0.97) what = this.keychainRejects();
+    else if (r < 0.952) what = await this.deletePending();
+    else if (r < 0.96) what = this.lateScan();
+    else if (r < 0.965) what = this.keychainRejects();
+    else if (r < 0.975) what = await this.restart('backup-only');
+    else if (r < 0.985) what = this.tossAgain();
     else {
       await this.checkSettled('settled');
       what = 'settle';

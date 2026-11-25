@@ -40,9 +40,13 @@ it('only the last 14 other days are remembered', () => {
   q = current(q, at('2026-10-21'));
   expect(Object.keys(q.past!).sort()).toEqual(Array.from({ length: 14 }, (_, i) => `2026-10-${String(i + 7).padStart(2, '0')}`));
   expect(q.past!['2026-10-20']).toBe(20);
-  // Going back to a remembered day brings its count back; to a forgotten one starts fresh.
+  // Going back to a remembered day brings its count back. A forgotten one (round 5 of 2026-11-25) is used up: the
+  // clock moved back past the history never refills a day.
   expect(current(q, at('2026-10-15')).used).toBe(15);
-  expect(current(q, at('2026-10-03')).used).toBe(0);
+  expect(q.floor).toBe('2026-10-06');
+  expect(current(q, at('2026-10-03')).used).toBe(100);
+  // A day after the floor that was never counted is a fresh one.
+  expect(current(q, at('2026-10-22')).used).toBe(0);
 });
 
 it('undoing a set gives its decisions back, never below zero, and ignores nonsense counts', () => {

@@ -107,16 +107,23 @@ jest.mock('../storage', () => ({
         throw new Error('move failed');
       }
       mockF.files[n] = t;
+      // As on the phone (round 5 of 2026-11-25): a good file in, the copies beside it go.
+      delete mockF.files[`${n}.old`];
+      delete mockF.files[`${n}.bad`];
     }),
   removeText: (n: string) =>
     mockAsk(`remove:${n}`, () => {
       if (mockF.failWrites.has(`remove:${n}`)) throw new Error('file busy');
       delete mockF.files[n];
     }),
-  // As on the phone: the main file goes only when the copy a save leaves aside is there.
+  // As on the phone: the main file is moved aside to ".bad" (never deleted) only when the copy a save leaves aside is
+  // there.
   discardMain: (n: string) =>
     mockAsk(`discard:${n}`, () => {
-      if (mockF.files[`${n}.old`] !== undefined) delete mockF.files[n];
+      if (mockF.files[`${n}.old`] !== undefined && mockF.files[n] !== undefined) {
+        mockF.files[`${n}.bad`] = mockF.files[n];
+        delete mockF.files[n];
+      }
     }),
   readSecret: (k: string) =>
     mockAsk('readSecret', () => {
@@ -1234,11 +1241,15 @@ describe('re-read 4 2026-11-25', () => {
     await boot();
     toss('A');
     await settle();
-    expect(await s.emptyBin()).toBe(1);
+    // Round 5 of 2026-11-25: nothing is deleted while the saved choices cannot be read (the last gate).
+    expect(await s.emptyBin()).toBe(0);
+    expect(mockF.sent.flat()).not.toContain('A');
     mockF.lockedReads.clear();
     await s.retrySave();
     await settle();
+    expect(await s.emptyBin()).toBe(1);
     expect(st().tossedSet.has('A')).toBe(false);
+    await settle();
     await restart();
     mockF.items.add('A'); // restored from Recently Deleted
     libChanged();
@@ -1450,17 +1461,10 @@ describe('re-read 5 2026-11-25, round 4 (each failed on 0b7ec3c)', () => {
     s.setHidden(frames());
     toss('F');
     await settle();
-    expect(await s.emptyBin()).toBe(1);
-    expect(mockF.frames.has('F')).toBe(false);
-    mockF.lockedReads.clear();
-    mockF.failWrites.add('check'); // the frame lookup fails
-    await s.retrySave();
-    await settle();
-    expect(st().marksLocked).toBe(false);
-    expect(st().hidden.has('F')).toBe(false);
-    const before = s.freeLeft(new Date(T0));
-    s.decide('F', 'toss', false);
-    expect(s.freeLeft(new Date(T0))).toBe(before); // no charge for a photo that is not there
+    // Round 5 of 2026-11-25: the last gate sends nothing while the saved choices are locked, so the route is closed.
+    expect(await s.emptyBin()).toBe(0);
+    expect(mockF.frames.has('F')).toBe(true);
+    expect(mockF.sent.flat()).not.toContain('F');
   });
 
   it('a frame an older scan lists is shown once a newer lookup says it is there (M5 part 1)', async () => {
@@ -1615,15 +1619,112 @@ describe('re-read 6 2026-11-25 (each failed on e1c9436)', () => {
     });
     await boot();
     expect(st().kept.has('B')).toBe(true);
-    expect(s.binIds()).toEqual([]);
+    // Round 5 (rule 43ev): the older Toss is shown in the Bin but held, never sent until tossed again.
+    expect(s.binIds()).toEqual(['A']);
+    expect(st().held.has('A')).toBe(true);
     expect(s.freeLeft(new Date(T0))).toBe(0);
     expect(st().marksNotice).toBe('repaired');
     expect(await s.emptyBin()).toBe(0);
     expect(mockF.sent.flat()).not.toContain('A');
-    // The older Toss is kept aside with the damaged bytes, not thrown away.
-    expect(mockF.files['marks.unreadable.json']).toContain('\\"tossed\\":[\\"A\\"]');
+    expect(JSON.parse(mockF.files['marks.json'])).toMatchObject({ tossed: [], held: ['A'] });
     await restart();
-    expect(s.binIds()).toEqual([]);
+    expect(st().held.has('A')).toBe(true);
+    expect(await s.emptyBin()).toBe(0);
+    expect(mockF.sent.flat()).not.toContain('A');
     expect(s.freeLeft(new Date(T0))).toBe(0);
+  });
+});
+
+// Round 5 (brief kt-save-rebuild-round5-2026-11-25): the two Highs of re-read 7 and the last gate on Empty Bin. Each
+// test sends nothing on this code and sent the rescued or unsaved photo on 87a0400.
+describe('round 5 2026-11-25: the older copy and the last gate (each failed on 87a0400)', () => {
+  const OLD = JSON.stringify({ v: 1, kept: ['B'], tossed: ['A'], deleted: 0 });
+
+  it('a main file iOS cannot see beside an older copy never brings its Toss back to be sent (re-read 7 High 1)', async () => {
+    // A was rescued in the main file; iOS reports the main file as not there, and the older copy still has Toss A.
+    mockF.files['marks.json.old'] = OLD;
+    await boot();
+    expect(await s.emptyBin()).toBe(0);
+    expect(mockF.sent.flat()).not.toContain('A');
+    expect(st().kept.has('B')).toBe(true); // the older copy's Keeps stand
+    expect(s.binIds()).toEqual(['A']); // shown, held
+    expect(st().held.has('A')).toBe(true);
+    expect(s.freeLeft(new Date(T0))).toBe(0); // its count may be behind: today is used up
+  });
+
+  it('a newer main file always wins over the older copy beside it (a guard: this one passed before too)', async () => {
+    mockF.files['marks.json'] = JSON.stringify({ v: 1, kept: ['A'], tossed: [], deleted: 0 });
+    mockF.files['marks.json.old'] = OLD;
+    await boot();
+    expect(st().kept.has('A')).toBe(true);
+    expect(s.binIds()).toEqual([]);
+    expect(await s.emptyBin()).toBe(0);
+    expect(mockF.sent.flat()).not.toContain('A');
+  });
+
+  it('a repair that fails halfway never makes the older copy look like an interrupted save (re-read 7 High 2)', async () => {
+    mockF.files['marks.json'] = '{"v":1,"kept":["A"';
+    mockF.files['marks.json.old'] = OLD;
+    mockF.failWrites.add('move:marks.json'); // the repaired file never goes in
+    await boot();
+    await settle();
+    expect(mockF.files['marks.json']).toBeUndefined();
+    expect(mockF.files['marks.json.old']).toBe(OLD);
+    mockF.failWrites.clear();
+    await restart();
+    expect(await s.emptyBin()).toBe(0);
+    expect(mockF.sent.flat()).not.toContain('A');
+    expect(st().held.has('A')).toBe(true);
+    // The damaged bytes stay on the phone until a good file is in.
+    await settle();
+    expect(JSON.parse(mockF.files['marks.json'])).toMatchObject({ kept: ['B'], tossed: [], held: ['A'] });
+    expect(mockF.files['marks.json.bad']).toBeUndefined();
+  });
+
+  it('a held Toss goes only once tossed again and saved; rescued, it never goes', async () => {
+    mockF.files['marks.json.old'] = JSON.stringify({ v: 1, kept: [], tossed: ['A', 'C'], deleted: 0 });
+    await boot();
+    expect(s.binIds().sort()).toEqual(['A', 'C']);
+    s.rescue('C');
+    hold('write:marks.json');
+    expect(s.tossAgain(['A'])).toBe(1);
+    expect(st().held.has('A')).toBe(false);
+    // Its save has not landed: the gate waits a moment for it, then sends nothing.
+    expect(await s.emptyBin()).toBe(0);
+    expect(mockF.sent.flat()).toEqual([]);
+    await land('write:marks.json');
+    expect(disk()).toMatchObject({ kept: ['C'], tossed: ['A'] });
+    expect(await s.emptyBin()).toBe(1);
+    expect(mockF.sent.flat()).toEqual(['A']);
+    await settle();
+    await restart();
+    expect(st().kept.has('C')).toBe(true);
+    expect(s.binIds()).toEqual([]);
+  }, 15_000);
+
+  it('the last gate: a fresh Toss whose save failed is never sent; once saved it is', async () => {
+    await boot();
+    mockF.failWrites.add('marks.json');
+    toss('A');
+    await settle();
+    expect(st().saveFailed).toBe(true);
+    expect(await s.emptyBin()).toBe(0);
+    expect(mockF.sent.flat()).toEqual([]);
+    mockF.failWrites.clear();
+    await s.retrySave();
+    await settle();
+    expect(await s.emptyBin()).toBe(1);
+    expect(mockF.sent.flat()).toEqual(['A']);
+  });
+
+  it('the last gate: nothing is sent while the saved choices cannot be read, even a Toss made meanwhile', async () => {
+    mockF.files['marks.json'] = JSON.stringify({ v: 1, kept: [], tossed: ['A'], deleted: 0 });
+    mockF.lockedReads.add('marks.json');
+    await boot();
+    expect(st().marksLocked).toBe(true);
+    toss('B');
+    await settle();
+    expect(await s.emptyBin()).toBe(0);
+    expect(mockF.sent.flat()).toEqual([]);
   });
 });

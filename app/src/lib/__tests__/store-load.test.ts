@@ -95,12 +95,13 @@ it('a damaged main file falls back to the copy a save leaves aside', async () =>
   const s = await boot({ 'marks.json': '{"v":1,"kept":["a"', 'marks.json.old': good });
   expect([...s.getState().kept]).toEqual(['a', 'b']);
   expect(s.getState().deleted).toBe(4);  // Re-read 2026-11-25: the damaged bytes are kept aside too, and the damaged file moved out of the good copy's way.
-  // Re-read 6 2026-11-25: the copy is older than the damaged file, so its Toss of c may have been undone there. It is
-  // kept aside with the damaged bytes, not put back in the Bin.
-  expect(s.getState().tossed).not.toContain('c');
-  expect(JSON.parse(mockFiles['marks.unreadable.json']).keepAndTossDamagedCopies).toEqual(['{"v":1,"kept":["a"', good]);
-  // Both kept aside, the repaired choices are written at once (today counted as used up: the copy's count may be behind).
-  expect(JSON.parse(mockFiles['marks.json'])).toMatchObject({ kept: ['a', 'b'], tossed: [], deleted: 4, quota: { used: 100 } });
+  // Re-read 6 2026-11-25: the copy is older than the damaged file, so its Toss of c may have been undone there. Round 5
+  // (rule 43ev): it is shown in the Bin but held, never deleted until tossed again, and saved as held.
+  expect(s.getState().tossed).toContain('c');
+  expect(s.getState().held.has('c')).toBe(true);
+  expect(mockFiles['marks.unreadable.json']).toBe('{"v":1,"kept":["a"');
+  // The repaired choices are written at once (today counted as used up: the copy's count may be behind).
+  expect(JSON.parse(mockFiles['marks.json'])).toMatchObject({ kept: ['a', 'b'], tossed: [], held: ['c'], deleted: 4, quota: { used: 100 } });
   expect(s.getState().marksNotice).toBe('repaired');
   expect(s.getState().marksLocked).toBe(false);
 });

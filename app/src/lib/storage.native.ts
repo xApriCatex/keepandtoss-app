@@ -2,14 +2,13 @@
 import { Directory, File, Paths } from 'expo-file-system';
 import * as SecureStore from 'expo-secure-store';
 
-/** The main file, or the previous copy if the app was stopped between the two steps of a save. Null only when
- *  neither file is there; a file that is there but cannot be read throws, so the caller never mistakes it for
- *  "nothing saved" and overwrites it. */
+/** The file of exactly this name. Null only when it is not there; a file that is there but cannot be read throws, so
+ *  the caller never mistakes it for "nothing saved" and overwrites it. It never falls back to the ".old" copy (round 5
+ *  of 2026-11-25, rule 43ev: a main file iOS briefly could not see let an older Toss of a rescued photo back into the
+ *  Bin). The caller reads the copy by its own name, and treats it as older. */
 export async function readText(name: string): Promise<string | null> {
-  for (const n of [name, `${name}.old`]) {
-    const f = new File(Paths.document, n);
-    if (f.exists) return await f.text();
-  }
+  const f = new File(Paths.document, name);
+  if (f.exists) return await f.text();
   // "Not there" can also mean "there but out of reach just now" (the re-read 6 of 2026-11-25: iOS's existence check
   // answers no for a file it cannot get at). The folder's own list settles it: a file it names, or a list that cannot
   // be read, is never taken for "nothing saved", which the next save would write over in full.
@@ -19,12 +18,13 @@ export async function readText(name: string): Promise<string | null> {
   } catch {
     throw new Error(`${name}: the folder cannot be listed`);
   }
-  if (names.includes(name) || names.includes(`${name}.old`)) throw new Error(`${name}: there but out of reach`);
+  if (names.includes(name)) throw new Error(`${name}: there but out of reach`);
   return null;
 }
 
 /** Writes a temporary file, moves the current file aside, swaps the new one in, then drops the old one. Whenever
- *  the app is stopped, either the main file or the ".old" copy is complete, and readText falls back to the copy.
+ *  the app is stopped, either the main file or the ".old" copy is complete; the caller reads the copy when the main
+ *  file is not there.
  *  Throws when the write fails (a full phone, say), so the caller can keep the change and try again. */
 export function writeText(name: string, text: string): Promise<void> {
   return inTurn(name, (live, tmpName) => writeNow(name, text, live, tmpName));
@@ -111,6 +111,11 @@ async function writeNow(name: string, text: string, live: () => boolean, tmpName
     await tmp.move(new File(Paths.document, name));
     check(live);
     if (old.exists) old.delete();
+    // A damaged main file a repair moved aside goes once a good one is in (its bytes were kept aside first).
+    try {
+      const bad = new File(Paths.document, `${name}.bad`);
+      if (bad.exists) bad.delete();
+    } catch {}
   } finally {
     // A temporary file of its own that was never swapped in is not left behind. Looked up by its name again: a move
     // points the File object at the main file.
@@ -130,7 +135,7 @@ async function removeNow(name: string): Promise<void> {
   // Rule 42w: each copy is tried on its own, so one that cannot go now does not keep the others; then the failure is
   // reported, so the caller can try again.
   let failed: unknown = null;
-  for (const n of [name, `${name}.old`, `${name}.tmp`]) {
+  for (const n of [name, `${name}.old`, `${name}.tmp`, `${name}.bad`]) {
     try {
       const f = new File(Paths.document, n);
       if (f.exists) f.delete();
@@ -141,14 +146,19 @@ async function removeNow(name: string): Promise<void> {
   if (failed) throw failed;
 }
 
-/** Moves a damaged main file out of the way of the good ".old" copy beside it (the re-read of 2026-11-25): the next
- *  write would otherwise move the damaged file over the good copy to make room, and a failure after that left only
- *  the damaged one. The caller has kept the damaged bytes first. With no ".old" copy it removes nothing. */
+/** Moves a damaged main file out of the way of the ".old" copy beside it (the re-read of 2026-11-25): the next write
+ *  would otherwise move the damaged file over that copy to make room, and a failure after that left only the damaged
+ *  one. Moved to ".bad", never deleted (round 5 of 2026-11-25): the next good write removes it. The caller has kept
+ *  the damaged bytes first, and reads ".old" as older whatever happens here. With no ".old" copy it does nothing. */
 export function discardMain(name: string): Promise<void> {
   return inTurn(name, async live => {
     check(live);
     const f = new File(Paths.document, name);
-    if (f.exists && new File(Paths.document, `${name}.old`).exists) f.delete();
+    if (!f.exists || !new File(Paths.document, `${name}.old`).exists) return;
+    const bad = new File(Paths.document, `${name}.bad`);
+    if (bad.exists) bad.delete();
+    check(live);
+    await f.move(new File(Paths.document, `${name}.bad`));
   });
 }
 

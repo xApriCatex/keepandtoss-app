@@ -326,8 +326,8 @@ describe('round 4 / 43bn: every kind of damaged daily count counts the day as us
     await settle();
     expect(s.getState().marksLocked).toBe(false);
     // No file had a count: the damaged keychain counts the day as used up; it is written into the file, then mirrored.
-    expect(JSON.parse(mockFiles['marks.json']).quota).toEqual({ day: today, used: quota.FREE_PER_DAY });
-    expect(JSON.parse(mockFiles['secret:quota'])).toEqual({ day: today, used: quota.FREE_PER_DAY });
+    expect(JSON.parse(mockFiles['marks.json']).quota).toEqual({ day: today, used: quota.FREE_PER_DAY, floor: today });
+    expect(JSON.parse(mockFiles['secret:quota'])).toEqual({ day: today, used: quota.FREE_PER_DAY, floor: today });
   });
 });
 

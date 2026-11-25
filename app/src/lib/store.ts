@@ -82,6 +82,12 @@ const call = <T>(f: () => Promise<T>, ms?: number): Promise<T> => {
   }
 };
 const readText = (n: string) => call(() => disk.readText(n), READ_MS);
+/** A side file (the frame index, the Start over note, the damaged copies kept aside): the main file, else the copy a
+ *  save left beside it. Only the choices file never falls back this way (rule 43ev): its copy is read as stale. */
+const readSideFile = async (n: string) => {
+  const t = await readText(n);
+  return t !== null ? t : readText(`${n}.old`);
+};
 const writeText = (n: string, t: string) => call(() => disk.writeText(n, t));
 const removeText = (n: string) => call(() => disk.removeText(n));
 const discardMain = (n: string) => call(() => disk.discardMain(n));
@@ -264,8 +270,10 @@ function save() {
       // marks carry the daily count: one write, so choices and charges can never disagree on disk.
       if (p.marks !== null) {
         try {
+          // The last gate trusts only Tosses both the old and the new file hold until the write answers.
+          dispatch(m => C.savingMarks(m, p.tossed));
           await writeText(MARKS_FILE, p.marks);
-          dispatch(m => C.savedMarks(m, p.marksV, p.resets, p.count));
+          dispatch(m => C.savedMarks(m, p.marksV, p.resets, p.count, p.tossed));
         } catch {
           failed = true;
         }
@@ -389,7 +397,7 @@ async function readHidden(): Promise<void> {
   if (model.b.hiddenRead) return;
   let list: unknown;
   try {
-    const raw = await readText(HIDDEN_FILE);
+    const raw = await readSideFile(HIDDEN_FILE);
     try {
       list = raw === null ? [] : JSON.parse(raw);
     } catch {
@@ -429,7 +437,7 @@ async function readMarks(): Promise<boolean> {
   await within(
     side(async () => {
       try {
-        if ((await readText(FORGET_NOTE)) !== null) await forgetDamagedCopy();
+        if ((await readSideFile(FORGET_NOTE)) !== null) await forgetDamagedCopy();
       } catch {}
     }),
     undefined,
@@ -442,6 +450,7 @@ async function readMarks(): Promise<boolean> {
   // The main file is there but damaged, and the copy beside it is good (the re-read of 2026-11-25): its bytes are
   // kept aside too, and it is moved out of the way, or the next save would push the good copy out to make room.
   let mainBad = false;
+  let fromMain = false;
   for (const name of [MARKS_FILE, `${MARKS_FILE}.old`]) {
     let raw: string | null;
     try {
@@ -459,16 +468,21 @@ async function readMarks(): Promise<boolean> {
     }
     if (!raw) continue;
     const read = parseMarks(raw);
-    // The copy beside a damaged main file is older than it (the re-read 6 of 2026-11-25): a photo tossed there may have
-    // been rescued in the main file since, and putting it back in the Bin could delete a kept photo. Its Keeps stand;
-    // its Tosses are kept aside with the damaged bytes, not put back in the Bin, and today counts as used up (its
-    // count may be behind the main file's too).
-    const stale = !!read && name !== MARKS_FILE && mainBad;
+    // Rule 43ev (round 5 of 2026-11-25): the ".old" copy is always older than what the main file held, whatever the
+    // reason it is read (the main file damaged, cut off, moved aside by a repair that failed halfway, or not there).
+    // A photo tossed there may have been rescued since, so its Keeps stand and its Tosses are held: shown in the Bin,
+    // never deleted until the person tosses them again. Today counts as used up (its count may be behind too). A main
+    // file repaired around a damaged entry is held the same way: what was lost may have been a later choice.
+    const backup = name !== MARKS_FILE;
+    const repaired = !!read && !backup && read.dropped > (read.quotaDamaged ? 1 : 0);
     const m: typeof read =
-      read && stale ? { ...read, marks: { ...read.marks, tossed: [] }, quotaDamaged: true } : read;
+      read && (backup || repaired)
+        ? { ...read, held: [...read.marks.tossed], ...(backup ? { quotaDamaged: true as const } : {}) }
+        : read;
     if (m) {
       found = m;
-      if (m.dropped || (stale && read!.marks.tossed.length)) {
+      fromMain = !backup;
+      if (read!.dropped) {
         unreadable = addCopy(unreadable, raw);
         notice = 'repaired';
       } else if (unreadable.length || mainBad) notice = 'repaired';
@@ -495,7 +509,7 @@ async function readMarks(): Promise<boolean> {
             // off after the first copy moved the main file over the second, and the next launch's copy replaced the
             // only one that still held it). Not when Start over owes their removal: those bytes are to be forgotten.
             // A copy that is there but cannot be read: saving stays off, as for the choices themselves.
-            const prev = forgetOwed ? null : await readText(UNREADABLE_FILE);
+            const prev = forgetOwed ? null : await readSideFile(UNREADABLE_FILE);
             if (forgotten()) return true;
             // Compared whole, never as a part of another copy: a file cut off twice is a prefix of the first cut.
             const have = asideCopies(prev);
@@ -523,7 +537,7 @@ async function readMarks(): Promise<boolean> {
       return false;
     }
   }
-  const r = dispatch(m => C.marksRead(m, { found, notice, keptAside: unreadable.length > 0, resetsAtStart }, listId, new Date()));
+  const r = dispatch(m => C.marksRead(m, { found, notice, keptAside: unreadable.length > 0, resetsAtStart, fromMain }, listId, new Date()));
   if (r.forget) await within(side(forgetDamagedCopy), undefined);
   return true;
 }
@@ -731,6 +745,8 @@ export function binIds(s: State = model.s): string[] {
 /** Deletes everything in the bin in one go. iOS asks first. Returns how many went, 'cancelled' when the person said
  *  no to iOS, or 'failed' when iOS could not delete them. Nothing is deleted in either of the last two. */
 export async function emptyBin(shown?: readonly string[]): Promise<number | 'cancelled' | 'failed'> {
+  // A Toss made a moment ago may go only once the file holds it (the last gate): a save under way is waited for.
+  if (writing) await within(writing, undefined);
   const d = dispatch(m => C.deleteBegin(m, shown));
   if (!d) return 0;
   let ids = d.ids;
@@ -749,6 +765,12 @@ export async function emptyBin(shown?: readonly string[]): Promise<number | 'can
   // Applied the moment Photos answers, with no other lookup first: one that never answered would keep these photos
   // frozen (the re-read 4 of 2026-11-25). Frames iOS did not delete are settled by the reload that follows.
   return dispatch(m => C.deleteDone(m, send, r));
+}
+
+/** "Toss these again" in the Bin: held Tosses (brought back from an older copy of the choices) become ordinary ones,
+ *  deletable once saved. Returns how many, or 'deleting' while Photos is deleting them. */
+export function tossAgain(ids?: readonly string[]): number | 'deleting' {
+  return dispatch(m => C.confirmHeld(m, ids));
 }
 
 /** The scanner's full list of burst frames the photo list leaves out (see model.setHidden). */

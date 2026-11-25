@@ -82,9 +82,10 @@ describe('42v phone: Photos is asked through Smart Clear, burst frames included'
   it('without Smart Clear the photo list library deletes, and a "Don\'t Allow" reads as cancelled', async () => {
     mockSmart.on = false;
     mockAssetDelete.mockResolvedValueOnce(undefined);
-    // Only what was listed before and is gone after counts (the re-read 4 of 2026-11-25): never the whole list.
+    // Only what was listed before is asked for (the re-read 4 of 2026-11-25), and nothing counts as proven deleted (the
+    // re-read 7: "not found" also means out of view); the reload that follows takes the ones that went.
     mockListed.push([{ id: 'a' }, { id: 'b' }], [{ id: 'b' }]);
-    expect(await phone.deleteItems(['a', 'b', 'gone'])).toEqual(['a']);
+    expect(await phone.deleteItems(['a', 'b', 'gone'])).toEqual([]);
     expect(mockAssetDelete).toHaveBeenLastCalledWith(['ph://a', 'ph://b']);
     mockListed.length = 0;
     mockListed.push([{ id: 'a' }]);
@@ -116,7 +117,15 @@ describe('42v phone: Photos is asked through Smart Clear, burst frames included'
     mockAssetDelete.mockResolvedValue(undefined);
     mockListed.push([{ id: 'a' }, { id: 'b' }], []); // b drops out of the listing too, but Photos still has it
     mockById.add('b');
-    expect(await phone.deleteItems(['a', 'b'])).toEqual(['a']);
+    expect(await phone.deleteItems(['a', 'b'])).toEqual([]);
+  });
+
+  it('without Smart Clear, a photo Photos calls "not found" only because it is out of view keeps its Toss (re-read 7 2026-11-25, Medium; failed on 87a0400)', async () => {
+    mockSmart.on = false;
+    mockAssetDelete.mockResolvedValue(undefined);
+    // b went out of a Limited choice (or into a locked Hidden album): gone from the listing, and "not found" by its id.
+    mockListed.push([{ id: 'a' }, { id: 'b' }], []);
+    expect(await phone.deleteItems(['a', 'b'])).toEqual([]);
   });
 
   it('without Smart Clear, a first listing that never answers gives up as failed, nothing sent (re-read 6 2026-11-25, Medium; failed on e1c9436)', async () => {

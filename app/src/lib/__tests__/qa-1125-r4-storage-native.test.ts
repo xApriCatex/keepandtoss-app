@@ -101,10 +101,13 @@ describe('re-read 6 2026-11-25 (each failed on e1c9436)', () => {
     mockDisk['marks.json'] = '{"v":1,"kept":["A"],"tossed":["B"]}';
     mockOutOfReach.add('marks.json');
     await expect(readText('marks.json')).rejects.toThrow();
-    mockOutOfReach.add('marks.json.old');
+    // Round 5 of 2026-11-25 (rule 43ev): a readable copy beside it is never read in its place.
     mockDisk['marks.json.old'] = 'older';
-    delete mockDisk['marks.json'];
     await expect(readText('marks.json')).rejects.toThrow();
+    mockOutOfReach.add('marks.json.old');
+    delete mockDisk['marks.json'];
+    expect(await readText('marks.json')).toBeNull();
+    await expect(readText('marks.json.old')).rejects.toThrow();
     // A folder that cannot be listed proves nothing either.
     delete mockDisk['marks.json.old'];
     mockList.fails = true;

@@ -72,9 +72,12 @@ it('no file: null', async () => {
   expect(await readText('marks.json')).toBeNull();
 });
 
-it('the main file, else the copy a save leaves aside', async () => {
+// Round 5 of 2026-11-25 (rule 43ev): the file of exactly this name, never the copy beside it, which the caller reads by
+// its own name as older.
+it('the file of this name only, never the copy a save leaves aside', async () => {
   mockDisk['marks.json.old'] = 'old';
-  expect(await readText('marks.json')).toBe('old');
+  expect(await readText('marks.json')).toBeNull();
+  expect(await readText('marks.json.old')).toBe('old');
   mockDisk['marks.json'] = 'new';
   expect(await readText('marks.json')).toBe('new');
 });
@@ -106,7 +109,7 @@ it('43ak: a save refused at any step leaves the old or the new marks whole, says
     Object.assign(mockFail, { at, step: 0 });
     await expect(writeText('marks.json', 'two')).rejects.toThrow('disk full');
     mockFail.at = 0;
-    expect(['one', 'two']).toContain(await readText('marks.json'));
+    expect(['one', 'two']).toContain((await readText('marks.json')) ?? (await readText('marks.json.old')));
     await writeText('marks.json', 'three');
     expect(await readText('marks.json')).toBe('three');
     expect(Object.keys(mockDisk)).toEqual(['marks.json']);
@@ -119,10 +122,17 @@ it('a damaged main file moved out of the way keeps the good copy through a save 
   mockDisk['marks.json'] = '{"v":1,"kept":["a"';
   mockDisk['marks.json.old'] = 'good';
   await discardMain('marks.json');
-  expect(await readText('marks.json')).toBe('good');
+  expect(await readText('marks.json')).toBeNull();
+  expect(await readText('marks.json.old')).toBe('good');
+  // Round 5 of 2026-11-25: moved aside, never deleted, until a good file is in.
+  expect(mockDisk['marks.json.bad']).toBe('{"v":1,"kept":["a"');
   mockFail.at = 3; // create, write, then the move in fails (no main file to move aside now)
   await expect(writeText('marks.json', 'new')).rejects.toThrow();
-  expect(await readText('marks.json')).toBe('good');
+  expect(await readText('marks.json.old')).toBe('good');
+  expect(mockDisk['marks.json.bad']).toBe('{"v":1,"kept":["a"');
+  mockFail.at = 0;
+  await writeText('marks.json', 'new');
+  expect(Object.keys(mockDisk)).toEqual(['marks.json']);
 });
 
 it('with no copy beside it, the main file is not removed', async () => {

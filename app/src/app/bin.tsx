@@ -7,7 +7,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { countOf, deletedLabel, formatDate, formatDuration, type Item } from '@/lib/sessions';
 import { askIfDue, noteEmptied } from '@/lib/review';
-import { DELETING_MESSAGE, emptyBin, rescue, useStore } from '@/lib/store';
+import { DELETING_MESSAGE, emptyBin, rescue, tossAgain, useStore } from '@/lib/store';
 import { Button } from '@/ui/Button';
 import { useAnnounce } from '@/ui/announce';
 import { LookPhoto } from '@/ui/LookPhoto';
@@ -25,6 +25,7 @@ export default function Bin() {
   const { width } = useWindowDimensions();
   const tossed = useStore(s => s.tossed);
   const byId = useStore(s => s.byId);
+  const held = useStore(s => s.held);
   const deleting = useStore(s => s.deleting);
   const [done, setDone] = useState<string | null>(null);
   // A rating, if one is due, is asked for after this screen closes, whichever way it is left.
@@ -38,15 +39,19 @@ export default function Bin() {
   // Newest decision first, so what you just tossed is at the top.
   const ids = useMemo(() => tossed.filter(id => byId.has(id)), [tossed, byId]);
   const shown = useMemo(() => [...ids].reverse(), [ids]);
+  // Tosses brought back from an older copy of the choices (round 5 of 2026-11-25): shown, never deleted until the
+  // person tosses them again, since a later rescue of one may have been lost with the newer copy.
+  const free = useMemo(() => ids.filter(id => !held.has(id)), [ids, held]);
+  const heldCount = ids.length - free.length;
 
-  const count = countOf(ids, byId);
+  const count = countOf(free, byId);
 
   const del = async () => {
     setFailed(false);
     const label = count;
-    const asked = ids.length;
-    // Only the photos this screen showed (and counted on the button) can be sent.
-    const n = await emptyBin(ids);
+    const asked = free.length;
+    // Only the photos this screen showed (and counted on the button) can be sent, never a held one.
+    const n = await emptyBin(free);
     if (typeof n === 'number' && n > 0) {
       haptic.done();
       // Rule 43s: the message names what Photos really deleted, not what was in the bin when Delete was tapped.
@@ -88,10 +93,31 @@ export default function Bin() {
         columnWrapperStyle={{ gap: GAP }}
         contentContainerStyle={{ gap: GAP, paddingBottom: barH + 16 }}
         ListHeaderComponent={
-          <Text style={[styles.note, { color: c.muted }]}>
-            Tap a photo to look closer or keep it after all. Deleted photos go to Recently Deleted in the Photos app, where
-            you can usually get them back for up to 30 days. With iCloud Photos, they also leave your other devices.
-          </Text>
+          <>
+            <Text style={[styles.note, { color: c.muted }]}>
+              Tap a photo to look closer or keep it after all. Deleted photos go to Recently Deleted in the Photos app,
+              where you can usually get them back for up to 30 days. With iCloud Photos, they also leave your other
+              devices.
+            </Text>
+            {heldCount > 0 && (
+              <View style={[styles.heldBox, { backgroundColor: c.card, borderColor: c.line }]}>
+                <Text style={[styles.heldText, { color: c.text }]}>
+                  {heldCount === 1 ? 'One of these came' : `${heldCount.toLocaleString('en-US')} of these came`} back from an
+                  older copy of your choices, so {heldCount === 1 ? 'it is' : 'they are'} not deleted yet. Look through the
+                  ones marked Check, keep any you want, then tap Toss these again.
+                </Text>
+                <Button
+                  label="Toss these again"
+                  kind="secondary"
+                  disabled={deleting}
+                  hint="They can then be deleted with the rest"
+                  onPress={() => {
+                    if (tossAgain() === 'deleting') Alert.alert('Not yet', DELETING_MESSAGE);
+                  }}
+                />
+              </View>
+            )}
+          </>
         }
         renderItem={({ item: id }) => {
           const it = byId.get(id);
@@ -104,6 +130,7 @@ export default function Bin() {
               bg={c.photoBg}
               label={`${what}, ${formatDate(it.time)}`}
               duration={it.video ? formatDuration(it.duration) : null}
+              check={held.has(id)}
               onPress={() => !deleting && setLook(id)}
             />
           );
@@ -122,6 +149,7 @@ export default function Bin() {
           label={`Delete ${count}`}
           kind="danger"
           busy={deleting}
+          disabled={!free.length}
           hint="iOS will ask you to confirm"
           onPress={del}
         />
@@ -148,6 +176,7 @@ function BinTile({
   bg,
   label,
   duration,
+  check,
   onPress,
 }: {
   id: string;
@@ -155,18 +184,27 @@ function BinTile({
   bg: string;
   label: string;
   duration: string | null;
+  check: boolean;
   onPress: () => void;
 }) {
   const [shown, onShown] = useShown(id);
+  const said = check ? `${label}, from an older copy, not deleted until tossed again` : label;
   return (
     <Pressable
       testID={shown}
       onPress={onPress}
       accessibilityRole="button"
-      accessibilityLabel={label}
+      accessibilityLabel={said}
       accessibilityHint="Shows it bigger, with a button to keep it"
       style={({ pressed }) => ({ width: size, height: size, opacity: pressed ? 0.6 : 1, backgroundColor: bg })}>
       <Thumb id={id} onShown={onShown} style={StyleSheet.absoluteFill} />
+      {check && (
+        <View style={styles.check}>
+          <Text style={styles.badgeText} maxFontSizeMultiplier={1.4}>
+            Check
+          </Text>
+        </View>
+      )}
       {duration && (
         <View style={styles.badge}>
           <Text style={styles.badgeText} maxFontSizeMultiplier={1.4}>
@@ -208,6 +246,9 @@ const styles = StyleSheet.create({
   note: { fontSize: 15, lineHeight: 21, paddingHorizontal: 16, paddingTop: 4, paddingBottom: 12 },
   badge: { position: 'absolute', right: 4, bottom: 4, paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6, backgroundColor: 'rgba(0,0,0,0.62)' },
   badgeText: { color: '#fff', fontSize: 12, lineHeight: 16, fontWeight: '600', fontVariant: ['tabular-nums'] },
+  check: { position: 'absolute', left: 4, top: 4, paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6, backgroundColor: 'rgba(0,0,0,0.62)' },
+  heldBox: { marginHorizontal: 16, marginBottom: 12, padding: 12, gap: 10, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth },
+  heldText: { fontSize: 15, lineHeight: 21 },
   fail: { fontSize: 15, lineHeight: 21, textAlign: 'center', marginBottom: 10 },
   look: { flex: 1, paddingHorizontal: 16, gap: 12 },
   lookTitle: { fontSize: 15, lineHeight: 21, textAlign: 'center' },

@@ -20,9 +20,13 @@ export async function removeText(name: string): Promise<void> {
   ls()?.removeItem(`file:${name}`);
 }
 
-/** Removes the main file only (there is no copy beside it here). */
+/** Like the phone version: with a copy beside it, the main file is moved to ".bad", never deleted. */
 export async function discardMain(name: string): Promise<void> {
-  ls()?.removeItem(`file:${name}`);
+  const s = ls();
+  const t = s?.getItem(`file:${name}`);
+  if (!s || t == null || s.getItem(`file:${name}.old`) == null) return;
+  s.setItem(`file:${name}.bad`, t);
+  s.removeItem(`file:${name}`);
 }
 
 export async function readSecret(key: string): Promise<string | null> {
