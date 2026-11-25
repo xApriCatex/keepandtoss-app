@@ -167,13 +167,10 @@ beforeEach(() => {
   for (const k of Object.keys(mockParams)) delete mockParams[k];
 });
 
-/* eslint-disable @typescript-eslint/no-require-imports */
-// const Home = () => require('@/app/index').default;
-// const Bin = () => require('@/app/bin').default;
-// const Settings = () => require('@/app/settings').default;
-// const SetReview = () => require('@/app/smart/[pile]').default;
-const Swipe = () => require('@/app/swipe/[key]').default;
-/* eslint-enable @typescript-eslint/no-require-imports */
+// Rule 43co: the screen is loaded once here, at the top, never inside a test's time limit.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const SwipeScreen = require('@/app/swipe/[key]').default;
+const Swipe = () => SwipeScreen;
 
 async function draw(el: ReactElement) {
   await act(async () => {

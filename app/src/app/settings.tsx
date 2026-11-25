@@ -7,7 +7,7 @@ import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-nati
 
 import { chooseMore, openSettings } from '@/lib/library';
 import { startOver, useStore } from '@/lib/store';
-import { PRIVACY, restore, SITE, useUnlock } from '@/lib/unlock';
+import { PRIVACY, restore, SITE, useUnlock, type RestoreResult } from '@/lib/unlock';
 import { Icon } from '@/ui/Icon';
 import { SaveBanner } from '@/ui/SaveBanner';
 import { useColors } from '@/ui/theme';
@@ -17,7 +17,17 @@ export default function Settings() {
   const router = useRouter();
   const access = useStore(s => s.access);
   const { unlimited, busy } = useUnlock();
-  const [note, setNote] = useState<string | null>(null);
+  // Rule 43ch: the answer is kept, not its words, so the note shows only while it is still true: "restored" while
+  // Unlimited is here, "none found" or "couldn't check" while it is not.
+  const [answer, setAnswer] = useState<RestoreResult | null>(null);
+  const note =
+    answer === null || (answer === 'restored') !== unlimited
+      ? null
+      : answer === 'restored'
+        ? 'Unlimited restored.'
+        : answer === 'none'
+          ? 'No earlier purchase found for this Apple Account.'
+          : 'Couldn’t check with the App Store. Check your connection and try again.';
 
   const confirmStartOver = () =>
     Alert.alert(
@@ -42,15 +52,8 @@ export default function Settings() {
           <Row
             label={busy ? 'Checking…' : 'Restore purchase'}
             onPress={busy ? undefined : async () => {
-              setNote(null);
-              const r = await restore();
-              setNote(
-                r === 'restored'
-                  ? 'Unlimited restored.'
-                  : r === 'none'
-                    ? 'No earlier purchase found for this Apple Account.'
-                    : 'Couldn’t check with the App Store. Check your connection and try again.',
-              );
+              setAnswer(null);
+              setAnswer(await restore());
             }}
           />
         )}

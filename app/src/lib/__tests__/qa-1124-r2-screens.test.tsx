@@ -175,13 +175,20 @@ beforeEach(() => {
   for (const k of Object.keys(mockParams)) delete mockParams[k];
 });
 
+// Rule 43co: each screen is loaded once here, at the top, never inside a test's time limit.
 /* eslint-disable @typescript-eslint/no-require-imports */
-const Home = () => require('@/app/index').default;
-const Bin = () => require('@/app/bin').default;
-const Settings = () => require('@/app/settings').default;
-const SetReview = () => require('@/app/smart/[pile]').default;
-const Swipe = () => require('@/app/swipe/[key]').default;
+const HomeScreen = require('@/app/index').default;
+const BinScreen = require('@/app/bin').default;
+const SettingsScreen = require('@/app/settings').default;
+const SetReviewScreen = require('@/app/smart/[pile]').default;
+const SwipeScreen = require('@/app/swipe/[key]').default;
+const UnlockScreen = require('@/app/unlock').default;
 /* eslint-enable @typescript-eslint/no-require-imports */
+const Home = () => HomeScreen;
+const Bin = () => BinScreen;
+const Settings = () => SettingsScreen;
+const SetReview = () => SetReviewScreen;
+const Swipe = () => SwipeScreen;
 
 async function draw(el: ReactElement) {
   await act(async () => {
@@ -388,7 +395,7 @@ describe('H1 / 43br, round 3: the cards stay off until the newest recheck has an
 });
 
 describe('H4 / 43bq, round 3: no buy button for a price being fetched again', () => {
-  const Unlock = () => require('@/app/unlock').default; // eslint-disable-line @typescript-eslint/no-require-imports
+  const Unlock = () => UnlockScreen;
 
   it('a price still on screen while the new one loads shows no "Get Unlimited" with it', async () => {
     mockUnlock.product = 'loading';

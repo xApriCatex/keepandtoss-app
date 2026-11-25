@@ -31,29 +31,29 @@ it.each([
 ] as const)('a "%s" note goes once Unlimited arrives another way', async (answer, text) => {
   mockUnlock.unlimited = false;
   mockUnlock.answer = answer;
-  const v = render(<Settings />);
+  const v = await render(<Settings />);
   await act(async () => {
     fireEvent.press(screen.getByText('Restore purchase'));
   });
   expect(screen.getByText(text)).toBeTruthy();
   mockUnlock.unlimited = true;
-  v.rerender(<Settings />);
+  await v.rerender(<Settings />);
   expect(screen.queryByText(text)).toBeNull();
-  v.unmount();
+  await v.unmount();
 });
 
 it('"Unlimited restored" goes if Unlimited is taken away again', async () => {
   mockUnlock.unlimited = false;
   mockUnlock.answer = 'restored';
-  const v = render(<Settings />);
+  const v = await render(<Settings />);
   await act(async () => {
     fireEvent.press(screen.getByText('Restore purchase'));
   });
   mockUnlock.unlimited = true;
-  v.rerender(<Settings />);
+  await v.rerender(<Settings />);
   expect(screen.getByText('Unlimited restored.')).toBeTruthy();
   mockUnlock.unlimited = false;
-  v.rerender(<Settings />);
+  await v.rerender(<Settings />);
   expect(screen.queryByText('Unlimited restored.')).toBeNull();
-  v.unmount();
+  await v.unmount();
 });

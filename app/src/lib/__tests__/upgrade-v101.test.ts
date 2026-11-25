@@ -76,3 +76,31 @@ it('choices, the bin, the deleted count, the daily count and the view saved by 1
   await review.noteEmptied();
   expect(mockFiles.batches).toBe('2'); // 1.0.1 had emptied once; this is the second, not a fresh first
 });
+
+// Rule 43cu: an upgrade happens once. The files 1.0.1 left are read by a first launch of this version and then by a
+// second one: both see the same choices, and the second launch changes nothing on disk.
+it('the 1.0.1 files read twice (two launches in a row) give the same choices and the same files', async () => {
+  for (const k of Object.keys(mockFiles)) delete mockFiles[k];
+  for (const k of Object.keys(mockSecrets)) delete mockSecrets[k];
+  Object.assign(mockFiles, saved.files);
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const quota = require('../quota') as typeof import('../quota');
+  mockSecrets.quota = JSON.stringify({ ...JSON.parse(saved.secrets.quota), day: quota.dayOf(new Date()) });
+  const launch = async () => {
+    let store!: typeof import('../store');
+    jest.isolateModules(() => {
+      store = require('../store'); // eslint-disable-line @typescript-eslint/no-require-imports
+    });
+    await store.init();
+    await new Promise(r => setTimeout(r, 50));
+    const st = store.getState();
+    return { kept: [...st.kept].sort(), tossed: st.tossed, deleted: st.deleted, left: store.freeLeft(), notice: st.marksNotice };
+  };
+  const first = await launch();
+  const disk = JSON.stringify({ files: mockFiles, secrets: mockSecrets });
+  const second = await launch();
+  expect(second).toEqual(first);
+  expect(first.kept).toEqual(['ph://ID0-AAAA/L0/001', 'ph://ID1-AAAA/L0/001', 'ph://ID5-AAAA/L0/001']);
+  expect(first.notice).toBeNull();
+  expect(JSON.stringify({ files: mockFiles, secrets: mockSecrets })).toBe(disk);
+});

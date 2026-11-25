@@ -14,6 +14,9 @@ import { useColors } from '@/ui/theme';
 
 SplashScreen.preventAutoHideAsync().catch(() => {});
 
+// Rule 43dc: a screen that crashes shows plain words and Try again, never a blank screen.
+export { ErrorBoundary } from '@/ui/ErrorScreen';
+
 export default function Layout() {
   const scheme = useColorScheme();
   const c = useColors();

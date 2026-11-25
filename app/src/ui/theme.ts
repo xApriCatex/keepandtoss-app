@@ -34,6 +34,8 @@ const dark: typeof light = {
 };
 
 export type Colors = typeof light;
+/** Both schemes, for the contrast test (rule 43da). */
+export const themes = { light, dark };
 
 export function useColors(): Colors {
   return useColorScheme() === 'dark' ? dark : light;

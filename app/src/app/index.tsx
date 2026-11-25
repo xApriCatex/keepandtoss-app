@@ -170,7 +170,7 @@ function Sessions({ limited }: { limited: boolean }) {
     scroll.current?.scrollTo({ y, animated: false });
     scrollY.current = y;
     resting.current = a;
-    pending.current = { y, h: box.height, at: Date.now() };
+    pending.current = { y, h: box.height, at: performance.now() };
     moveBand(y);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- runs when the view (or the choice behind it) changes
   }, [view, chosen]);
@@ -226,7 +226,7 @@ function Sessions({ limited }: { limited: boolean }) {
           // at), so a size change from anything else moves nothing.
           const p = pending.current;
           pending.current = null;
-          if (p && withinWindow(p.at, Date.now(), 600) &&Math.abs(h - p.h) < 2) scroll.current?.scrollTo({ y: p.y, animated: false });
+          if (p && withinWindow(p.at, performance.now(), 600) &&Math.abs(h - p.h) < 2) scroll.current?.scrollTo({ y: p.y, animated: false });
         }}>
         <View
           ref={content}
