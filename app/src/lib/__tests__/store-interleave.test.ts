@@ -748,14 +748,15 @@ function resetWorld(seed: number) {
  *  are the person's; a Toss from the older copy (the main file unreadable) comes in held. */
 function upgradeFrom110(run: Run) {
   const day = run.today;
-  const marks = { v: 1, kept: ['p1'], tossed: ['p2', 'f1'], deleted: 3, quota: { day, used: 4 } };
+  // The shapes 1.1.0 wrote (fixtures/saved-v1.1.0.json, from its own code): the count is in the keychain only.
+  const marks = { v: 1, kept: ['p1'], tossed: ['p2', 'f1'], deleted: 3 };
   const how = run.r();
   if (how < 0.6) mockW.files['marks.json'] = JSON.stringify(marks);
   else {
     mockW.files['marks.json'] = JSON.stringify(marks).slice(0, 12); // cut off: the older copy is read, its Tosses held
     mockW.files['marks.json.old'] = JSON.stringify(marks);
   }
-  mockW.files['hidden.json'] = JSON.stringify({ v: 1, frames: [mockItem('f1')] });
+  mockW.files['hidden.json'] = JSON.stringify([mockItem('f1')]);
   mockW.files['secret:quota'] = JSON.stringify({ day, used: 4 });
   mockW.truth.set('p1', 'keep');
   mockW.truth.set('p2', 'toss');
