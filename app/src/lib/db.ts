@@ -378,9 +378,31 @@ export function importOld(f: OldFiles, now: Date): Imported {
  *  the file itself is missing (1.1.0 read them so); the choices file's copy is read as its own, older, file. */
 async function readOld(): Promise<OldFiles> {
   const f: OldFiles = {};
-  for (const n of ['marks.json', 'marks.json.old']) f[n] = await disk.readText(n);
-  for (const n of OLD_FILES.slice(1)) f[n] = (await disk.readText(n)) ?? (await disk.readText(`${n}.old`));
+  for (const n of ['marks.json', 'marks.json.old']) f[n] = await fileCall(() => disk.readText(n));
+  for (const n of OLD_FILES.slice(1)) f[n] = (await fileCall(() => disk.readText(n))) ?? (await fileCall(() => disk.readText(`${n}.old`)));
   return f;
+}
+/** A 1.1.0 file call that has not answered in this long counts as failed (a read: the import waits, Try again; a
+ *  removal: tried again next launch), so a stuck file never keeps the app on its splash screen (re-reads 2 and 5 of
+ *  2026-11-25 found that route in the file layer; the import reads the same files). */
+export const OLD_FILE_MS = 10_000;
+function fileCall<T>(f: () => Promise<T>): Promise<T> {
+  return new Promise<T>((res, rej) => {
+    const t = setTimeout(() => rej(new Error('timed out')), OLD_FILE_MS);
+    (t as { unref?: () => void }).unref?.();
+    Promise.resolve()
+      .then(f)
+      .then(
+        v => {
+          clearTimeout(t);
+          res(v);
+        },
+        e => {
+          clearTimeout(t);
+          rej(e);
+        },
+      );
+  });
 }
 const anyOld = (f: OldFiles) => Object.values(f).some(v => v !== null && v !== undefined);
 
@@ -409,7 +431,7 @@ async function removeOld(): Promise<boolean> {
   let ok = true;
   for (const n of OLD_FILES) {
     try {
-      await disk.removeText(n);
+      await fileCall(() => disk.removeText(n));
     } catch {
       ok = false;
     }

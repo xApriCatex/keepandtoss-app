@@ -36,8 +36,10 @@ jest.mock('../library', () => ({
 }));
 jest.mock('react', () => ({ ...jest.requireActual('react'), useSyncExternalStore: (_s: unknown, get: () => unknown) => get() }));
 jest.mock('expo-store-review', () => ({ isAvailableAsync: async () => false, requestReview: async () => {} }));
+/** A 1.1.0 file read that never answers (iOS stuck on the file). */
+const mockHang = { read: false };
 jest.mock('../storage', () => ({
-  readText: async (n: string) => mockFiles[n] ?? null,
+  readText: (n: string) => (mockHang.read ? new Promise<string | null>(() => {}) : Promise.resolve(mockFiles[n] ?? null)),
   writeText: async (n: string, t: string) => {
     mockFiles[n] = t;
   },
@@ -182,3 +184,34 @@ it('a kill part-way through the first launch import leaves the 1.1.0 files alone
   }
   expect(at).toBeGreaterThan(10); // the import really ran through many statements, each one a kill point
 }, 120_000);
+
+it('a 1.1.0 file read that never answers: the app leaves its splash screen locked (nothing chosen can be lost), and Try again imports it all', async () => {
+  phone();
+  relaunch();
+  mockHang.read = true;
+  jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+  try {
+    let store!: Store;
+    jest.isolateModules(() => {
+      store = require('../store'); // eslint-disable-line @typescript-eslint/no-require-imports
+    });
+    let started = false;
+    void store.init().then(() => (started = true));
+    for (let i = 0; i < 30 && !started; i++) await jest.advanceTimersByTimeAsync(1_000);
+    expect(started).toBe(true);
+    expect(store.getState().marksLocked).toBe(true);
+    expect(await store.decide(id(7), 'toss', true)).toBe(false);
+    expect(must().import).toBeNull();
+    expect(mockFiles['marks.json']).toBe(saved.files['marks.json']);
+    mockHang.read = false;
+    const again = store.retrySave();
+    for (let i = 0; i < 5; i++) await jest.advanceTimersByTimeAsync(1_000);
+    await again;
+    expect(store.getState().marksLocked).toBe(false);
+    expect([...store.getState().kept].sort()).toEqual(KEPT);
+    expect(must()).toMatchObject({ kept: KEPT, deleted: 2, import: 'done' });
+  } finally {
+    mockHang.read = false;
+    jest.useRealTimers();
+  }
+});
