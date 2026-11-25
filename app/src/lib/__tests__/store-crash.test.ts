@@ -181,7 +181,7 @@ async function trial(op: Op, mode: Mode, n: number) {
   return { reached, before, now, finished, ok: op.ok(out) };
 }
 
-beforeAll(() => warm());
+beforeAll(() => warm(), 60_000);
 
 describe.each(OPS)('$name', op => {
   // A clean run first: the command does change what is saved, so "before or after" is a real check.
@@ -194,7 +194,7 @@ describe.each(OPS)('$name', op => {
     await settle();
     after = pick(must());
     expect(after).not.toEqual(before);
-  });
+  }, 60_000); // the first one also builds the phone
 
   it.each<Mode>(['killAt', 'killAfter', 'failAt'])('%s every statement: saved state is before or after, and nothing kept is sent', async mode => {
     let n = 1;
