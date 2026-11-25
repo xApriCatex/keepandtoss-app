@@ -200,7 +200,7 @@ const disk = () => must();
 /** Choices a test expects to go through; any refused one fails the test at its end. */
 let refused: string[] = [];
 const decideOk = (id: string, kind: 'keep' | 'toss') =>
-  void s.decide(id, kind, true).then(r => {
+  s.decide(id, kind, true).then(r => {
     if (!r || r.charged !== null) refused.push(`${kind} ${id}`);
     return r;
   });
@@ -546,9 +546,9 @@ describe('one writer', () => {
 describe('re-read 2026-11-25', () => {
   it('the Bin sends only the photos it showed, not a toss that landed after it was drawn (High)', async () => {
     await boot();
-    await toss('A');
+    console.log("DBG0", JSON.stringify(await toss("A")), [...st().tossed], JSON.stringify(must().tossed));
     const shown = s.binIds(); // what the screen counted on its button
-    console.log("DBG", shown, s.binIds(), [...st().tossed], st().items.map(i => i.id), st().ready);
+    console.log("DBG", JSON.stringify(await s.decide("A", "toss", true)), [...st().tossed], JSON.stringify(must().tossed), JSON.stringify(sq().log.slice(-30)));
     void toss('B'); // committed before the Empty Bin tap is worked through
     await s.emptyBin(shown);
     console.log("DBG2", JSON.stringify(mockF.sent), await Promise.resolve(0));
