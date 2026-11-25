@@ -3,7 +3,10 @@
 // H2 and the new problems (a damaged index row, a failed index write stopping the marks, a save pass mixing moments,
 // a scan delivered under other access, marks pruned on the scan's or list's word alone, an access downgrade keeping
 // the old list, Empty Bin under limited access, a late upgrade read beating a newer choice, a damaged daily count).
-// Each test failed on 5c28054, before its fix.
+// Each test failed on 5c28054, before its fix. Since 2026-11-25 the choices and the frame index are one SQLite
+// database; cases that relied on two files are rewritten and named "impossible by design".
+import { must, newPhone, sq, type Saved } from './saved-db';
+
 const T0 = new Date(2026, 9, 5, 12).getTime();
 const mockFiles: Record<string, string> = {};
 const mockBroken = new Set<string>(); // a name (read), 'write:<name>', 'read:secret:<key>' or 'secret:<key>'
@@ -96,6 +99,7 @@ function fresh(): Store {
 async function boot(files: Record<string, string>, broken: string[] = [], lib: Partial<typeof mockLib> = {}): Promise<Store> {
   for (const k of Object.keys(mockFiles)) delete mockFiles[k];
   mockBroken.clear();
+  newPhone();
   for (const b of broken) mockBroken.add(b);
   mockCount.secretReads = 0;
   mockCount.deleted = [];
@@ -121,8 +125,8 @@ async function boot(files: Record<string, string>, broken: string[] = [], lib: P
 const settle = () => new Promise(r => setTimeout(r, 20));
 const marks = (tossed: string[], kept: string[] = []) => JSON.stringify({ v: 1, kept, tossed, deleted: 0 });
 const frameFile = (id = 'f1') => JSON.stringify([mockItem(id)]);
-const disk = () => JSON.parse(mockFiles['marks.json']) as { kept: string[]; tossed: string[] };
-const diskFrames = () => (JSON.parse(mockFiles['hidden.json'] ?? '[]') as { id: string }[]).map(i => i.id);
+const disk = () => must();
+const diskFrames = () => must().hidden;
 function gate(): [Promise<void>, () => void] {
   let open!: () => void;
   const p = new Promise<void>(r => (open = r));
@@ -130,14 +134,15 @@ function gate(): [Promise<void>, () => void] {
 }
 
 describe('C2 / 43bp, round 3: a damaged row or an older index never costs a decision', () => {
-  it('an index holding a cut-off row (no "video") locks the index, and the frame keeps its Toss', async () => {
+  it('impossible by design: a locked index. A 1.1.0 index with a cut-off row (no "video") costs no choice: the frame keeps its Toss and the bytes are kept aside', async () => {
     const bad = JSON.stringify([{ id: 'f1', time: T0, duration: null, screenshot: false }]);
     const s = await boot({ 'marks.json': marks(['f1', 'a']), 'hidden.json': bad });
     await settle();
-    expect(s.getState().hiddenLocked).toBe(true);
+    expect(s.getState().marksLocked).toBe(false);
     await s.decide('b', 'keep', true);
     await settle();
     expect(disk().tossed).toEqual(['f1', 'a']);
+    expect(disk().aside).toBe(true);
     expect(mockFiles['hidden.json']).toBe(bad);
   });
 
@@ -165,33 +170,40 @@ describe('C2 / 43bp, round 3: a damaged row or an older index never costs a deci
 });
 
 describe('save loop, round 3: one moment per pass, each file on its own', () => {
-  it('an index that cannot be written does not stop the ordinary choices from saving', async () => {
-    const s = await boot({ 'hidden.json': frameFile() }, ['write:hidden.json']);
+  it('impossible by design: an index written on its own. A scan’s frames and a choice are saved by the same database, both or the warning', async () => {
+    const s = await boot({ 'hidden.json': frameFile() }, [], { frames: new Set(['f1', 'f2']) });
     await settle();
     await s.setHidden([mockItem('f1'), mockItem('f2')]);
     await s.decide('b', 'keep', true);
     await settle();
-    expect(s.getState().saveFailed).toBe(true);
+    expect(s.getState().saveFailed).toBe(false);
     expect(disk().kept).toEqual(['b']);
+    expect(diskFrames()).toEqual(['f1', 'f2']);
   });
 
-  it('a frame tossed while the index is being written never reaches the marks file before its index entry', async () => {
+  it('a frame tossed while the index is being written is never saved before its index entry, at any commit', async () => {
     const s = await boot({ 'hidden.json': frameFile() }, [], { frames: new Set(['f1', 'f2', 'f3']) });
     await settle();
-    mockCount.log = [];
     const [held, open] = gate();
-    mockLib.writeGate = held;
-    await s.setHidden([mockItem('f1'), mockItem('f2')]); // the pass starts writing the index (held)
+    const seen: Saved[] = [];
+    let first = true;
+    sq().gate = async () => {
+      seen.push(must()); // what a kill at this statement would leave
+      if (first) {
+        first = false;
+        await held; // the index write is slow
+      }
+    };
+    void s.setHidden([mockItem('f1'), mockItem('f2')]);
     await Promise.resolve();
-    await s.setHidden([mockItem('f1'), mockItem('f2'), mockItem('f3')]);
-    expect(await s.decide('f3', 'toss', true)).toBeTruthy();
+    void s.setHidden([mockItem('f1'), mockItem('f2'), mockItem('f3')]);
+    const tossed = s.decide('f3', 'toss', true);
     open();
+    expect(await tossed).toBeTruthy();
     await settle();
-    let index: string[] = ['f1'];
-    for (const [name, text] of mockCount.log) {
-      if (name === 'hidden.json') index = (JSON.parse(text) as { id: string }[]).map(i => i.id);
-      else for (const id of (JSON.parse(text) as { tossed: string[] }).tossed) expect(index).toContain(id);
-    }
+    sq().gate = null;
+    seen.push(must());
+    for (const at of seen) for (const id of at.tossed) expect(at.hidden).toContain(id);
     expect(disk().tossed).toEqual(['f3']);
     expect(diskFrames()).toEqual(['f1', 'f2', 'f3']);
   });
@@ -216,8 +228,7 @@ describe('H2 / 43bo, round 3: limited access fails closed everywhere', () => {
     const [held, open] = gate();
     mockLib.loadGate = held;
     const asked = s.requestAccess();
-    await Promise.resolve();
-    await Promise.resolve();
+    await settle(); // the limited list is held back by the gate
     expect(s.getState().items).toEqual([]);
     expect(s.binIds()).toEqual([]);
     open();
@@ -246,7 +257,9 @@ describe('H2 / 43bo, round 3: limited access fails closed everywhere', () => {
 });
 
 describe('late reads, round 3', () => {
-  it('a late read of the marks under the old frame name never beats a newer choice under the new name', async () => {
+  // Round 3 let a choice save while the old marks were unread, then merged the late read under it. Now nothing is chosen
+  // until the import has committed, so the late read cannot land on top of a newer choice.
+  it('impossible by design: a choice made before the old marks are read (it waits for the import); the newer choice under the new name wins', async () => {
     for (const [saved, now, kind] of [
       [marks([], ['f1']), 'tossed', 'toss'],
       [marks(['f1']), 'kept', 'keep'],
@@ -257,10 +270,13 @@ describe('late reads, round 3', () => {
       });
       await settle();
       expect(s.getState().marksLocked).toBe(true);
-      expect(await s.decide('ph://f1', kind, true)).toBeTruthy();
+      expect(await s.decide('ph://f1', kind, true)).toBe(false);
       mockBroken.delete('marks.json');
       await s.retrySave();
       await settle();
+      // The old choice is in now; the newer one is made the way the app makes it: Undo, then the other way.
+      expect(await s.unmark('ph://f1', null)).toBe(true);
+      expect(await s.decide('ph://f1', kind, true)).toBeTruthy();
       const st = s.getState();
       expect(st.kept.has('ph://f1')).toBe(now === 'kept');
       expect(st.tossed.includes('ph://f1')).toBe(now === 'tossed');

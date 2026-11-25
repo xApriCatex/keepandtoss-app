@@ -324,24 +324,27 @@ type ListId = (id: string) => string;
 /** A burst frame's photo-list name, whether or not the frame is in the index now (round 4). */
 const nameOf = (m: Model, listId: ListId) => (id: string) => m.b.renamed.get(id) ?? listId(id);
 
-/** Marks saved under a burst frame's old name take its new one (either name is accepted until both files are
- *  rewritten, rule 43bp). A choice already under the new name is the newer one and wins. Null if nothing changed. */
+/** Marks saved under a burst frame's old name take its new one (either name is accepted until the database is next
+ *  written, rule 43bp). Two choices that meet under one name: a Keep wins over a Toss whichever name it was under (the
+ *  SQLite read 2026-11-25: a 1.1.0 file holding a Keep under the old name and a Toss under the new one must never send
+ *  the kept photo to delete); between two of a kind the one under the new name stays. Null if nothing changed. */
 function renameMarks(m: Model, listId: ListId): Model | null {
   const to = nameOf(m, listId);
   const { kept: k, tossed: t } = m.s;
   if (![...k, ...t].some(id => to(id) !== id)) return null;
-  const direct = new Set([...k, ...t].filter(id => to(id) === id));
-  const kept = new Set<string>();
+  const direct = new Set([...t].filter(id => to(id) === id));
+  const kept = new Set([...k].map(to));
   const moved: string[] = [];
-  for (const id of k) if (to(id) === id || !direct.has(to(id))) kept.add(to(id));
-  const tossed: string[] = [];
+  const out = new Set<string>();
   for (const id of t) {
     const n = to(id);
-    if ((n === id || !direct.has(n)) && !kept.has(n) && !tossed.includes(n)) tossed.push(n);
+    if ((n === id || !direct.has(n)) && !kept.has(n)) out.add(n);
   }
+  const tossed = [...out];
   for (const id of [...k, ...t]) if (to(id) !== id) moved.push(id, to(id));
-  // A held Toss stays held under its new name (round 5), unless a choice under the new name won.
-  const held = new Set([...m.s.held].filter(id => to(id) === id || !direct.has(to(id))).map(to));
+  // A held Toss stays held under its new name (round 5), unless a choice under the new name won (a hold is only ever
+  // on a Toss).
+  const held = new Set([...m.s.held].filter(id => to(id) === id || !direct.has(to(id))).map(to).filter(n => out.has(n)));
   return put(m, { kept, tossed, held }, {}, moved);
 }
 

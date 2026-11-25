@@ -56,9 +56,12 @@ const ready: Promise<void> = SQL
     });
 /** Tests only: resolves once the engine is loaded (a real wait, not a microtask), so a test can count turns after it. */
 export const loaded = ready;
+// The shared controls below were made by whichever copy of this module loaded first, which may still be loading its
+// engine when a later copy has finished: any loaded engine will do, they are the same SQLite.
 const engine = (): SqlJs => {
-  if (!SQL) throw new Error('sql.js is not loaded yet');
-  return SQL;
+  const e = SQL ?? g.__sqljs;
+  if (!e) throw new Error('sql.js is not loaded yet');
+  return e;
 };
 
 type Live = { gen: number; db: SqlJsDb; inTx: boolean };

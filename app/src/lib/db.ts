@@ -342,7 +342,8 @@ export function importOld(f: OldFiles, now: Date): Imported {
     out.quota = damagedCount ? quota.atLeast(found.quota ?? null, usedUp, now) : (found.quota ?? null);
   }
   // The burst frame index: frames saved with the marks win (the newer write); a damaged index adds none of its own,
-  // and its bytes are kept aside. Its frames' choices stand: they show again once a scan lists the frames.
+  // and its bytes are kept aside (an index with a damaged row too, after its good rows are read). Its frames' choices
+  // stand: they show again once a scan lists the frames.
   const idx = f['hidden.json'] ?? null;
   if (idx !== null) {
     let v: unknown = null;
@@ -352,13 +353,16 @@ export function importOld(f: OldFiles, now: Date): Imported {
     if (!Array.isArray(v)) bad.push(idx);
     else {
       const have = new Set(out.frames.map(i => i.id));
+      let damaged = false;
       for (const i of v) {
         const o = i as Item;
-        if (o && typeof o.id === 'string' && typeof o.time === 'number' && typeof o.video === 'boolean' && !have.has(o.id)) {
+        if (!(o && typeof o.id === 'string' && typeof o.time === 'number' && typeof o.video === 'boolean')) damaged = true;
+        else if (!have.has(o.id)) {
           out.frames.push(o);
           have.add(o.id);
         }
       }
+      if (damaged) bad.push(idx);
     }
   }
   // Damaged bytes: added to those already kept aside, never written over them; none if Start over owed their removal.

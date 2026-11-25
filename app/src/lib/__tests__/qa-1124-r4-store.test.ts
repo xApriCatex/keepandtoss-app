@@ -1,7 +1,9 @@
 /// <reference types="jest" />
 // Codex QA re-read 3, 2026-11-24 (reports/qa-sweep-2026-11-24-keepandtoss-reread3.md): the store side of round 4.
 // The mocks are round 3's, except Photos' answer and the library list are worked out when asked, not when they
-// arrive, so a held answer is an old one. Each test failed on b2d809c, before its fix.
+// arrive, so a held answer is an old one. Each test failed on b2d809c, before its fix. Since 2026-11-25 the choices
+// and frames are one SQLite database, seeded here through the one-time import of 1.1.0's files.
+import { must, newPhone } from './saved-db';
 const T0 = new Date(2026, 9, 5, 12).getTime();
 const mockFiles: Record<string, string> = {};
 const mockBroken = new Set<string>(); // a name (read), 'write:<name>', 'read:secret:<key>' or 'secret:<key>'
@@ -100,6 +102,7 @@ function fresh(): Store {
 async function boot(files: Record<string, string>, broken: string[] = [], lib: Partial<typeof mockLib> = {}): Promise<Store> {
   for (const k of Object.keys(mockFiles)) delete mockFiles[k];
   mockBroken.clear();
+  newPhone();
   for (const b of broken) mockBroken.add(b);
   mockCount.secretReads = 0;
   mockCount.deleted = [];
@@ -126,8 +129,8 @@ async function boot(files: Record<string, string>, broken: string[] = [], lib: P
 const settle = () => new Promise(r => setTimeout(r, 20));
 const marks = (tossed: string[], kept: string[] = []) => JSON.stringify({ v: 1, kept, tossed, deleted: 0 });
 const frameFile = (id = 'f1') => JSON.stringify([mockItem(id)]);
-const disk = () => JSON.parse(mockFiles['marks.json']) as { kept: string[]; tossed: string[] };
-const diskFrames = () => (JSON.parse(mockFiles['hidden.json'] ?? '[]') as { id: string }[]).map(i => i.id);
+const disk = () => must();
+const diskFrames = () => must().hidden;
 function gate(): [Promise<void>, () => void] {
   let open!: () => void;
   const p = new Promise<void>(r => (open = r));
@@ -184,8 +187,9 @@ describe('round 4: a kept photo never reaches delete, and a newer frame list is 
       frames: new Set(['f1', 'f9']),
     });
     await settle();
-    expect(s.getState().hiddenLocked).toBe(true);
+    expect(s.getState().marksLocked).toBe(false);
     expect(s.binIds()).toEqual(['f1']);
+    expect(disk().aside).toBe(true); // the damaged bytes are kept aside
     expect(mockFiles['hidden.json']).toBe(bad);
   });
 });
@@ -206,7 +210,7 @@ describe('round 4 / 43bt: a choice is removed only on Photos’ own word, with a
     await s.reload();
     await settle();
     expect(s.getState().tossed).toEqual(['a', 'f1']);
-    if (mockFiles['marks.json']) expect(disk().tossed).toEqual(['a', 'f1']);
+    expect(disk().tossed).toEqual(['a', 'f1']);
     Object.assign(mockLib, { access: 'all', shared: null });
     await s.requestAccess();
     await settle();
@@ -240,16 +244,22 @@ describe('round 4 / 43bt: a choice is removed only on Photos’ own word, with a
     expect(s.binIds()).toEqual([]);
   });
 
-  it('a late upgrade read never turns a newer Toss back into the old Keep, even after a partial scan', async () => {
+  // Round 4 let the Toss save before the old marks were read. Now nothing is chosen until the import has committed.
+  it('impossible by design: a late upgrade read under a newer Toss. The Toss waits for the import, then holds through a partial scan', async () => {
     const s = await boot({ 'marks.json': marks([], ['f1']), 'hidden.json': frameFile('ph://f1') }, ['marks.json'], {
       ph: true,
       frames: new Set(['ph://f1']),
     });
     await settle();
-    expect(await s.decide('ph://f1', 'toss', true)).toBeTruthy();
+    expect(await s.decide('ph://f1', 'toss', true)).toBe(false);
     await s.setHidden([]); // a scan cut short lists no frame
     mockBroken.delete('marks.json');
     await s.retrySave();
+    await settle();
+    expect(s.getState().kept.has('ph://f1')).toBe(true); // the old Keep, read now
+    expect(await s.unmark('ph://f1', null)).toBe(true);
+    expect(await s.decide('ph://f1', 'toss', true)).toBeTruthy();
+    await s.setHidden([]); // another scan cut short
     await settle();
     await s.setHidden([mockItem('ph://f1')]); // the next scan finds it again
     await settle();
@@ -315,18 +325,18 @@ describe('round 4 / 43bn: every kind of damaged daily count counts the day as us
     });
   }
 
-  it('round 4 makes "written over while the choices file is locked" impossible: the keychain is only ever written after the file, and then holds the used-up day', async () => {
+  it('round 4 makes "written over while the choices file is locked" impossible: the keychain is only ever written after the database, and then holds the used-up day', async () => {
     const s = await boot({ 'secret:quota': '{"day":"20' }, ['marks.json']);
     await settle();
     expect(s.getState().marksLocked).toBe(true);
-    expect(mockFiles['secret:quota']).toBe('{"day":"20'); // nothing written before the file
+    expect(mockFiles['secret:quota']).toBe('{"day":"20'); // nothing written before the database
     expect(await s.decide('a', 'keep', false)).toBe(false);
     mockBroken.delete('marks.json');
     await s.retrySave();
     await settle();
     expect(s.getState().marksLocked).toBe(false);
-    // No file had a count: the damaged keychain counts the day as used up; it is written into the file, then mirrored.
-    expect(JSON.parse(mockFiles['marks.json']).quota).toEqual({ day: today, used: quota.FREE_PER_DAY, floor: today });
+    // No file had a count: the damaged keychain counts the day as used up; it is committed to the database, then mirrored.
+    expect(must().quota).toEqual({ day: today, used: quota.FREE_PER_DAY, floor: today });
     expect(JSON.parse(mockFiles['secret:quota'])).toEqual({ day: today, used: quota.FREE_PER_DAY, floor: today });
   });
 });

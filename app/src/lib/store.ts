@@ -317,6 +317,9 @@ async function doReadQuota(): Promise<void> {
     return;
   }
   await dispatch(m => C.quotaRead(m, raw, new Date()), 'keychain');
+  // The commit above ran before the read was applied, when no mirror could be worked out yet (a damaged or missing
+  // record is written over with the database's count now, not at the next commit).
+  mirror();
 }
 
 // ---- start-up: the database is read (and, the first time, 1.1.0's files imported) ----
