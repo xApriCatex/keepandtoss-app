@@ -215,11 +215,15 @@ export const setSaveFailed = (m: Model, f: boolean): Step => same(m.s.saveFailed
  *  count the database holds now (committed), the mirror's only source. */
 export function mirrorTarget(m: Model, count: quota.Quota | null, now: Date): string | null {
   const { b } = m;
-  if (!b.keyTried || !count) return null;
+  // A keychain that could not be read is never written: it may hold a higher count than the database (Codex SQLite
+  // read 1), and the mirror only goes up. Try again and the return to the app read it again.
+  if (!b.keyTried || b.keyQuota === undefined || !count) return null;
   const t = quota.atLeast(quota.parse(b.mirror), count, now);
   const text = t && JSON.stringify(t);
   return text && text !== b.mirror ? text : null;
 }
+/** The keychain has not been read yet, or its read failed: the mirror waits for a read that works. */
+export const keyUnread = (m: Model) => m.b.keyQuota === undefined;
 /** The keychain took `text`: the mirror is at least that high. */
 export function mirrored(m: Model, text: string, now: Date): Step {
   const t = quota.atLeast(quota.parse(m.b.mirror), quota.parse(text), now);
@@ -385,6 +389,24 @@ export function loaded(m: Model, snap: Snap, notice: State['marksNotice'], listI
   return { m: next, out: undefined, fx: hidden.size && isLive(next.s.access) ? ['reload'] : [] };
 }
 
+/** The database turned out to hold more than the model knew (a write reported as failed had committed: Codex SQLite
+ *  read 1, High 1): the model takes `snap`, already merged with its own changes (db.merge). The photos out with Photos
+ *  stay as they are. */
+export function adopt(m: Model, snap: Snap): Model {
+  const kindOf = (kept: ReadonlySet<string>, tossed: ReadonlySet<string>, id: string) =>
+    kept.has(id) ? 'keep' : tossed.has(id) ? 'toss' : null;
+  const tossed = snap.tossed.filter(id => !snap.kept.has(id));
+  const tset = new Set(tossed);
+  const touched = [...new Set([...m.s.kept, ...m.s.tossed, ...snap.kept, ...tossed])].filter(
+    id => kindOf(m.s.kept, m.s.tossedSet, id) !== kindOf(snap.kept, tset, id),
+  );
+  const p: Patch = { kept: new Set(snap.kept), tossed, held: new Set(snap.held), deleted: snap.deleted };
+  if (m.b.counted && snap.quota) p.quota = snap.quota;
+  const h = m.s.hidden;
+  if (snap.frames.size !== h.size || [...snap.frames].some(([id, i]) => h.get(id) !== i)) p.hidden = new Map(snap.frames);
+  return put(m, p, { aside: snap.aside }, touched);
+}
+
 /** The database could not be opened or read. One that lands after it was read is old. */
 export const marksLocked = (m: Model): Step => same(m.s.marksLocked || m.b.marksLoaded ? m : put(m, { marksLocked: true }));
 
@@ -398,7 +420,7 @@ function settle(m: Model, q: quota.Quota | null, now: Date): Model {
 }
 
 /** The keychain could not be read. It matters only when the database holds no count: free decisions then pause
- *  (rule 40b) until a read works. Its mirror may still be written: the database's count is the truth. */
+ *  (rule 40b) until a read works. The mirror is not written until a read works (it could hold more). */
 export function quotaFailed(m: Model): Step {
   const next = book(m, { keyTried: true });
   const unread = next.b.marksLoaded && !next.b.counted;

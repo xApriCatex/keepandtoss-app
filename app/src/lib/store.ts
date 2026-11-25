@@ -312,11 +312,13 @@ export function useSessions(): Session[] {
 
 export function dismissMarksNotice() {
   void dispatch(C.dismissNotice);
+  // The notice of what the import found stays in the database until it has been seen (it survives a kill).
+  void enqueue(() => repo.seen()).catch(() => {});
 }
 /** Try again: reads what could not be read, then writes what is owed. */
 export async function retrySave() {
   if (model.s.marksLocked || !model.b.marksLoaded) await loadDb();
-  if (model.s.quotaUnread) await readQuota();
+  if (model.s.quotaUnread || C.keyUnread(model)) await readQuota();
   await flush();
   mirror(); // a mirror write that failed earlier is tried again too
 }
@@ -430,8 +432,8 @@ export async function init() {
       void flush();
     } else {
       if (model.s.marksLocked) void loadDb();
-      if (model.s.quotaUnread) void readQuota();
-      else if (model.s.saveFailed) void flush();
+      if (model.s.quotaUnread || C.keyUnread(model)) void readQuota();
+      if (!model.s.quotaUnread && model.s.saveFailed) void flush();
       mirror();
       tick();
       void refreshAccess();
@@ -696,5 +698,8 @@ export function scanStart(): ScanFrom {
 /** Forgets every keep/toss mark, including the copy of a damaged save kept aside: "start over" must not leave old
  *  choices on the phone (blind-spot pilot, 2026-11-16). Deletes no photos. False: not saved, so nothing was forgotten. */
 export function startOver(): Promise<true | 'deleting' | false> {
-  return decided<true | 'deleting' | false>(C.startOver, false, 'start over');
+  return decided<true | 'deleting' | false>(C.startOver, false, 'start over').then(r => {
+    if (r === true) void enqueue(() => repo.seen()).catch(() => {});
+    return r;
+  });
 }
