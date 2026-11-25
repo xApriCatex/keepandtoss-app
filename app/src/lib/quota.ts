@@ -138,6 +138,18 @@ export function exceeds(a: Quota | null, b: Quota | null, now: Date): boolean {
   return Object.entries(days(a, now)).some(([k, n]) => n > (db[k] ?? 0));
 }
 
+/** The smaller count for every day of the two: what may be written before the marks when some days go down (an Undo)
+ *  and others up (a new charge, after midnight), so a save cut off anywhere leaves the larger count on disk matching
+ *  the marks on disk for every day (the re-read 3 of 2026-11-25). */
+export function lower(a: Quota | null, b: Quota | null, now: Date): Quota | null {
+  if (!a || !b) return null;
+  const da = days(a, now);
+  const db = days(b, now);
+  const d: Record<string, number> = {};
+  for (const k of new Set([...Object.keys(da), ...Object.keys(db)])) d[k] = Math.min(da[k] ?? 0, db[k] ?? 0);
+  return fromDays(d, now);
+}
+
 /** A whole set at once (Smart Clear): n decisions in one step. */
 export function spendN(q: Quota | null, now: Date, n: number): Quota {
   const c = current(q, now);
