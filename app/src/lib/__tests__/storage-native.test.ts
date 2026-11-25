@@ -52,7 +52,7 @@ jest.mock('expo-file-system', () => ({
 jest.mock('expo-secure-store', () => ({}));
 
 /* eslint-disable import/first -- the mocks above must be registered before the module loads */
-import { discardMain, readText, removeText, writeText } from '../storage.native';
+import { readText, removeText, writeText } from '../storage.native';
 
 beforeEach(() => {
   for (const k of Object.keys(mockDisk)) delete mockDisk[k];
@@ -116,27 +116,15 @@ it('43ak: a save refused at any step leaves the old or the new marks whole, says
   }
 });
 
-// Re-read 2026-11-25: a damaged main file beside a good copy. Moved out of the way first, a save that fails half-way
-// leaves the good copy, never the damaged file in its place.
-it('a damaged main file moved out of the way keeps the good copy through a save that fails half-way', async () => {
+// Re-read 2026-11-25 and round 5: a damaged main choices file beside a good copy had to be moved aside, never deleted,
+// until a good file was in. Choices live in the database now, so no choices file is written again; what is left is the
+// clean-up once the import has committed: the file and every copy 1.1.0 left beside it go, missing ones are fine.
+it('impossible by design: a damaged choices file beside a good copy (choices are in the database); the old files and their copies are removed whole', async () => {
   mockDisk['marks.json'] = '{"v":1,"kept":["a"';
   mockDisk['marks.json.old'] = 'good';
-  await discardMain('marks.json');
-  expect(await readText('marks.json')).toBeNull();
-  expect(await readText('marks.json.old')).toBe('good');
-  // Round 5 of 2026-11-25: moved aside, never deleted, until a good file is in.
-  expect(mockDisk['marks.json.bad']).toBe('{"v":1,"kept":["a"');
-  mockFail.at = 3; // create, write, then the move in fails (no main file to move aside now)
-  await expect(writeText('marks.json', 'new')).rejects.toThrow();
-  expect(await readText('marks.json.old')).toBe('good');
-  expect(mockDisk['marks.json.bad']).toBe('{"v":1,"kept":["a"');
-  mockFail.at = 0;
-  await writeText('marks.json', 'new');
-  expect(Object.keys(mockDisk)).toEqual(['marks.json']);
-});
-
-it('with no copy beside it, the main file is not removed', async () => {
-  mockDisk['marks.json'] = 'only';
-  await discardMain('marks.json');
-  expect(mockDisk['marks.json']).toBe('only');
+  mockDisk['marks.json.bad'] = 'bad';
+  await removeText('marks.json');
+  expect(Object.keys(mockDisk)).toEqual([]);
+  await removeText('marks.json');
+  expect(Object.keys(mockDisk)).toEqual([]);
 });
