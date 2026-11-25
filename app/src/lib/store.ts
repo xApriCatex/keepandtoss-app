@@ -94,6 +94,8 @@ let stalled = false;
 /** A change not committed this long after its transaction began shows the save warning: a write that hangs must never
  *  look like a save. */
 const STALL_MS = 3000;
+/** How long start-up waits for the database before it opens locked (see init). */
+const START_MS = 10_000;
 
 type Job = () => void | Promise<void>;
 const jobs: Job[] = [];
@@ -362,7 +364,12 @@ let started = false;
 export async function init() {
   if (started) return;
   started = true;
-  await loadDb();
+  // A database that has not answered by START_MS does not keep the app on its splash screen: it opens locked (nothing
+  // can be chosen, so nothing chosen is lost) with the save warning and Try again, and the read lands when it answers.
+  let waited: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([loadDb(), new Promise<void>(r => (waited = setTimeout(r, START_MS)))]);
+  clearTimeout(waited);
+  if (!model.b.marksLoaded) apply(C.marksLocked(model));
   await readQuota();
   AppState.addEventListener('change', s => {
     if (s !== 'active') {
