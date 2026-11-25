@@ -1,4 +1,6 @@
-// On the phone: marks live in a file in the app's own documents folder; the daily count lives in the keychain.
+// On the phone: small files in the app's own documents folder (screen preferences, the purchase backup, and 1.1.0's
+// choices files until the one-time import into the database has removed them, db.ts), and the keychain (the daily
+// count's mirror, the purchase cache). The choices themselves live in the database (sqlite.native.ts).
 import { Directory, File, Paths } from 'expo-file-system';
 import * as SecureStore from 'expo-secure-store';
 
@@ -111,11 +113,6 @@ async function writeNow(name: string, text: string, live: () => boolean, tmpName
     await tmp.move(new File(Paths.document, name));
     check(live);
     if (old.exists) old.delete();
-    // A damaged main file a repair moved aside goes once a good one is in (its bytes were kept aside first).
-    try {
-      const bad = new File(Paths.document, `${name}.bad`);
-      if (bad.exists) bad.delete();
-    } catch {}
   } finally {
     // A temporary file of its own that was never swapped in is not left behind. Looked up by its name again: a move
     // points the File object at the main file.
@@ -126,7 +123,8 @@ async function writeNow(name: string, text: string, live: () => boolean, tmpName
   }
 }
 
-/** Removes a file and its leftover copies. Missing files are fine. */
+/** Removes a file and its leftover copies (".bad": a damaged 1.1.0 choices file it moved aside). Missing files are
+ *  fine. */
 export function removeText(name: string): Promise<void> {
   return inTurn(name, () => removeNow(name));
 }
@@ -144,22 +142,6 @@ async function removeNow(name: string): Promise<void> {
     }
   }
   if (failed) throw failed;
-}
-
-/** Moves a damaged main file out of the way of the ".old" copy beside it (the re-read of 2026-11-25): the next write
- *  would otherwise move the damaged file over that copy to make room, and a failure after that left only the damaged
- *  one. Moved to ".bad", never deleted (round 5 of 2026-11-25): the next good write removes it. The caller has kept
- *  the damaged bytes first, and reads ".old" as older whatever happens here. With no ".old" copy it does nothing. */
-export function discardMain(name: string): Promise<void> {
-  return inTurn(name, async live => {
-    check(live);
-    const f = new File(Paths.document, name);
-    if (!f.exists || !new File(Paths.document, `${name}.old`).exists) return;
-    const bad = new File(Paths.document, `${name}.bad`);
-    if (bad.exists) bad.delete();
-    check(live);
-    await f.move(new File(Paths.document, `${name}.bad`));
-  });
 }
 
 /** Rule 40b: a keychain read that fails is tried three times, then throws. It is never returned as "nothing stored",
