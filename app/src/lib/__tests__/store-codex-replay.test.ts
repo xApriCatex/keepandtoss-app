@@ -546,12 +546,10 @@ describe('one writer', () => {
 describe('re-read 2026-11-25', () => {
   it('the Bin sends only the photos it showed, not a toss that landed after it was drawn (High)', async () => {
     await boot();
-    console.log("DBG0", JSON.stringify(await toss("A")), [...st().tossed], JSON.stringify(must().tossed));
+    await toss('A');
     const shown = s.binIds(); // what the screen counted on its button
-    console.log("DBG", JSON.stringify(await s.decide("A", "toss", true)), [...st().tossed], JSON.stringify(must().tossed), JSON.stringify(sq().log.slice(-30)));
     void toss('B'); // committed before the Empty Bin tap is worked through
     await s.emptyBin(shown);
-    console.log("DBG2", JSON.stringify(mockF.sent), await Promise.resolve(0));
     await settle();
     expect(mockF.sent).toEqual([['A']]);
     expect(st().tossedSet.has('B')).toBe(true);
