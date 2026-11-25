@@ -10,7 +10,9 @@ it('no test loads a screen lazily', () => {
     readFileSync(join(__dirname, n), 'utf8')
       .split(/\r?\n/)
       .forEach((line, i) => {
-        if (!line.trim().startsWith('//') && /=>\s*require\(\s*['"`]@\/app\//.test(line)) hits.push(`${n}:${i + 1}`);
+        // A screen required inside a function (an arrow, a test body: anything indented) loads during a test.
+        if (line.trim().startsWith('//')) return;
+        if (/(=>\s*|^\s+.*)(?<!`)require\(\s*['"`]@\/app\//.test(line)) hits.push(`${n}:${i + 1}`);
       });
   }
   expect(hits).toEqual([]);
