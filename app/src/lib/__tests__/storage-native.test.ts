@@ -46,7 +46,7 @@ jest.mock('expo-file-system', () => ({
 jest.mock('expo-secure-store', () => ({}));
 
 /* eslint-disable import/first -- the mocks above must be registered before the module loads */
-import { readText, removeText, writeText } from '../storage.native';
+import { discardMain, readText, removeText, writeText } from '../storage.native';
 
 beforeEach(() => {
   for (const k of Object.keys(mockDisk)) delete mockDisk[k];
@@ -105,4 +105,22 @@ it('43ak: a save refused at any step leaves the old or the new marks whole, says
     expect(await readText('marks.json')).toBe('three');
     expect(Object.keys(mockDisk)).toEqual(['marks.json']);
   }
+});
+
+// Re-read 2026-11-25: a damaged main file beside a good copy. Moved out of the way first, a save that fails half-way
+// leaves the good copy, never the damaged file in its place.
+it('a damaged main file moved out of the way keeps the good copy through a save that fails half-way', async () => {
+  mockDisk['marks.json'] = '{"v":1,"kept":["a"';
+  mockDisk['marks.json.old'] = 'good';
+  await discardMain('marks.json');
+  expect(await readText('marks.json')).toBe('good');
+  mockFail.at = 3; // create, write, then the move in fails (no main file to move aside now)
+  await expect(writeText('marks.json', 'new')).rejects.toThrow();
+  expect(await readText('marks.json')).toBe('good');
+});
+
+it('with no copy beside it, the main file is not removed', async () => {
+  mockDisk['marks.json'] = 'only';
+  await discardMain('marks.json');
+  expect(mockDisk['marks.json']).toBe('only');
 });
