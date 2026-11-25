@@ -663,7 +663,8 @@ export async function emptyBin(shown?: readonly string[]): Promise<number | 'can
       await readBack(base, to);
       apply(C.deleteEnd(model));
       catchUp();
-      if (!unsure && saved && !db.same(saved, C.persisted(model))) await write(C.persisted(model), 'save');
+      if (unsure) await resync();
+      else if (saved && !db.same(saved, C.persisted(model))) await write(C.persisted(model), 'save');
       catchUp();
       return null;
     }

@@ -25,6 +25,10 @@ const mockF = {
   failWrites: new Set<string>(),
   keychainLocked: false,
   keychainWritesFail: false,
+  /** The keychain cannot be read, but takes writes. */
+  keychainReadsFail: false,
+  /** The photo list's name for an id (iOS: "ph://" ids). */
+  listId: (id: string) => id,
   /** Photos deletes but says nothing about which went (the Expo Go path without Smart Clear). */
   deleteSaysNothing: false,
   held: new Set<string>(),
@@ -93,7 +97,7 @@ jest.mock('../library', () => ({
     mockF.libCbs.push({ gen: mockF.gen, cb });
     return () => {};
   },
-  listId: (id: string) => id,
+  listId: (id: string) => mockF.listId(id),
   isFavorite: async () => false,
   stillListed: async (l: { id: string }[]) => new Set(l.map(i => i.id)),
 }));
@@ -116,7 +120,7 @@ jest.mock('../storage', () => ({
     }),
   readSecret: (k: string) =>
     mockAsk('readSecret', () => {
-      if (mockF.keychainLocked) throw new Error('keychain locked');
+      if (mockF.keychainLocked || mockF.keychainReadsFail) throw new Error('keychain locked');
       return mockF.files[`secret:${k}`] ?? null;
     }),
   writeSecret: (k: string, v: string) =>
@@ -222,6 +226,8 @@ beforeEach(() => {
     files: {},
     keychainLocked: false,
     keychainWritesFail: false,
+    keychainReadsFail: false,
+    listId: (id: string) => id,
     deleteSaysNothing: false,
     waiting: [],
     sent: [],
@@ -1890,5 +1896,177 @@ describe('re-read 8 2026-11-25: a rescue that never reached the file, and held p
     await restart();
     expect(st().held.has('A')).toBe(true);
     expect(await s.emptyBin()).toBe(0);
+  });
+});
+
+// Codex SQLite read 1 (reports/kt-sqlite-read1-2026-11-25.md): each failed before its fix.
+describe('SQLite read 1 2026-11-25', () => {
+  const MAIN1 = JSON.stringify({ v: 1, kept: [], tossed: ['A'], deleted: 0 });
+  /** The next COMMIT lands, then reports failure (iOS can fail a transaction after its COMMIT). `andRead`: the read
+   *  that follows it fails too. */
+  function commitThenFail(andRead = false) {
+    const c = sq();
+    const gate = c.gate;
+    const fail = c.failWhen;
+    let armed = true;
+    let readArmed = false;
+    c.gate = (n, sql) => {
+      if (armed && /^\s*COMMIT/i.test(sql)) {
+        armed = false;
+        c.failAfter = n;
+        readArmed = andRead;
+      }
+      return gate?.(n, sql);
+    };
+    c.failWhen = (n, sql) => {
+      if (readArmed && READ.test(sql)) {
+        readArmed = false;
+        return true;
+      }
+      return !!fail?.(n, sql);
+    };
+  }
+
+  it('a rescue whose commit lands but reports failure is read back as saved, and Empty Bin does not send it (High 1)', async () => {
+    mockF.files['marks.json'] = MAIN1;
+    await boot();
+    commitThenFail();
+    expect(await s.rescue('A')).toBe(true);
+    expect(disk().kept).toEqual(['A']);
+    expect(st().kept.has('A')).toBe(true);
+    expect(await s.emptyBin()).toBe(0);
+    expect(mockF.sent.flat()).toEqual([]);
+  });
+
+  it('the same with the read back failing too: the next change takes the rescue in, never undoes it, and Empty Bin sends only the new Toss (High 1)', async () => {
+    mockF.files['marks.json'] = MAIN1;
+    await boot();
+    commitThenFail(true);
+    expect(await s.rescue('A')).toBe(false); // not known to be saved: not shown yet
+    expect(disk().kept).toEqual(['A']); // but it landed
+    await toss('B');
+    expect(st().kept.has('A')).toBe(true);
+    expect(disk()).toMatchObject({ kept: ['A'], tossed: ['B'] });
+    expect(await s.emptyBin()).toBe(1);
+    expect(mockF.sent.flat()).toEqual(['B']);
+  });
+
+  it('the same, with Empty Bin straight after: the rescued photo is not sent (High 1)', async () => {
+    mockF.files['marks.json'] = MAIN1;
+    await boot();
+    commitThenFail(true);
+    await s.rescue('A');
+    expect(await s.emptyBin()).toBe(0);
+    expect(mockF.sent.flat()).toEqual([]);
+    expect(st().kept.has('A')).toBe(true);
+    expect(s.binIds()).toEqual([]);
+  });
+
+  it('an Empty Bin whose claim lands but reports failure sends nothing and leaves nothing frozen or held (High 1)', async () => {
+    mockF.files['marks.json'] = MAIN1;
+    await boot();
+    commitThenFail(true);
+    expect(await s.emptyBin()).toBe('failed');
+    expect(mockF.sent.flat()).toEqual([]);
+    expect(disk().pending).toEqual([]);
+    await restart();
+    expect(st().held.has('A')).toBe(false);
+    expect(await s.emptyBin()).toBe(1);
+    expect(mockF.sent.flat()).toEqual(['A']);
+  });
+
+  it.each(['[]', '[""]', '[1]', '["A", ""]'])('a hold note %s is damaged: every Toss is held (High 2, the read-9 inputs)', async note => {
+    mockF.files['marks.json'] = JSON.stringify({ v: 1, kept: [], tossed: ['A', 'B'], deleted: 0 });
+    mockF.files['marks.hold.json'] = note;
+    await boot();
+    expect([...st().held].sort()).toEqual(['A', 'B']);
+    expect(await s.emptyBin()).toBe(0);
+    expect(mockF.sent.flat()).toEqual([]);
+  });
+
+  it('a photo 1.1.0 holds under two names is one photo, and its Keep wins (High 2)', async () => {
+    mockF.listId = id => (id.startsWith('ph://') ? id : `ph://${id}`);
+    mockF.items = new Set(['ph://A', 'ph://B', 'ph://C']);
+    mockF.files['marks.json'] = JSON.stringify({ v: 1, kept: ['A'], tossed: ['ph://A', 'B'], deleted: 0 });
+    mockF.files['marks.hold.json'] = '["ph://B"]';
+    await boot();
+    expect(disk()).toMatchObject({ kept: ['ph://A'], tossed: ['ph://B'], held: ['ph://B'] });
+    expect(await s.emptyBin()).toBe(0);
+    expect(mockF.sent.flat()).toEqual([]);
+  });
+
+  it("a Toss in a whole main file of a photo its older copy keeps is held (High 3)", async () => {
+    mockF.files['marks.json'] = MAIN1;
+    mockF.files['marks.json.old'] = JSON.stringify({ v: 1, kept: ['A'], tossed: [], deleted: 0 });
+    await boot();
+    expect(s.binIds()).toEqual(['A']);
+    expect(st().held.has('A')).toBe(true);
+    expect(await s.emptyBin()).toBe(0);
+    expect(mockF.sent.flat()).toEqual([]);
+  });
+
+  it('a main file repaired around a damaged Keep gets that Keep back from its older copy (Medium 2)', async () => {
+    mockF.files['marks.json'] = JSON.stringify({ v: 1, kept: [null], tossed: ['B'], deleted: 0 });
+    mockF.files['marks.json.old'] = JSON.stringify({ v: 1, kept: ['A'], tossed: [], deleted: 0 });
+    await boot();
+    expect(st().kept.has('A')).toBe(true);
+    expect(st().held.has('B')).toBe(true);
+    await restart(); // the files go now: the Keep is in the database
+    expect(mockF.files['marks.json']).toBeUndefined();
+    expect(st().kept.has('A')).toBe(true);
+  });
+
+  it('a repair gives no fresh free swipes: a damaged Keep beside a count of 99, or an unreadable main alone (Medium 3)', async () => {
+    mockF.files['marks.json'] = JSON.stringify({ v: 1, kept: [null], tossed: [], deleted: 0, quota: { day: '2026-11-25', used: 99 } });
+    await boot();
+    expect(s.freeLeft(new Date(T0))).toBe(0);
+    fresh = true;
+    mockF.files = { 'marks.json': '{"v":1,"kept":' };
+    await boot();
+    expect(s.freeLeft(new Date(T0))).toBe(0);
+  });
+
+  it('a keychain that could not be read is never written lower, and Try again reads it (Medium 4)', async () => {
+    await boot();
+    expect(await s.decide('A', 'toss', false)).toBeTruthy(); // a free swipe: the database counts 1
+    await settle();
+    mockF.files['secret:quota'] = JSON.stringify({ day: '2026-11-25', used: 99 });
+    mockF.keychainReadsFail = true;
+    await restart();
+    expect(await s.decide('B', 'toss', false)).toBeTruthy();
+    await settle();
+    expect(JSON.parse(mockF.files['secret:quota']).used).toBe(99);
+    mockF.keychainReadsFail = false;
+    await s.retrySave();
+    await settle();
+    expect(JSON.parse(mockF.files['secret:quota']).used).toBe(99);
+  });
+
+  it("the import's notice survives a kill before it was seen, and goes once dismissed (Medium 6)", async () => {
+    mockF.files['marks.json'] = '{"v":1,"kept":';
+    await boot();
+    expect(st().marksNotice).toBe('unreadable');
+    await restart();
+    expect(st().marksNotice).toBe('unreadable');
+    s.dismissMarksNotice();
+    await settle();
+    await restart();
+    expect(st().marksNotice).toBe(null);
+  });
+
+  it('1.1.0 files that changed after the import are imported again on top, their new Tosses held (High 3)', async () => {
+    mockF.files['marks.json'] = MAIN1;
+    await boot();
+    expect(disk().import).toBe('done');
+    mockF.files['marks.json'] = JSON.stringify({ v: 1, kept: [], tossed: ['A', 'B'], deleted: 0 });
+    await restart();
+    expect(mockF.files['marks.json']).toBeDefined(); // kept until a launch finds them unchanged
+    expect(st().held.has('B')).toBe(true);
+    expect(st().held.has('A')).toBe(false);
+    await restart();
+    expect(mockF.files['marks.json']).toBeUndefined();
+    expect(disk().import).toBe('clean');
+    expect(await s.emptyBin()).toBe(1);
+    expect(mockF.sent.flat()).toEqual(['A']);
   });
 });
