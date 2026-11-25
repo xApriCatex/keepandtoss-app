@@ -64,6 +64,7 @@ it('impossible by design: an index locked on its own. A damaged 1.1.0 index at t
   mockNative.status = 'hot';
   await scanner.scan();
   await new Promise(r => setTimeout(r, 0));
+  console.log([...store.getState().hidden.keys()], scanner.getScan().status, store.getState().tossed);
   expect(store.getState().hidden.has('F1')).toBe(true);
   expect(must().hidden).toEqual(['F1']);
   expect(must().tossed).toEqual(['F1']);
