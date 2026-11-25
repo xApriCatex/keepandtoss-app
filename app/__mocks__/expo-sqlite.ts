@@ -47,11 +47,11 @@ export type Ctl = {
 };
 
 const g = globalThis as { __sqlite?: Ctl; __sqljs?: SqlJs };
-// sql-asm: pure JavaScript, no WebAssembly file to fetch.
+// sql-wasm-inline: one file, the WebAssembly embedded (nothing to fetch).
 let SQL: SqlJs | null = g.__sqljs ?? null;
 const ready: Promise<void> = SQL
   ? Promise.resolve()
-  : (require('sql.js/dist/sql-asm.js') as () => Promise<SqlJs>)().then(s => {
+  : (require('sql.js/dist/sql-wasm-inline.js') as () => Promise<SqlJs>)().then(s => {
       SQL = g.__sqljs = s;
     });
 const engine = (): SqlJs => {

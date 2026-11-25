@@ -39,12 +39,13 @@ export interface Repo {
    *  never "nothing saved". */
   load(now: number): Promise<Loaded>;
   /** Writes the change from `from` (what the database holds) to `to` in one transaction. Throws if it did not commit;
-   *  then nothing of it did. `src`: what made the change, kept with each decision. */
-  save(from: Snap, to: Snap, now: number, src: string): Promise<void>;
+   *  then nothing of it did. `src`: what made the change, kept with each decision. `from` null: not known for sure (a
+   *  write before this one threw, and might yet have committed), so the transaction reads it first. */
+  save(from: Snap | null, to: Snap, now: number, src: string): Promise<void>;
   /** The deletion gate. In one transaction: saves `from` -> `to`, then of `ids` takes the ones the database holds as
    *  Tosses, not held and not already out with Photos, records them as pending (frozen) and returns them. Nothing else
    *  is ever handed to Photos. */
-  claim(from: Snap, to: Snap, ids: readonly string[], now: number): Promise<string[]>;
+  claim(from: Snap | null, to: Snap, ids: readonly string[], now: number): Promise<string[]>;
 }
 
 /** The same contents (what a transaction would write is nothing). */
@@ -456,12 +457,12 @@ function sqlRepo(open: () => Promise<SqlDb>): Repo {
     },
     async save(from, to, now, src) {
       const d = await conn();
-      await d.tx(t => apply(t, from, to, now, src));
+      await d.tx(async t => apply(t, from ?? (await read(t)), to, now, src));
     },
     async claim(from, to, ids, now) {
       const d = await conn();
       return d.tx(async t => {
-        await apply(t, from, to, now, 'save');
+        await apply(t, from ?? (await read(t)), to, now, 'save');
         const want = [...new Set(ids)].filter(id => !to.pending.has(id));
         for (const c of chunks(want))
           await t.run(
@@ -527,7 +528,7 @@ function webRepo(): Repo {
       return { snap, notice };
     },
     async save(from, to) {
-      if (from.aside && !to.aside) await disk.removeText(WEB_ASIDE);
+      if ((from?.aside ?? true) && !to.aside) await disk.removeText(WEB_ASIDE);
       await disk.writeText(WEB_FILE, webText(to));
     },
     async claim(_from, to, ids) {
