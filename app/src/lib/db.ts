@@ -38,14 +38,66 @@ export interface Repo {
    *  unanswered by a kill into holds, and reads it all. Throws when it cannot be opened or read (the phone locked):
    *  never "nothing saved". */
   load(now: number): Promise<Loaded>;
-  /** Writes the change from `from` (what the database holds) to `to` in one transaction. Throws if it did not commit;
-   *  then nothing of it did. `src`: what made the change, kept with each decision. `from` null: not known for sure (a
-   *  write before this one threw, and might yet have committed), so the transaction reads it first. */
-  save(from: Snap | null, to: Snap, now: number, src: string): Promise<void>;
-  /** The deletion gate. In one transaction: saves `from` -> `to`, then of `ids` takes the ones the database holds as
-   *  Tosses, not held and not already out with Photos, records them as pending (frozen) and returns them. Nothing else
-   *  is ever handed to Photos. */
-  claim(from: Snap | null, to: Snap, ids: readonly string[], now: number): Promise<string[]>;
+  /** What the database holds now, read in a transaction of its own. Throws when it cannot be read. */
+  read(): Promise<Snap>;
+  /** Writes the change from `base` (what the database held at its last known commit) to `to` in one transaction, and
+   *  returns what it holds after. Throws if it did not answer "committed" (it may have committed all the same: iOS can
+   *  fail a transaction after its COMMIT, so the caller reads it again). `src`: what made the change, kept with each
+   *  decision. `check`: a write before this one threw and could not be read back, so the transaction reads what is
+   *  there first and writes only what the caller changed since `base` (merge): a change that did land is never undone
+   *  by an older screen. */
+  save(base: Snap, to: Snap, now: number, src: string, check: boolean): Promise<Snap>;
+  /** The deletion gate. In one transaction: saves `base` -> `to`, then of `ids` takes the ones the database holds as
+   *  Tosses, not held and not already out with Photos, records them as pending (frozen) and returns them: only the ones
+   *  this call recorded. Nothing else is ever handed to Photos. */
+  claim(base: Snap, to: Snap, ids: readonly string[], now: number): Promise<string[]>;
+  /** The 1.1.0 import's notice has been seen: it is not shown again. Best effort. */
+  seen(): Promise<void>;
+}
+
+/** The three-way merge after an unsure write (Codex SQLite read 1, High 1): what the database holds (`cur`) with the
+ *  caller's own changes since `base` on top. A photo the caller did not change keeps what the database holds, so a
+ *  choice that committed while it was reported as failed stands; a photo out with Photos keeps its decision. A photo's
+ *  rows out with Photos that the caller never handed over are freed (never sent). The deleted total and the day's count
+ *  only go up. */
+export function merge(base: Snap, to: Snap, cur: Snap, now: Date): Snap {
+  const pending = new Set([...to.pending].filter(id => cur.pending.has(id)));
+  const kindOf = (s: Snap) => {
+    const m = new Map<string, 'keep' | 'toss'>();
+    for (const id of s.kept) m.set(id, 'keep');
+    for (const id of s.tossed) if (!m.has(id)) m.set(id, 'toss');
+    return m;
+  };
+  const kb = kindOf(base);
+  const kt = kindOf(to);
+  const kc = kindOf(cur);
+  const kind = new Map<string, 'keep' | 'toss'>();
+  for (const id of new Set([...kb.keys(), ...kt.keys(), ...kc.keys()])) {
+    const k = pending.has(id) ? kc.get(id) : kt.get(id) !== kb.get(id) ? kt.get(id) : kc.get(id);
+    if (k) kind.set(id, k);
+  }
+  const tossed = [...new Set([...cur.tossed, ...to.tossed])].filter(id => kind.get(id) === 'toss');
+  const tset = new Set(tossed);
+  const pick = (b: boolean, t: boolean, c: boolean) => (t !== b ? t : c);
+  const held = new Set(
+    [...new Set([...base.held, ...to.held, ...cur.held])].filter(id => tset.has(id) && pick(base.held.has(id), to.held.has(id), cur.held.has(id))),
+  );
+  const frames = new Map<string, Item>();
+  for (const id of new Set([...base.frames.keys(), ...to.frames.keys(), ...cur.frames.keys()])) {
+    const changed = itemText(to.frames.get(id)) !== itemText(base.frames.get(id));
+    const i = changed ? to.frames.get(id) : cur.frames.get(id);
+    if (i) frames.set(id, i);
+  }
+  return {
+    kept: new Set([...kind].filter(([, k]) => k === 'keep').map(([id]) => id)),
+    tossed,
+    held,
+    deleted: Math.max(to.deleted, cur.deleted),
+    quota: qText(to.quota) !== qText(base.quota) ? quota.atLeast(cur.quota, to.quota, now) : cur.quota,
+    frames,
+    pending,
+    aside: to.aside !== base.aside ? to.aside : cur.aside,
+  };
 }
 
 /** The same contents (what a transaction would write is nothing). */
@@ -85,7 +137,7 @@ CREATE TABLE decision (
 CREATE TABLE hold (id TEXT PRIMARY KEY NOT NULL, why TEXT NOT NULL, at INTEGER NOT NULL);
 CREATE TABLE charge (day TEXT PRIMARY KEY NOT NULL, used INTEGER NOT NULL CHECK (used >= 0));
 CREATE TABLE tally (name TEXT PRIMARY KEY NOT NULL, n INTEGER NOT NULL CHECK (n >= 0));
-CREATE TABLE pending (id TEXT PRIMARY KEY NOT NULL, at INTEGER NOT NULL);
+CREATE TABLE pending (id TEXT PRIMARY KEY NOT NULL, at INTEGER NOT NULL, run TEXT NOT NULL);
 CREATE TABLE frame (id TEXT PRIMARY KEY NOT NULL, item TEXT NOT NULL);
 CREATE TABLE meta (k TEXT PRIMARY KEY NOT NULL, v TEXT NOT NULL);
 CREATE TRIGGER hold_is_toss BEFORE INSERT ON hold
@@ -240,6 +292,20 @@ function readQuota(meta: Map<string, string>, charges: { day: string; used: numb
 }
 
 // ---- the one-time import of 1.1.0's files ----
+/** A short fingerprint of the 1.1.0 files as read (FNV-1a): kept with the import, so their removal waits if they are
+ *  not the files that were imported (Codex SQLite read 1, High 3). */
+export function oldSum(f: OldFiles): string {
+  let h = 0x811c9dc5;
+  for (const n of Object.keys(f).sort()) {
+    const v = f[n];
+    const s = `${n}\u0000${v === null || v === undefined ? '\u0001' : v}\u0000`;
+    for (let i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 0x01000193) >>> 0;
+    }
+  }
+  return h.toString(16);
+}
 // 1.1.0 kept the choices in marks.json (with a ".old" copy a save left beside it), the burst frame index in
 // hidden.json, a note of Tosses at risk after a failed save in marks.hold.json, damaged files' bytes in
 // marks.unreadable.json, and a note that Start over still owed their removal in marks.forget-owed.
@@ -279,8 +345,11 @@ export type Imported = {
  *  empty or damaged, may be older than the person's last choices, so their Keeps stand and every Toss is held (in the
  *  Bin, never sent until tossed again there) and today counts as used up. A hold note holds the Tosses it names (all
  *  of them if it is damaged). Damaged bytes are kept aside, unless Start over owed their removal. Pure: the files are
- *  read by the caller, `f[name]` null when the file is not there. */
-export function importOld(f: OldFiles, now: Date): Imported {
+ *  read by the caller, `f[name]` null when the file is not there. `name`: the photo list's name for an id (1.1.0 may
+ *  hold one photo under two names, its bare id and "ph://" one: they become one, a Keep under either winning, a hold
+ *  under either kept; Codex SQLite read 1, High 2). The ".old" copy is read beside a good main file too: a Toss of a
+ *  photo it keeps is held, and beside a repaired main file its Keeps the main file lost come back (read 1, High 3). */
+export function importOld(f: OldFiles, now: Date, name: (id: string) => string = id => id): Imported {
   const out: Imported = { kept: [], tossed: [], held: new Set(), deleted: 0, quota: null, frames: [], aside: null, notice: null, from: 'none' };
   const today = quota.dayOf(now);
   const usedUp: quota.Quota = { day: today, used: quota.FREE_PER_DAY, floor: today };
@@ -308,12 +377,12 @@ export function importOld(f: OldFiles, now: Date): Imported {
       }
     }
   }
+  const bk = backup ? parseMarks(backup) : null;
   if (!found && backup) {
-    const b = parseMarks(backup);
-    if (b) {
-      found = b;
+    if (bk) {
+      found = bk;
       out.from = 'backup';
-      if (b.dropped) bad.push(backup);
+      if (bk.dropped) bad.push(backup);
       out.notice = bad.length || mainBad ? 'repaired' : out.notice;
     } else {
       if (!bad.includes(backup)) bad.push(backup);
@@ -321,26 +390,42 @@ export function importOld(f: OldFiles, now: Date): Imported {
     }
   }
   if (found) {
-    out.kept = [...found.marks.kept];
-    out.tossed = [...found.marks.tossed];
-    out.deleted = found.marks.deleted;
-    out.frames = found.frames ?? [];
+    const kept = new Set([...found.marks.kept].map(name));
+    const tossed = [...new Set(found.marks.tossed.map(name))].filter(id => !kept.has(id));
+    const held = new Set<string>();
     const all = out.from === 'backup' || out.from === 'repaired';
-    if (all) for (const id of out.tossed) out.held.add(id);
-    for (const id of found.held ?? []) out.held.add(id);
-    // The note a failed save left: these Tosses may have been rescued since, in a save that never landed.
+    if (all) for (const id of tossed) held.add(id);
+    for (const id of found.held ?? []) held.add(name(id));
+    // The note a failed save left: these Tosses may have been rescued since, in a save that never landed. 1.1.0 wrote
+    // it only with Tosses in it, so an empty one, or one with an entry that is not a photo id, is damaged: all held.
     const note = f['marks.hold.json'] ?? null;
     if (note !== null) {
       let ids: Set<string> | null = null;
       try {
         const v = JSON.parse(note) as unknown;
-        if (Array.isArray(v) && v.every(x => typeof x === 'string')) ids = new Set(v as string[]);
+        if (Array.isArray(v) && v.length && v.every(x => typeof x === 'string' && x.length > 0)) ids = new Set((v as string[]).map(name));
       } catch {}
-      for (const id of out.tossed) if (!ids || ids.has(id)) out.held.add(id);
+      for (const id of tossed) if (!ids || ids.has(id)) held.add(id);
     }
-    const damagedCount = found.quotaDamaged || out.from === 'backup';
-    out.quota = damagedCount ? quota.atLeast(found.quota ?? null, usedUp, now) : (found.quota ?? null);
-  }
+    // The older copy beside a main file that was read: a photo it keeps is never sent on the main file's word alone.
+    if (bk && found !== bk) {
+      const tset = new Set(tossed);
+      for (const k of bk.marks.kept) {
+        const id = name(k);
+        if (tset.has(id)) held.add(id);
+        else if (out.from === 'repaired' && !kept.has(id)) kept.add(id);
+      }
+    }
+    const tossedNow = tossed.filter(id => !kept.has(id));
+    out.kept = [...kept];
+    out.tossed = tossedNow;
+    out.held = new Set(tossedNow.filter(id => held.has(id)));
+    out.deleted = found.marks.deleted;
+    out.frames = found.frames ?? [];
+    // Anything damaged, repaired or from the older copy: today counts as used up (a repair is no fresh allowance).
+    const doubt = out.from !== 'main' || out.notice !== null || !!found.quotaDamaged;
+    out.quota = doubt ? quota.atLeast(found.quota ?? null, usedUp, now) : (found.quota ?? null);
+  } else if (out.notice !== null) out.quota = usedUp;
   // The burst frame index: frames saved with the marks win (the newer write); a damaged index adds none of its own,
   // and its bytes are kept aside (an index with a damaged row too, after its good rows are read). Its frames' choices
   // stand: they show again once a scan lists the frames.
@@ -406,21 +491,29 @@ function fileCall<T>(f: () => Promise<T>): Promise<T> {
 }
 const anyOld = (f: OldFiles) => Object.values(f).some(v => v !== null && v !== undefined);
 
-async function writeImport(t: Sql, r: Imported, now: number) {
-  let ord = 1;
+/** Writes an import. `again`: the files changed after they were imported (nothing in this app writes them, so this is
+ *  a guard): what they keep is kept, unless Photos is deleting it now, and a Toss new to the database comes in held. */
+async function writeImport(t: Sql, r: Imported, now: number, again = false) {
+  const [{ top }] = await t.all<{ top: number | null }>('SELECT MAX(ord) AS top FROM decision');
+  let ord = (top ?? 0) + 1;
   const src = `import:${r.from}`;
   const kept = new Set(r.kept);
   for (const id of r.kept)
-    await t.run('INSERT INTO decision (id, kind, at, src, ord) VALUES (?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING', [id, 'keep', now, src, ord++]);
+    await t.run(
+      `INSERT INTO decision (id, kind, at, src, ord) VALUES (?, 'keep', ?, ?, ?) ON CONFLICT (id) DO UPDATE SET kind = 'keep', at = excluded.at, src = excluded.src
+       WHERE decision.kind = 'toss' AND NOT EXISTS (SELECT 1 FROM pending p WHERE p.id = excluded.id)`,
+      [id, now, src, ord++],
+    );
   for (const id of r.tossed) {
     if (kept.has(id)) continue;
-    await t.run('INSERT INTO decision (id, kind, at, src, ord) VALUES (?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING', [id, 'toss', now, src, ord++]);
-    if (r.held.has(id)) await t.run('INSERT INTO hold (id, why, at) VALUES (?, ?, ?) ON CONFLICT (id) DO NOTHING', [id, src, now]);
+    const n = await t.run("INSERT INTO decision (id, kind, at, src, ord) VALUES (?, 'toss', ?, ?, ?) ON CONFLICT (id) DO NOTHING", [id, now, src, ord++]);
+    if (r.held.has(id) || (again && n > 0)) await t.run('INSERT INTO hold (id, why, at) VALUES (?, ?, ?) ON CONFLICT (id) DO NOTHING', [id, src, now]);
   }
-  if (r.deleted) await t.run("INSERT INTO tally (name, n) VALUES ('deleted', ?) ON CONFLICT (name) DO UPDATE SET n = excluded.n", [r.deleted]);
-  if (r.quota) await writeQuota(t, r.quota);
   for (const i of r.frames)
     await t.run('INSERT INTO frame (id, item) VALUES (?, ?) ON CONFLICT (id) DO NOTHING', [i.id, JSON.stringify(i)]);
+  if (again) return;
+  if (r.deleted) await t.run("INSERT INTO tally (name, n) VALUES ('deleted', ?) ON CONFLICT (name) DO UPDATE SET n = excluded.n", [r.deleted]);
+  if (r.quota) await writeQuota(t, r.quota);
   if (r.aside !== null) await t.run("INSERT INTO meta (k, v) VALUES ('aside', ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v", [r.aside]);
   if (r.notice) await t.run("INSERT INTO meta (k, v) VALUES ('import.notice', ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v", [r.notice]);
 }
@@ -440,41 +533,61 @@ async function removeOld(): Promise<boolean> {
 }
 
 // ---- the phone: SQLite ----
-function sqlRepo(open: () => Promise<SqlDb>): Repo {
+const metaOf = async (t: Sql, k: string) => (await t.all<{ v: string }>('SELECT v FROM meta WHERE k = ?', [k]))[0]?.v ?? null;
+
+function sqlRepo(open: () => Promise<SqlDb>, name: (id: string) => string): Repo {
   let db: SqlDb | null = null;
   const conn = async () => (db ??= await open());
+  // This run of the app. A photo it hands to Photos is marked with it, so only rows a kill left from an earlier run
+  // turn into holds at start-up: never one this run is deleting now, even if an abandoned read commits late (Codex
+  // SQLite read 1).
+  const run = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
   return {
     async load(now) {
       try {
         const d = await conn();
         // Import state, read before the files so a launch after the import never reads them again.
-        const state = await d.tx(async t => {
+        const [state, sum] = await d.tx(async t => {
           await migrate(t);
-          return (await t.all<{ v: string }>("SELECT v FROM meta WHERE k = 'import'"))[0]?.v ?? null;
+          return [await metaOf(t, 'import'), await metaOf(t, 'import.sum')] as const;
         });
-        if (state === 'done' && (await removeOld()))
-          await d.tx(t => t.run("UPDATE meta SET v = 'clean' WHERE k = 'import' AND v = 'done'"));
+        if (state === 'done') {
+          // A later launch: the files go once they are the ones imported. Files that differ are imported again on top
+          // (their Keeps kept, their new Tosses held) and stay until a launch finds them unchanged.
+          const fresh = await readOld().catch(() => null); // unreadable now: tried again at the next launch
+          if (!fresh) {
+            // nothing to do yet
+          } else if (!anyOld(fresh)) await d.tx(t => t.run("UPDATE meta SET v = 'clean' WHERE k = 'import' AND v = 'done'"));
+          else if (sum !== null && oldSum(fresh) !== sum)
+            await d.tx(async t => {
+              if ((await metaOf(t, 'import')) !== 'done') return;
+              await writeImport(t, importOld(fresh, new Date(now), name), now, true);
+              await t.run("UPDATE meta SET v = ? WHERE k = 'import.sum'", [oldSum(fresh)]);
+            });
+          else if (await removeOld()) await d.tx(t => t.run("UPDATE meta SET v = 'clean' WHERE k = 'import' AND v = 'done'"));
+        }
         // The files are read first, outside the transaction (a read may wait on iOS); the transaction checks again that
         // no import has landed, so two launches, or a kill and a relaunch, never import twice.
         const old = state === null ? await readOld() : null;
         return await d.tx(async t => {
-          let notice: Notice = null;
-          const again = (await t.all<{ v: string }>("SELECT v FROM meta WHERE k = 'import'"))[0]?.v ?? null;
+          const again = await metaOf(t, 'import');
           if (again === null && old) {
-            const r = importOld(old, new Date(now));
+            const r = importOld(old, new Date(now), name);
             await writeImport(t, r, now);
-            notice = r.notice;
             // Marked done only in the transaction that wrote it all. With no 1.1.0 files there is nothing to remove.
             await t.run("INSERT INTO meta (k, v) VALUES ('import', ?)", [anyOld(old) ? 'done' : 'clean']);
+            if (anyOld(old)) await t.run("INSERT INTO meta (k, v) VALUES ('import.sum', ?)", [oldSum(old)]);
           }
-          // Deletes a kill left unanswered: Photos may or may not have deleted them. Each is held (never sent again
-          // until tossed again in the Bin) and unfrozen.
+          // Deletes a kill left unanswered (an earlier run's): Photos may or may not have deleted them. Each is held
+          // (never sent again until tossed again in the Bin) and unfrozen.
           await t.run(
-            "INSERT INTO hold (id, why, at) SELECT p.id, 'unanswered delete', ? FROM pending p JOIN decision d ON d.id = p.id AND d.kind = 'toss' WHERE true ON CONFLICT (id) DO NOTHING",
-            [now],
+            "INSERT INTO hold (id, why, at) SELECT p.id, 'unanswered delete', ? FROM pending p JOIN decision d ON d.id = p.id AND d.kind = 'toss' WHERE p.run <> ? ON CONFLICT (id) DO NOTHING",
+            [now, run],
           );
-          await t.run('DELETE FROM pending');
-          return { snap: await read(t), notice };
+          await t.run('DELETE FROM pending WHERE run <> ?', [run]);
+          // The import's notice stays until it is seen (a kill before it showed must not hide it).
+          const notice = (await metaOf(t, 'import.notice')) as Notice;
+          return { snap: await read(t), notice: notice === 'unreadable' || notice === 'repaired' ? notice : null };
         });
       } catch (e) {
         // The next load opens it afresh (the phone may be unlocked by then).
@@ -484,24 +597,42 @@ function sqlRepo(open: () => Promise<SqlDb>): Repo {
         throw e;
       }
     },
-    async save(from, to, now, src) {
+    async read() {
       const d = await conn();
-      await d.tx(async t => apply(t, from ?? (await read(t)), to, now, src));
+      return d.tx(t => read(t));
     },
-    async claim(from, to, ids, now) {
+    async save(base, to, now, src, check) {
       const d = await conn();
       return d.tx(async t => {
-        await apply(t, from ?? (await read(t)), to, now, 'save');
+        if (!check) {
+          await apply(t, base, to, now, src);
+          return to;
+        }
+        const cur = await read(t);
+        await apply(t, cur, merge(base, to, cur, new Date(now)), now, src);
+        return read(t);
+      });
+    },
+    async claim(base, to, ids, now) {
+      const d = await conn();
+      return d.tx(async t => {
+        await apply(t, base, to, now, 'save');
         const want = [...new Set(ids)].filter(id => !to.pending.has(id));
+        const before = new Set((await t.all<{ id: string }>('SELECT id FROM pending')).map(r => r.id));
         for (const c of chunks(want))
           await t.run(
-            `INSERT INTO pending (id, at) SELECT d.id, ? FROM decision d WHERE d.kind = 'toss' AND d.id IN (${marks(c.length)})
+            `INSERT INTO pending (id, at, run) SELECT d.id, ?, ? FROM decision d WHERE d.kind = 'toss' AND d.id IN (${marks(c.length)})
              AND NOT EXISTS (SELECT 1 FROM hold h WHERE h.id = d.id) AND NOT EXISTS (SELECT 1 FROM pending p WHERE p.id = d.id)`,
-            [now, ...c],
+            [now, run, ...c],
           );
+        // Only the rows this call recorded (Codex SQLite read 1, High 4): never a photo another caller is deleting.
         const out = new Set((await t.all<{ id: string }>('SELECT id FROM pending')).map(r => r.id));
-        return want.filter(id => out.has(id));
+        return want.filter(id => out.has(id) && !before.has(id));
       });
+    },
+    async seen() {
+      const d = await conn();
+      await d.tx(t => t.run("DELETE FROM meta WHERE k = 'import.notice'"));
     },
   };
 }
