@@ -7,6 +7,12 @@ const mockFail = { at: 0, step: 0 };
 const mockStep = () => { if (mockFail.at && ++mockFail.step === mockFail.at) throw new Error('disk full'); };
 jest.mock('expo-file-system', () => ({
   Paths: { document: 'doc' },
+  // The folder's own list (the re-read 6 of 2026-11-25): readText asks it before it calls a file "not there".
+  Directory: class {
+    list() {
+      return Object.keys(mockDisk).map(name => ({ name }));
+    }
+  },
   File: class {
     name: string;
     constructor(_dir: string, name: string) {

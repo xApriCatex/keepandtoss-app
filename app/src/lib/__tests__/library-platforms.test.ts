@@ -13,6 +13,8 @@ const mockAssetDelete = jest.fn();
 const mockListed: { id: string }[][] = [];
 /** Which listing (counted from 1) throws or never answers (the after-check of a delete, the re-read 5 of 2026-11-25). */
 const mockQuery = { calls: 0, failAt: 0, hangAt: 0 };
+/** Photos asked for one photo by its id (hidden ones included): the ones it still has (the re-read 6 of 2026-11-25). */
+const mockById = new Set<string>();
 jest.mock('expo-media-library', () => ({
   AssetField: { MEDIA_TYPE: 'mediaType', CREATION_TIME: 'creationTime' },
   MediaType: { IMAGE: 'image', VIDEO: 'video' },
@@ -33,9 +35,19 @@ jest.mock('expo-media-library', () => ({
     }
   },
   Asset: Object.assign(
-    function Asset(this: { uri: string }, uri: string) {
-      this.uri = uri;
-    },
+    Object.assign(
+      function Asset(this: { uri: string }, uri: string) {
+        this.uri = uri;
+      },
+      {
+        prototype: {
+          async getCreationTime(this: { uri: string }) {
+            if (!mockById.has(this.uri.replace('ph://', ''))) throw new Error(`Asset not found: ${this.uri}`);
+            return 1;
+          },
+        },
+      },
+    ),
     { delete: (a: { uri: string }[]) => mockAssetDelete(a.map(x => x.uri)) },
   ),
 }));
@@ -51,6 +63,7 @@ beforeEach(() => {
   mockAssetDelete.mockReset();
   mockListed.length = 0;
   Object.assign(mockQuery, { calls: 0, failAt: 0, hangAt: 0 });
+  mockById.clear();
 });
 
 describe('42v phone: Photos is asked through Smart Clear, burst frames included', () => {
@@ -93,6 +106,28 @@ describe('42v phone: Photos is asked through Smart Clear, burst frames included'
       const r = phone.deleteItems(['a', 'b']);
       await jest.advanceTimersByTimeAsync(31_000);
       expect(await r).toEqual([]);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('without Smart Clear, a photo only out of view after the delete keeps its Toss (re-read 6 2026-11-25, Medium; failed on e1c9436)', async () => {
+    mockSmart.on = false;
+    mockAssetDelete.mockResolvedValue(undefined);
+    mockListed.push([{ id: 'a' }, { id: 'b' }], []); // b drops out of the listing too, but Photos still has it
+    mockById.add('b');
+    expect(await phone.deleteItems(['a', 'b'])).toEqual(['a']);
+  });
+
+  it('without Smart Clear, a first listing that never answers gives up as failed, nothing sent (re-read 6 2026-11-25, Medium; failed on e1c9436)', async () => {
+    mockSmart.on = false;
+    jest.useFakeTimers();
+    try {
+      mockQuery.hangAt = 1;
+      const r = phone.deleteItems(['a']);
+      await jest.advanceTimersByTimeAsync(31_000);
+      expect(await r).toBe('failed');
+      expect(mockAssetDelete).not.toHaveBeenCalled();
     } finally {
       jest.useRealTimers();
     }

@@ -272,8 +272,10 @@ function save() {
       }
       if (failed) {
         dispatch(m => C.setSaveFailed(m, true));
-        // Try again tapped while this pass was writing: it gets its own pass, never swallowed by this failure.
-        if (retries !== seen) {
+        // Try again tapped while this pass was writing, or a change made meanwhile (the re-read 6 of 2026-11-25: a
+        // rescue made during a failed write was left unsaved until the next change): it gets its own pass, never
+        // swallowed by this failure. Each extra pass needs a new change or tap, so this never spins on its own.
+        if (retries !== seen || pending) {
           pending = true;
           continue;
         }
@@ -456,10 +458,17 @@ async function readMarks(): Promise<boolean> {
       continue;
     }
     if (!raw) continue;
-    const m = parseMarks(raw);
+    const read = parseMarks(raw);
+    // The copy beside a damaged main file is older than it (the re-read 6 of 2026-11-25): a photo tossed there may have
+    // been rescued in the main file since, and putting it back in the Bin could delete a kept photo. Its Keeps stand;
+    // its Tosses are kept aside with the damaged bytes, not put back in the Bin, and today counts as used up (its
+    // count may be behind the main file's too).
+    const stale = !!read && name !== MARKS_FILE && mainBad;
+    const m: typeof read =
+      read && stale ? { ...read, marks: { ...read.marks, tossed: [] }, quotaDamaged: true } : read;
     if (m) {
       found = m;
-      if (m.dropped) {
+      if (m.dropped || (stale && read!.marks.tossed.length)) {
         unreadable = addCopy(unreadable, raw);
         notice = 'repaired';
       } else if (unreadable.length || mainBad) notice = 'repaired';

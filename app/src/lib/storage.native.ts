@@ -1,5 +1,5 @@
 // On the phone: marks live in a file in the app's own documents folder; the daily count lives in the keychain.
-import { File, Paths } from 'expo-file-system';
+import { Directory, File, Paths } from 'expo-file-system';
 import * as SecureStore from 'expo-secure-store';
 
 /** The main file, or the previous copy if the app was stopped between the two steps of a save. Null only when
@@ -10,6 +10,16 @@ export async function readText(name: string): Promise<string | null> {
     const f = new File(Paths.document, n);
     if (f.exists) return await f.text();
   }
+  // "Not there" can also mean "there but out of reach just now" (the re-read 6 of 2026-11-25: iOS's existence check
+  // answers no for a file it cannot get at). The folder's own list settles it: a file it names, or a list that cannot
+  // be read, is never taken for "nothing saved", which the next save would write over in full.
+  let names: string[];
+  try {
+    names = new Directory(Paths.document).list().map(e => e.name);
+  } catch {
+    throw new Error(`${name}: the folder cannot be listed`);
+  }
+  if (names.includes(name) || names.includes(`${name}.old`)) throw new Error(`${name}: there but out of reach`);
   return null;
 }
 
@@ -104,8 +114,10 @@ async function writeNow(name: string, text: string, live: () => boolean, tmpName
   } finally {
     // A temporary file of its own that was never swapped in is not left behind. Looked up by its name again: a move
     // points the File object at the main file.
+    // An abandoned job removes its ordinary one too (the re-read 6 of 2026-11-25: it kept the old choices after Start
+    // over); no newer job uses that name while this one is still out.
     const left = new File(Paths.document, tmpName);
-    if (tmpName !== `${name}.tmp` && left.exists) left.delete();
+    if ((tmpName !== `${name}.tmp` || !live()) && left.exists) left.delete();
   }
 }
 

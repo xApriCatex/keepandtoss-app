@@ -2,7 +2,15 @@
 // Codex QA sweep 2026-11-24, C3 and M1: the phone's keychain wrapper reports a failed write instead of hiding it,
 // so the daily count and the Unlimited cache are retried (rules 40q, 41d).
 const mockKeychain = { refuse: false, readFails: 0, reads: 0, saved: {} as Record<string, string> };
-jest.mock('expo-file-system', () => ({ Paths: { document: 'doc' }, File: class {} }));
+jest.mock('expo-file-system', () => ({
+  Paths: { document: 'doc' },
+  File: class {},
+  Directory: class {
+    list() {
+      return [];
+    }
+  },
+}));
 jest.mock('expo-secure-store', () => ({
   setItemAsync: async (k: string, v: string) => {
     if (mockKeychain.refuse) throw new Error('errSecInteractionNotAllowed');

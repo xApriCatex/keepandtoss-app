@@ -4,15 +4,24 @@
 // they touch a newer job's file. Failed on 0b7ec3c.
 const mockDisk: Record<string, string> = {};
 const mockHang: { release: (() => void) | null } = { release: null };
+/** Files there but out of reach: iOS's existence check answers no for them (the re-read 6 of 2026-11-25). */
+const mockOutOfReach = new Set<string>();
+const mockList = { fails: false };
 jest.mock('expo-file-system', () => ({
   Paths: { document: 'doc' },
+  Directory: class {
+    list() {
+      if (mockList.fails) throw new Error('folder busy');
+      return Object.keys(mockDisk).map(name => ({ name }));
+    }
+  },
   File: class {
     p: string;
     constructor(_dir: string, name: string) {
       this.p = name;
     }
     get exists() {
-      return this.p in mockDisk;
+      return this.p in mockDisk && !mockOutOfReach.has(this.p);
     }
     create() {
       mockDisk[this.p] = '';
@@ -48,7 +57,12 @@ const flush = async () => {
   for (let i = 0; i < 20; i++) await Promise.resolve();
 };
 
-beforeEach(() => jest.useFakeTimers());
+beforeEach(() => {
+  jest.useFakeTimers();
+  for (const k of Object.keys(mockDisk)) delete mockDisk[k];
+  mockOutOfReach.clear();
+  mockList.fails = false;
+});
 afterEach(() => jest.useRealTimers());
 
 it('a write that never answers is given up on, the next write of the file goes ahead, and the late one changes nothing', async () => {
@@ -80,4 +94,36 @@ it('a write that never answers is given up on, the next write of the file goes a
   await writeText('marks.json', 'latest');
   expect(await readText('marks.json')).toBe('latest');
   expect(Object.keys(mockDisk).filter(k => k !== 'marks.json' && k !== 'marks.json.tmp')).toEqual([]);
+});
+
+describe('re-read 6 2026-11-25 (each failed on e1c9436)', () => {
+  it('a file there but out of reach is never read as "nothing saved", so no save writes over it (High 2)', async () => {
+    mockDisk['marks.json'] = '{"v":1,"kept":["A"],"tossed":["B"]}';
+    mockOutOfReach.add('marks.json');
+    await expect(readText('marks.json')).rejects.toThrow();
+    mockOutOfReach.add('marks.json.old');
+    mockDisk['marks.json.old'] = 'older';
+    delete mockDisk['marks.json'];
+    await expect(readText('marks.json')).rejects.toThrow();
+    // A folder that cannot be listed proves nothing either.
+    delete mockDisk['marks.json.old'];
+    mockList.fails = true;
+    await expect(readText('marks.json')).rejects.toThrow();
+    // Truly not there: nothing saved yet.
+    mockList.fails = false;
+    expect(await readText('marks.json')).toBeNull();
+  });
+
+  it('an abandoned write that answers late leaves no temporary file with its old text (Low)', async () => {
+    mockDisk['marks.json'] = 'saved';
+    const hung = writeText('marks.json', 'HANG').catch(() => {});
+    await jest.advanceTimersByTimeAsync(9000);
+    await hung;
+    await writeText('marks.json', 'reset');
+    mockHang.release?.();
+    await flush();
+    await jest.advanceTimersByTimeAsync(100);
+    expect(mockDisk['marks.json']).toBe('reset');
+    expect(Object.keys(mockDisk)).toEqual(['marks.json']);
+  });
 });

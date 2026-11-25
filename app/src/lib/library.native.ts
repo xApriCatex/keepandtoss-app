@@ -126,7 +126,8 @@ export async function deleteItems(ids: string[]): Promise<DeleteResult> {
   // 2026-11-25: reporting the whole list as deleted dropped the choice of a photo it skipped). Only what was listed
   // before and is no longer listed after counts as deleted.
   try {
-    const before = new Set((await loadItems()).map(i => i.id));
+    // Timed too (the re-read 6 of 2026-11-25): a listing that never answers left the Bin frozen before any prompt.
+    const before = new Set((await within(loadItems(), AFTER_MS)).map(i => i.id));
     const present = ids.filter(id => before.has(id));
     if (!present.length) return [];
     await Asset.delete(present.map(id => new Asset(imageUri(id))));
@@ -136,7 +137,20 @@ export async function deleteItems(ids: string[]): Promise<DeleteResult> {
       l => new Set(l.map(i => i.id)),
       () => null,
     );
-    return after ? present.filter(id => !after.has(id)) : [];
+    if (!after) return [];
+    // A photo missing from the listing may only be out of view (hidden, or out of a Limited choice) and not deleted
+    // (the re-read 6 of 2026-11-25): each is asked for by its id (hidden ones included), and only one Photos answers
+    // "Asset not found" for counts as deleted. Any other answer, or none, counts as still there: its Toss is kept.
+    const missing = present.filter(id => !after.has(id));
+    const gone = await Promise.all(
+      missing.map(id =>
+        within(new Asset(imageUri(id)).getCreationTime(), AFTER_MS).then(
+          () => false,
+          (e: unknown) => /not found/i.test(String((e as { message?: string })?.message ?? e)),
+        ),
+      ),
+    );
+    return missing.filter((_, i) => gone[i]);
   } catch (e) {
     // Saying "Don't Allow" comes back as PHPhotosErrorUserCancelled (PHPhotosErrorDomain 3072).
     const msg = String((e as { message?: string })?.message ?? e);

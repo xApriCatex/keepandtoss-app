@@ -1583,3 +1583,47 @@ describe('re-read 5 2026-11-25, round 4 (each failed on 0b7ec3c)', () => {
     expect(s.asideCopies(raw)).toEqual([raw]);
   });
 });
+
+describe('re-read 6 2026-11-25 (each failed on e1c9436)', () => {
+  it('a rescue made while a write fails is saved by the next pass at once, so a restart never sends it (High 1)', async () => {
+    mockF.files['marks.json'] = JSON.stringify({ v: 1, kept: [], tossed: ['A'], deleted: 0 });
+    await boot();
+    expect(s.binIds()).toEqual(['A']);
+    hold('write:marks.json');
+    mockF.failWrites.add('marks.json');
+    keep('B');
+    await settle();
+    s.rescue('A'); // made while B's write is still out
+    await settle();
+    await landThen('write:marks.json', () => mockF.failWrites.clear()); // B's write fails; later ones work
+    expect(disk().kept.sort()).toEqual(['A', 'B']);
+    await restart();
+    expect(s.binIds()).toEqual([]);
+    expect(await s.emptyBin()).toBe(0);
+    expect(mockF.sent.flat()).not.toContain('A');
+  });
+
+  it('a damaged main file never puts back a Toss its older copy holds, and today counts as used up (High 3, Medium)', async () => {
+    // The main file had Keep A (A rescued); its older copy, left beside it, still had Toss A and 99 charges.
+    mockF.files['marks.json'] = '{"v":1,"kept":["A"';
+    mockF.files['marks.json.old'] = JSON.stringify({
+      v: 1,
+      kept: ['B'],
+      tossed: ['A'],
+      deleted: 3,
+      quota: { day: '2026-11-25', used: 99 },
+    });
+    await boot();
+    expect(st().kept.has('B')).toBe(true);
+    expect(s.binIds()).toEqual([]);
+    expect(s.freeLeft(new Date(T0))).toBe(0);
+    expect(st().marksNotice).toBe('repaired');
+    expect(await s.emptyBin()).toBe(0);
+    expect(mockF.sent.flat()).not.toContain('A');
+    // The older Toss is kept aside with the damaged bytes, not thrown away.
+    expect(mockF.files['marks.unreadable.json']).toContain('\\"tossed\\":[\\"A\\"]');
+    await restart();
+    expect(s.binIds()).toEqual([]);
+    expect(s.freeLeft(new Date(T0))).toBe(0);
+  });
+});

@@ -76,6 +76,28 @@ would take back every Undo refund at the next start-up, because the keychain nev
 - A Smart-Clear-less delete whose after-check fails or never answers reports nothing deleted: those photos keep their
   Toss and the deletion total undercounts. Wrongly dropping a choice for a photo that may still be there is worse.
 
+**Re-read 6 fixes (each with a test that failed on e1c9436).** A failed write now gives a change made during it its own
+pass at once. A file iOS says is "not there" is checked against the folder's own list, so a file out of reach is never
+taken for a fresh install and written over. The `.old` copy beside a damaged main file is older than it: its Keeps
+stand, its Tosses are kept aside with the damaged bytes (not put back in the Bin), and today counts as used up. The
+Smart-Clear-less delete times its first listing and asks Photos by id about each photo missing from the second, so a
+photo only out of view keeps its Toss. An abandoned write removes its own temporary file.
+
+**Still open after re-read 6 (Medium or Low, none deletes a kept photo; owner call whether to work on them):**
+- Over 100 free decisions in a day is possible after a reinstall when the last mirror write was missed, or when the
+  file is wholly damaged and the mirror is behind. One or a few swipes, rare; the file is still the truth.
+- Clock history: a day pushed out of the 14-day history by 15 later dates is a fresh day again; a count repaired from
+  the mirror forgets yesterday. Needs the phone clock moved around on purpose.
+- A burst frame deleted in Photos can come back to the Bin after a restart through a cached scan or a late index read;
+  Empty Bin then asks iOS to delete a frame that is already gone (nothing real is lost).
+- A real frame can stay out of view after a failed Limited lookup or past the last 500 checked deletions, until the
+  next full reload finds it. Its choice is not lost.
+- An archive read that succeeds after the 3 s wait keeps the "cannot save" lock until Try again; a Start over cleanup
+  that succeeds late keeps the warning until a second tap.
+- On iOS the keychain and file writes share one native queue: a keychain call that hangs can hold a choices-file save
+  past its time limit (the warning shows; Try again saves once it frees).
+- An archived fragment shaped exactly like the archive envelope loses its original formatting.
+
 ## Would a small database (expo-sqlite) beat this?
 
 Not here, for now. SQLite gives transactions and a write lock, which is what the serial queue already gives for one
