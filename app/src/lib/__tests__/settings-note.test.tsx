@@ -3,6 +3,8 @@
 // Unlimited arrives another way (a purchase approved, a check on return), and "Unlimited restored" goes if a refund
 // takes Unlimited away again.
 import { act, fireEvent, render, screen } from '@testing-library/react-native';
+// The first render of each screen compiles it, which can pass 5 s on a busy PC.
+jest.setTimeout(30000);
 
 const mockUnlock = { unlimited: false, answer: 'none' as 'none' | 'failed' | 'restored' };
 jest.mock('@/lib/unlock', () => ({

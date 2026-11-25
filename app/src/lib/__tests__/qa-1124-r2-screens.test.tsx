@@ -7,6 +7,8 @@ import type { ReactElement } from 'react';
 import { AppState } from 'react-native';
 
 import type { State } from '../store';
+// The first render of each screen compiles it, which can pass 5 s on a busy PC.
+jest.setTimeout(30000);
 
 // ---- a store whose state the test sets; the real selector `saveBlocked` and the real pure helpers stay.
 const mockStore = {
