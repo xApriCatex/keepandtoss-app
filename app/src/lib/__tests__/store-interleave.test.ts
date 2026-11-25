@@ -1,0 +1,556 @@
+/// <reference types="jest" />
+// The save layer under random orders of the real commands (docs/save-layer-playbook.md). A fake Photos and fake
+// storage answer every question after a random number of turns, sometimes with the answer worked out when asked (an
+// old answer arriving late), sometimes when it lands. Each run is seeded, so a failure names the seed that replays it.
+//
+// After every step:
+//  - nothing kept, rescued or undecided is ever sent to delete (checked at the moment it is sent);
+//  - every choice the person made (and that a screen showed) is still there while its photo exists;
+//  - every toss of a photo that exists and can be seen is in the Bin, once Photos has been asked;
+//  - nothing decided is lost across a restart, and what is on disk is what is in memory once saving settles;
+//  - the free daily count is never more generous than the decisions made, and exact when the keychain is healthy;
+//  - a damaged save is copied aside before it is written over, never written while it cannot be read, and a damaged
+//    daily count gives no free decisions that day.
+import type { Item } from '../sessions';
+
+type Access = 'all' | 'limited' | 'denied';
+type Kind = 'keep' | 'toss';
+const DAY = 86_400_000;
+const T0 = new Date(2026, 10, 25, 9).getTime();
+
+const mockW = {
+  gen: 0,
+  rnd: Math.random,
+  access: 'all' as Access,
+  items: new Set<string>(),
+  frames: new Set<string>(),
+  shared: new Set<string>(),
+  files: {} as Record<string, string>,
+  lockedReads: new Set<string>(), // file names that cannot be read (phone locked after restart)
+  failWrites: new Set<string>(),
+  keychainLocked: false,
+  /** The damaged marks bytes that must be copied aside before marks.json is written over. */
+  damaged: null as string | null,
+  /** Start over tapped since the lock: writing over the unreadable file is then what was asked. */
+  resetSinceLock: false,
+  truth: new Map<string, Kind>(),
+  violations: [] as string[],
+  inflight: 0,
+  app: [] as { gen: number; cb: (s: string) => void }[],
+  libCbs: [] as { gen: number; cb: () => void }[],
+  sent: [] as string[][],
+};
+const mockItem = (id: string): Item => ({ id, time: T0 - 1000 * Number(id.slice(1)), video: false, duration: null, screenshot: false });
+const mockExists = (id: string) => mockW.items.has(id) || mockW.frames.has(id);
+const mockVisible = (id: string) =>
+  mockExists(id) && (mockW.access === 'all' || (mockW.access === 'limited' && mockW.shared.has(id)));
+const mockTick = () => new Promise<void>(r => setImmediate(r));
+/** One answer from outside: worked out now or when it lands, after 0-2 turns. An instance killed meanwhile (a
+ *  restart) never hears back. */
+async function mockOp<T>(f: () => T, early = mockW.rnd() < 0.5): Promise<T> {
+  const g = mockW.gen;
+  mockW.inflight++;
+  let thrown: unknown = null;
+  let v: T | undefined;
+  const run = () => {
+    try {
+      v = f();
+    } catch (e) {
+      thrown = e;
+    }
+  };
+  if (early) run();
+  const n = Math.floor(mockW.rnd() * 3);
+  for (let i = 0; i < n; i++) await mockTick();
+  if (g !== mockW.gen) return new Promise<T>(() => {});
+  mockW.inflight--;
+  if (!early) run();
+  if (thrown) throw thrown;
+  return v as T;
+}
+function mockLibChanged() {
+  const g = mockW.gen;
+  setImmediate(() => {
+    for (const l of mockW.libCbs) if (l.gen === g && g === mockW.gen) l.cb();
+  });
+}
+
+jest.mock('react-native', () => ({
+  Platform: { OS: 'ios' },
+  AppState: {
+    currentState: 'active',
+    addEventListener: (_: string, cb: (s: string) => void) => {
+      mockW.app.push({ gen: mockW.gen, cb });
+      return { remove: () => {} };
+    },
+  },
+}));
+jest.mock('../library', () => ({
+  checkAccess: () => mockOp(() => mockW.access),
+  askAccess: () => mockOp(() => mockW.access),
+  loadItems: () => mockOp(() => [...mockW.items].filter(mockVisible).map(mockItem)),
+  check: (ids: readonly string[]) =>
+    mockOp(() => {
+      const m = new Map();
+      for (const id of ids)
+        if (mockVisible(id)) m.set(id, { id, fav: false, away: false, pick: false, frame: mockW.frames.has(id), edited: false });
+      return m;
+    }),
+  deleteItems: (ids: string[]) => {
+    // A photo already gone from Photos cannot be harmed by being asked for.
+    for (const id of ids)
+      if (mockExists(id) && mockW.truth.get(id) !== 'toss') mockW.violations.push(`sent to delete but ${mockW.truth.get(id) ?? 'undecided'}: ${id}`);
+    mockW.sent.push([...ids]);
+    return mockOp(() => {
+      const r = mockW.rnd();
+      if (r < 0.15) return 'cancelled';
+      if (r < 0.25) return 'failed';
+      // iOS deletes what it can find; the rest were not there to delete (gone, or not shared).
+      const done = ids.filter(mockVisible);
+      for (const id of done) {
+        mockW.items.delete(id);
+        mockW.frames.delete(id);
+        mockW.truth.delete(id);
+      }
+      if (done.length) mockLibChanged();
+      return done.length === ids.length ? 'deleted' : done;
+    }, false);
+  },
+  onLibraryChange: (cb: () => void) => {
+    mockW.libCbs.push({ gen: mockW.gen, cb });
+    return () => {};
+  },
+  listId: (id: string) => id,
+  isFavorite: async () => false,
+  stillListed: async (l: { id: string }[]) => new Set(l.map(i => i.id)),
+}));
+jest.mock('../storage', () => ({
+  readText: (n: string) =>
+    mockOp(() => {
+      if (mockW.lockedReads.has(n)) throw new Error('locked');
+      return mockW.files[n] ?? null;
+    }),
+  writeText: (n: string, t: string) =>
+    mockOp(() => {
+      if (mockW.failWrites.has(n)) throw new Error('disk full');
+      if (n === 'marks.json') {
+        if (mockW.lockedReads.has(n) && !mockW.resetSinceLock) mockW.violations.push('marks.json written while it could not be read');
+        if (mockW.damaged !== null && mockW.files['marks.unreadable.json'] !== mockW.damaged)
+          mockW.violations.push('damaged marks.json written over before it was copied aside');
+      }
+      mockW.files[n] = t;
+    }, false),
+  removeText: (n: string) =>
+    mockOp(() => {
+      for (const k of [n, `${n}.old`, `${n}.tmp`]) delete mockW.files[k];
+    }, false),
+  readSecret: (k: string) =>
+    mockOp(() => {
+      if (mockW.keychainLocked) throw new Error('keychain locked');
+      return mockW.files[`secret:${k}`] ?? null;
+    }),
+  writeSecret: (k: string, v: string) =>
+    mockOp(() => {
+      if (mockW.keychainLocked) throw new Error('keychain locked');
+      mockW.files[`secret:${k}`] = v;
+    }, false),
+}));
+
+type Store = typeof import('../store');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const quota = require('../quota') as typeof import('../quota');
+
+function rng(seed: number) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+class Run {
+  s!: Store;
+  log: string[] = [];
+  now = T0;
+  paid = false;
+  /** Free decisions granted per day, net of undos that gave one back. */
+  ledger = new Map<string, number>();
+  /** A count known damaged or unreadable that day: the check is "never more generous", not "exact". */
+  fuzzyDay = new Set<string>();
+  undo: { id: string; charged: string | null; kind: Kind }[] = [];
+  /** The choices on disk when the marks file could not be read: an undo meanwhile brings the saved one back. */
+  lockedTruth: Map<string, Kind> | null = null;
+  pending: Promise<unknown>[] = [];
+  nextId = 100; // Photos never reuses an id
+  constructor(
+    public seed: number,
+    public r: () => number,
+  ) {}
+
+  pick<T>(a: readonly T[]): T | undefined {
+    return a.length ? a[Math.floor(this.r() * a.length)] : undefined;
+  }
+  get today() {
+    return quota.dayOf(new Date(this.now));
+  }
+  fail(msg: string): never {
+    const st = this.s?.getState();
+    const flags = st && {
+      access: st.access,
+      kept: [...st.kept],
+      tossed: st.tossed,
+      hidden: [...st.hidden.keys()],
+      marksLocked: st.marksLocked,
+      hiddenLocked: st.hiddenLocked,
+      saveFailed: st.saveFailed,
+      quotaUnread: st.quotaUnread,
+    };
+    throw new Error(
+      `seed ${this.seed}: ${msg}\nlast steps:\n  ${this.log.slice(-Number(process.env.KT_LOG ?? 25)).join('\n  ')}\nstate ${JSON.stringify(flags)}\n` +
+        `files ${JSON.stringify(mockW.files)}\ntruth ${JSON.stringify([...mockW.truth])}`,
+    );
+  }
+  fire(p: Promise<unknown>) {
+    this.pending.push(p.catch(() => {}));
+  }
+  state() {
+    return this.s.getState();
+  }
+  kindOf(id: string): Kind | null {
+    const st = this.state();
+    return st.kept.has(id) ? 'keep' : st.tossedSet.has(id) ? 'toss' : null;
+  }
+  sync(id: string) {
+    const k = this.kindOf(id);
+    if (k) mockW.truth.set(id, k);
+    else if (this.lockedTruth?.has(id)) mockW.truth.set(id, this.lockedTruth.get(id)!);
+    else mockW.truth.delete(id);
+  }
+  app(state: string) {
+    for (const l of mockW.app) if (l.gen === mockW.gen) l.cb(state);
+  }
+
+  async settle() {
+    let quiet = 0;
+    for (let i = 0; i < 400 && quiet < 6; i++) {
+      await mockTick();
+      quiet = mockW.inflight === 0 ? quiet + 1 : 0;
+    }
+    if (mockW.inflight !== 0) this.fail('outside work never settled');
+  }
+
+  async boot() {
+    mockW.gen++;
+    mockW.inflight = 0;
+    this.pending = [];
+    let s!: Store;
+    jest.isolateModules(() => {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      s = require('../store');
+    });
+    this.s = s;
+    await s.init();
+    await this.settle();
+  }
+
+  // ---- invariants ----
+  check(where: string) {
+    if (mockW.violations.length) this.fail(`${where}: ${mockW.violations.join('; ')}`);
+    const st = this.state();
+    const day = this.today;
+    const granted = this.ledger.get(day) ?? 0;
+    if (granted > quota.FREE_PER_DAY) this.fail(`${where}: ${granted} free decisions granted on ${day}`);
+    if (!st.quotaUnread) {
+      const left = quota.left(st.quota, new Date(this.now));
+      const most = Math.max(0, quota.FREE_PER_DAY - granted);
+      if (left > most) this.fail(`${where}: ${left} free left but only ${most} should be`);
+      if (!this.fuzzyDay.has(day) && left !== most) this.fail(`${where}: ${left} free left, expected ${most}`);
+    }
+    if (st.marksLocked) return;
+    this.lockedTruth = null;
+    for (const [id, k] of mockW.truth)
+      if (mockExists(id) && this.kindOf(id) !== k) this.fail(`${where}: ${id} was ${k}, now ${this.kindOf(id) ?? 'unmarked'}`);
+    for (const id of [...st.kept, ...st.tossed])
+      if (mockExists(id) && !mockW.truth.has(id)) this.fail(`${where}: ${id} is marked ${this.kindOf(id)} but was never chosen`);
+  }
+  /** Once everything has landed and Photos has been asked again. */
+  async checkSettled(where: string) {
+    await this.settle();
+    const st0 = this.state();
+    if (st0.access === 'all' || st0.access === 'limited') {
+      await this.s.reload();
+      await this.settle();
+    }
+    this.check(where);
+    const st = this.state();
+    if (!st.marksLocked && !st.hiddenLocked && st.access === mockW.access && (st.access === 'all' || st.access === 'limited')) {
+      const bin = new Set(this.s.binIds());
+      for (const [id, k] of mockW.truth)
+        if (k === 'toss' && mockVisible(id) && !bin.has(id)) this.fail(`${where}: tossed ${id} is not in the Bin`);
+    }
+    if (!st.marksLocked && !mockW.failWrites.size && !st.saveFailed) {
+      const raw = mockW.files['marks.json'] ?? '{"kept":[],"tossed":[]}';
+      // A damaged file nothing new was chosen over may stay as it is, once its bytes are kept aside.
+      const aside = raw === mockW.files['marks.unreadable.json'];
+      const disk = this.s.parseMarks(aside ? '{"kept":[],"tossed":[]}' : raw);
+      if (!disk) this.fail(`${where}: marks.json unreadable after saving settled`);
+      const a = JSON.stringify([[...disk.marks.kept].sort(), [...disk.marks.tossed].sort()]);
+      const b = JSON.stringify([[...st.kept].sort(), [...st.tossed].sort()]);
+      if (a !== b) this.fail(`${where}: disk ${a} != memory ${b}`);
+      if (!st.quotaUnread && st.quota && mockW.files['secret:quota'] !== JSON.stringify(st.quota))
+        this.fail(`${where}: keychain ${mockW.files['secret:quota']} != memory ${JSON.stringify(st.quota)}`);
+    }
+  }
+
+  // ---- the commands ----
+  swipe() {
+    const st = this.state();
+    const free = [...st.byId.keys()].filter(id => !st.kept.has(id) && !st.tossedSet.has(id));
+    const id = this.pick(free);
+    if (!id) return 'swipe: nothing to sort';
+    const kind: Kind = this.r() < 0.6 ? 'toss' : 'keep';
+    const leftBefore = st.quotaUnread ? 0 : quota.left(st.quota, new Date(this.now));
+    const res = this.s.decide(id, kind, this.paid);
+    if (!this.paid && leftBefore === 0 && res !== false) this.fail(`swipe ${id} allowed with no free decisions left`);
+    if (this.paid && res && res.charged) this.fail(`swipe ${id} charged while paid`);
+    if (res && res.charged) this.ledger.set(res.charged, (this.ledger.get(res.charged) ?? 0) + 1);
+    if (res) this.undo.push({ id, charged: res.charged, kind });
+    this.sync(id);
+    return `swipe ${kind} ${id} -> ${res === false ? 'refused' : `charged ${res.charged}`}`;
+  }
+  undoLast() {
+    const u = this.undo.pop();
+    if (!u) return 'undo: nothing';
+    const ok = this.s.unmark(u.id, u.charged, u.kind);
+    if (ok && u.charged && u.charged === this.today) this.ledger.set(u.charged, (this.ledger.get(u.charged) ?? 0) - 1);
+    this.sync(u.id);
+    return `undo ${u.id} -> ${ok}`;
+  }
+  rescue() {
+    const id = this.pick(this.s.binIds());
+    if (!id) return 'rescue: bin empty';
+    this.s.rescue(id);
+    this.sync(id);
+    return `rescue ${id}`;
+  }
+  emptyBin() {
+    this.fire(this.s.emptyBin());
+    return `empty bin (${this.s.binIds().length})`;
+  }
+  reload() {
+    this.fire(this.s.reload());
+    return 'reload';
+  }
+  changeAccess() {
+    const a = this.pick<Access>(['all', 'all', 'limited', 'limited', 'denied'])!;
+    mockW.access = a;
+    if (a === 'limited') mockW.shared = new Set([...mockW.items, ...mockW.frames].filter(() => this.r() < 0.6));
+    const how = this.r();
+    if (how < 0.4) {
+      this.app('background');
+      this.app('active');
+    } else if (how < 0.7) this.fire(this.s.requestAccess());
+    else mockLibChanged(); // iOS tells the app the library changed, nothing else
+    return `access -> ${a}${a === 'limited' ? ` [${[...mockW.shared].join(',')}]` : ''} (${how < 0.4 ? 'settings' : how < 0.7 ? 'asked' : 'notice'})`;
+  }
+  externalDelete() {
+    const id = this.pick([...mockW.items, ...mockW.frames]);
+    if (!id) return 'external delete: none';
+    mockW.items.delete(id);
+    mockW.frames.delete(id);
+    mockW.truth.delete(id);
+    if (this.r() < 0.7) mockLibChanged();
+    return `deleted in Photos: ${id}`;
+  }
+  newPhoto() {
+    const frame = this.r() < 0.4;
+    const id = `${frame ? 'f' : 'p'}${this.nextId++}`;
+    (frame ? mockW.frames : mockW.items).add(id);
+    if (mockW.access === 'limited' && this.r() < 0.5) mockW.shared.add(id);
+    if (!frame) mockLibChanged();
+    return `new ${frame ? 'burst frame' : 'photo'} ${id}`;
+  }
+  scan() {
+    const st = this.state();
+    if (st.access !== 'all' && st.access !== 'limited') return 'scan: no access';
+    // The scanner lists the frames it can see with the access it ran under (which may be stale).
+    const list = [...mockW.frames].filter(mockVisible).map(mockItem);
+    this.s.setHidden(list);
+    return `scan [${list.map(i => i.id).join(',')}]`;
+  }
+  togglePaid() {
+    this.paid = !this.paid;
+    return this.paid ? 'purchase' : 'refund';
+  }
+  nextDay() {
+    this.now += this.r() < 0.5 ? DAY : 6 * 3600_000;
+    jest.setSystemTime(this.now);
+    if (this.r() < 0.7) this.app('active');
+    return `clock -> ${new Date(this.now).toISOString()}`;
+  }
+  startOver() {
+    mockW.resetSinceLock = true; // first: an answer with no wait lands inside the call
+    this.s.startOver();
+    mockW.truth.clear();
+    this.lockedTruth = null;
+    this.undo = [];
+    mockW.damaged = null;
+    mockW.resetSinceLock = true;
+    return 'start over';
+  }
+  failWrites() {
+    const n = this.pick(['marks.json', 'hidden.json'])!;
+    mockW.failWrites.add(n);
+    return `writes of ${n} fail`;
+  }
+  async healWrites() {
+    mockW.failWrites.clear();
+    this.fire(this.s.retrySave());
+    return 'writes work again; Try again';
+  }
+  unlock() {
+    if (!mockW.lockedReads.size && !mockW.keychainLocked) return 'unlock: nothing locked';
+    mockW.lockedReads.clear();
+    mockW.keychainLocked = false;
+    this.app('active');
+    return 'phone unlocked';
+  }
+
+  /** A restart after saving settled. `harm` says what is wrong with the files when it comes back. */
+  async restart(harm: 'none' | 'damaged-marks' | 'damaged-quota' | 'locked') {
+    mockW.failWrites.clear();
+    mockW.lockedReads.clear();
+    mockW.keychainLocked = false;
+    this.lockedTruth = null;
+    this.fire(this.s.retrySave());
+    await this.settle();
+    this.app('background');
+    await this.settle();
+    if (process.env.KT_DEBUG) {
+      const m = (this.s as unknown as { __peek: () => { b: Record<string, unknown>; s: Record<string, unknown> } }).__peek();
+      const { seq, unshared, renamed, ...b } = m.b;
+      console.log(JSON.stringify({ b, ml: m.s.marksLocked, hl: m.s.hiddenLocked, saveFailed: m.s.saveFailed, files: mockW.files, fail: [...mockW.failWrites] }));
+    }
+    await this.checkSettled('before restart');
+    this.undo = [];
+    if (harm === 'damaged-marks' && mockW.files['marks.json']) {
+      const raw = mockW.files['marks.json'];
+      mockW.files['marks.json'] = raw.slice(0, Math.max(1, Math.floor(raw.length / 2)));
+      mockW.damaged = mockW.files['marks.json'];
+      mockW.truth.clear();
+    }
+    if (harm === 'damaged-quota') {
+      mockW.files['secret:quota'] = '{"day":';
+      this.ledger.set(this.today, quota.FREE_PER_DAY);
+      this.fuzzyDay.add(this.today);
+    }
+    if (harm === 'locked') {
+      mockW.lockedReads.add('marks.json');
+      mockW.resetSinceLock = false;
+      if (this.r() < 0.5) mockW.lockedReads.add('hidden.json');
+      if (this.r() < 0.5) mockW.keychainLocked = true;
+      this.lockedTruth = new Map(mockW.truth);
+    }
+    await this.boot();
+    if (harm === 'damaged-quota') {
+      const left = this.s.freeLeft(new Date(this.now));
+      if (left !== 0) this.fail(`a damaged daily count gave ${left} free decisions`);
+    }
+    if (harm === 'locked' && !this.state().marksLocked) this.fail('a marks file that could not be read did not lock saving');
+    return `restart (${harm})`;
+  }
+
+  async step() {
+    const r = this.r();
+    let what: string;
+    if (r < 0.26) what = this.swipe();
+    else if (r < 0.32) what = this.undoLast();
+    else if (r < 0.38) what = this.rescue();
+    else if (r < 0.45) what = this.emptyBin();
+    else if (r < 0.5) what = this.reload();
+    else if (r < 0.56) what = this.changeAccess();
+    else if (r < 0.6) what = this.externalDelete();
+    else if (r < 0.64) what = this.newPhoto();
+    else if (r < 0.69) what = this.scan();
+    else if (r < 0.72) what = this.togglePaid();
+    else if (r < 0.75) what = this.nextDay();
+    else if (r < 0.765) what = this.startOver();
+    else if (r < 0.79) what = this.failWrites();
+    else if (r < 0.82) what = await this.healWrites();
+    else if (r < 0.85) what = this.unlock();
+    else if (r < 0.88) what = await this.restart('none');
+    else if (r < 0.9) what = await this.restart('damaged-marks');
+    else if (r < 0.915) what = await this.restart('damaged-quota');
+    else if (r < 0.94) what = await this.restart('locked');
+    else {
+      await this.checkSettled('settled');
+      what = 'settle';
+    }
+    this.log.push(what);
+    this.check(what);
+    // Let some outside answers land between steps, a random amount.
+    const n = Math.floor(this.r() * 3);
+    for (let i = 0; i < n; i++) await mockTick();
+  }
+}
+
+function resetWorld(seed: number) {
+  const r = rng(seed);
+  Object.assign(mockW, {
+    rnd: r,
+    access: 'all',
+    items: new Set(['p1', 'p2', 'p3', 'p4', 'p5', 'p6']),
+    frames: new Set(['f1', 'f2']),
+    shared: new Set<string>(),
+    files: {},
+    damaged: null,
+    violations: [],
+    sent: [],
+    app: [],
+    libCbs: [],
+  });
+  mockW.lockedReads.clear();
+  mockW.failWrites.clear();
+  mockW.keychainLocked = false;
+  mockW.truth.clear();
+  return r;
+}
+
+const SEEDS = Number(process.env.KT_SEEDS ?? 40);
+const STEPS = Number(process.env.KT_STEPS ?? 70);
+
+describe('the save layer under random interleavings', () => {
+  beforeAll(() => {
+    jest.useFakeTimers({
+      doNotFake: [
+        'nextTick',
+        'setImmediate',
+        'clearImmediate',
+        'setInterval',
+        'clearInterval',
+        'setTimeout',
+        'clearTimeout',
+        'queueMicrotask',
+        'hrtime',
+        'performance',
+      ],
+    });
+  });
+  afterAll(() => jest.useRealTimers());
+
+  it.each(process.env.KT_SEED ? [Number(process.env.KT_SEED)] : Array.from({ length: SEEDS }, (_, i) => i + 1))('seed %i keeps every invariant', async seed => {
+    const r = resetWorld(seed);
+    const run = new Run(seed, r);
+    jest.setSystemTime(run.now);
+    await run.boot();
+    // The scanner finds the burst frames once at the start.
+    run.scan();
+    await run.settle();
+    for (let i = 0; i < STEPS; i++) await run.step();
+    await run.restart('none');
+    await run.checkSettled('end');
+  }, 60_000);
+});

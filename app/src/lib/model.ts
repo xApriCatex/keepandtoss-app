@@ -183,7 +183,9 @@ const book = (m: Model, bp: Partial<Book>): Model => ({ s: m.s, b: { ...m.b, ...
 const same = (m: Model): Step => ({ m, out: undefined });
 
 // ---- what may be written ----
-export const canWriteMarks = (m: Model) => !m.s.marksLocked && (m.b.marksLoaded || m.b.resetPending);
+/** The marks file may be written once it was read, or to carry out Start over: forgetting everything is what was
+ *  asked, so a file that cannot be read is written over then too (else the old choices come back at the next launch). */
+export const canWriteMarks = (m: Model) => (!m.s.marksLocked && m.b.marksLoaded) || m.b.resetPending;
 export const canWriteHidden = (m: Model) => m.b.hiddenRead && m.b.hiddenV !== m.b.diskHiddenV;
 const quotaText = (m: Model) => (m.s.quota && !m.s.quotaUnread ? JSON.stringify(m.s.quota) : null);
 /** Something is owed to disk (cheap: nothing is turned into text). */
@@ -236,7 +238,10 @@ function marksText(s: State): string {
 export const savedHidden = (m: Model, hiddenV: number): Step => same(book(m, { diskHiddenV: hiddenV }));
 export function savedMarks(m: Model, marksV: number, resets: number): Step {
   const done = m.b.resetPending && m.b.resets === resets;
-  return same(book(m, { diskMarksV: marksV, ...(done ? { resetPending: false } : {}) }));
+  if (!done) return same(book(m, { diskMarksV: marksV }));
+  // Start over is on disk: the file holds exactly what is in memory, so it counts as read (a read still out is old).
+  const next = book(m, { diskMarksV: marksV, resetPending: false, marksLoaded: true });
+  return same(next.s.marksLocked ? put(next, { marksLocked: false }) : next);
 }
 export function savedQuota(m: Model, q: string, gen: number): Step {
   return gen === m.b.quotaGen ? same(book(m, { storedQuota: q, quotaRepair: null })) : same(m);
@@ -372,7 +377,8 @@ export function hiddenLoaded(m: Model, list: unknown, listId: ListId): Step {
   return r;
 }
 
-export const marksLocked = (m: Model): Step => same(m.s.marksLocked ? m : put(m, { marksLocked: true }));
+/** A read of the marks file failed. One that lands after the marks were read (or Start over wrote them) is old. */
+export const marksLocked = (m: Model): Step => same(m.s.marksLocked || m.b.marksLoaded ? m : put(m, { marksLocked: true }));
 
 export type MarksFound = {
   found: ReturnType<typeof parseMarks>;
@@ -738,11 +744,11 @@ export const dismissNotice = (m: Model): Step => same(put(m, { marksNotice: null
 export function binIds(s: State): string[] {
   return s.tossed.filter(id => s.byId.has(id));
 }
-export type DeleteStart = { ids: string[]; limited: boolean; epoch: number };
+export type DeleteStart = { ids: string[]; limited: boolean; epoch: number; outside: number };
 export function deleteBegin(m: Model): Step<DeleteStart | null> {
   const ids = binIds(m.s);
   if (!ids.length || m.s.deleting) return { m, out: null };
-  return { m: put(m, { deleting: true }), out: { ids, limited: m.s.access === 'limited', epoch: m.b.accessEpoch } };
+  return { m: put(m, { deleting: true }), out: { ids, limited: m.s.access === 'limited', epoch: m.b.accessEpoch, outside: m.b.outside } };
 }
 export const deleteEnd = (m: Model): Step => same(put(m, { deleting: false }));
 /** With limited access Photos is asked again right before deleting (rule 43bo). Only what it confirms now is sent; a
@@ -773,21 +779,38 @@ export function deleteList(m: Model, ids: readonly string[]): string[] {
   const s = m.s;
   return ids.filter(id => s.tossedSet.has(id) && !s.kept.has(id) && s.byId.has(id));
 }
-/** iOS answered. Only what Photos really deleted counts. With full access a burst frame it did not delete was not
- *  there to delete any more (or is hidden away in Photos), so it leaves the bin uncounted; with limited access it may
- *  just not be shared any more, so it keeps its toss and index entry, out of view (round 4 C2). Any other photo left
- *  over is settled by a reload. */
+/** Photos asked again about burst frames iOS did not delete, with full access confirmed after (null: not asked). */
+export type StuckProof = { live: ReadonlyMap<string, lib.Live> | null; accessNow: lib.Access | null } | null;
+/** iOS answered. Only what Photos really deleted counts. A burst frame it did not delete leaves the bin uncounted
+ *  only when Photos, asked again with full access still confirmed and nothing changed meanwhile, says it is no longer
+ *  a frame there (deleted, hidden away, made its burst's own photo). Otherwise it may just not be shared any more
+ *  (access changed in Settings before the app heard), so it keeps its toss and index entry, out of view until a
+ *  reload says otherwise (round 4 C2, rebuild). Any other photo left over is settled by a reload. */
 export function deleteDone(
   m: Model,
   ids: readonly string[],
   r: lib.DeleteResult | 'failed',
-  limited: boolean,
+  d: DeleteStart,
+  proof: StuckProof,
 ): Step<number | 'cancelled' | 'failed'> {
   const { s, b } = m;
   if (r === 'cancelled' || r === 'failed') return { m: put(m, { deleting: false }), out: r };
   const gone = new Set(r === 'deleted' ? ids : r);
   const stuck = ids.filter(id => !gone.has(id) && s.hidden.has(id));
-  const out = limited ? gone : new Set([...gone, ...stuck]);
+  const proven =
+    !d.limited &&
+    !!proof?.live &&
+    proof.accessNow === 'all' &&
+    s.access === 'all' &&
+    b.accessEpoch === d.epoch &&
+    b.outside === d.outside;
+  const notFrame = (id: string) => {
+    const l = proof?.live?.get(id);
+    return !l || !l.frame || l.away;
+  };
+  const dropped = proven ? stuck.filter(notFrame) : [];
+  const kept = stuck.filter(id => !dropped.includes(id));
+  const out = new Set([...gone, ...dropped]);
   const items = s.items.filter(i => !gone.has(i.id));
   const hidden = new Map([...s.hidden].filter(([id]) => !out.has(id)));
   const p: Patch = {
@@ -798,7 +821,7 @@ export function deleteDone(
   };
   if (hidden.size !== s.hidden.size) p.hidden = hidden;
   const bp: Partial<Book> = { deletions: b.deletions + 1 };
-  if (limited && stuck.length) bp.unshared = new Set([...b.unshared, ...stuck]);
+  if (kept.length) bp.unshared = new Set([...b.unshared, ...kept]);
   const fx: Effect[] = ['save'];
   if (gone.size < ids.length) fx.push('reload');
   return { m: put(m, p, bp, out), out: gone.size, fx };

@@ -176,7 +176,7 @@ function save() {
       if (model.s.saveFailed && !pending && !indexFailed) dispatch(m => C.setSaveFailed(m, false));
     }
     writing = null;
-  })();
+  })().catch(e => { console.log('SAVELOOP', e && e.stack); });
 }
 const flush = save;
 
@@ -193,8 +193,18 @@ export async function retrySave() {
 
 // ---- the daily count (rule 40b, 43bn): one read at a time; an older read never replaces a newer count ----
 let quotaReading: Promise<void> | null = null;
+let quotaAgain = false;
 function readQuota(): Promise<void> {
-  if (!quotaReading) quotaReading = doReadQuota().finally(() => (quotaReading = null));
+  if (quotaReading) {
+    quotaAgain = true; // as loadMarks: a read asked for during a failing one follows it
+    return quotaReading;
+  }
+  quotaReading = (async () => {
+    do {
+      quotaAgain = false;
+      await doReadQuota();
+    } while (model.s.quotaUnread && quotaAgain);
+  })().finally(() => (quotaReading = null));
   return quotaReading;
 }
 async function doReadQuota(): Promise<void> {
@@ -212,8 +222,22 @@ async function doReadQuota(): Promise<void> {
 // ---- start-up ----
 // 42t: one read of the saved choices at a time. Two taps on Try again share the same read.
 let marksRead: Promise<boolean> | null = null;
+let marksAgain = false;
 function loadMarks(): Promise<boolean> {
-  if (!marksRead) marksRead = readMarks().finally(() => (marksRead = null));
+  if (marksRead) {
+    // Asked again while a read is out: if that one fails (it may have been asked before the phone unlocked), one
+    // more read follows, so a Try again is never swallowed by an older read.
+    marksAgain = true;
+    return marksRead;
+  }
+  marksRead = (async () => {
+    let ok: boolean;
+    do {
+      marksAgain = false;
+      ok = await readMarks();
+    } while (!ok && marksAgain);
+    return ok;
+  })().finally(() => (marksRead = null));
   return marksRead;
 }
 
@@ -276,6 +300,8 @@ async function readMarks(): Promise<boolean> {
     // Keep the damaged bytes before any save can overwrite them; if that copy cannot be written, saving stays off.
     const bytes = unreadable;
     const kept = await side(async () => {
+      // Read before Start over (or before the marks were read another way): these bytes are forgotten, not kept.
+      if (model.b.marksLoaded || model.b.resets !== resetsAtStart) return true;
       try {
         await writeText(UNREADABLE_FILE, bytes);
         // This newer copy replaced the one owed a removal: the note must not remove it at the next launch.
@@ -518,7 +544,17 @@ export async function emptyBin(): Promise<number | 'cancelled' | 'failed'> {
   }
   // A delete that throws instead of answering counts as failed: the bin must never stay stuck on "deleting".
   const r = await lib.deleteItems(send).catch(() => 'failed' as const);
-  return dispatch(m => C.deleteDone(m, send, r, d.limited));
+  // Burst frames iOS did not delete: Photos is asked about them again, then whether access is still full.
+  let proof: C.StuckProof = null;
+  if (Array.isArray(r) && !d.limited) {
+    const stuck = send.filter(id => !r.includes(id) && model.s.hidden.has(id));
+    if (stuck.length) {
+      const live = await check(stuck, false).catch(() => null);
+      const accessNow = await lib.checkAccess().catch(() => null);
+      proof = { live, accessNow };
+    }
+  }
+  return dispatch(m => C.deleteDone(m, send, r, d, proof));
 }
 
 /** The scanner's full list of burst frames the photo list leaves out (see model.setHidden). */
@@ -531,3 +567,4 @@ export function setHidden(list: readonly Item[]) {
 export function startOver() {
   dispatch(C.startOver);
 }
+export const __peek = () => ({ ...model, s: { ...model.s, saveFailed: [model.s.saveFailed, !!writing, pending, C.saveDue(model), JSON.stringify(C.planSave(model, false))] } });
