@@ -51,6 +51,9 @@ export type Book = {
   /** For each marked photo, the version its present mark was made at. A late answer about a photo ("gone") removes
    *  its mark only if this is unchanged since the question was asked. */
   seq: ReadonlyMap<string, number>;
+  /** The saved choice a choice made here covered when the marks file was read late (made while it was locked), with
+   *  the version of the covering choice. Undo of that covering choice gives the saved one back, not a blank. */
+  under: ReadonlyMap<string, { kind: Kind; seq: number }>;
   /** Saved burst frames not shared with the app right now (limited access). They stay in `hidden`, with their marks,
    *  but are left out of `byId`, so the Bin neither shows nor counts nor deletes them (H2). */
   unshared: ReadonlySet<string>;
@@ -119,6 +122,7 @@ export function initial(today: string): Model {
     b: {
       v: 0,
       seq: new Map(),
+      under: new Map(),
       unshared: new Set(),
       accessReads: 0,
       accessLanded: 0,
@@ -420,6 +424,15 @@ export function marksRead(m: Model, r: MarksFound, listId: ListId): Step<{ forge
     const tossed = [...fTossed.filter(id => !memKept.has(id) && !memTossed.has(id)), ...s.tossed];
     const fromFile = [...fKept, ...fTossed].filter(id => !memKept.has(id) && !memTossed.has(id));
     next = put(next, { kept, tossed, deleted: found.marks.deleted + s.deleted }, {}, fromFile);
+    // A photo marked here while the file was unread and also marked in the file: the file's choice is kept under it.
+    const under = new Map(next.b.under);
+    const fTossedSet = new Set(fTossed);
+    for (const id of [...memKept, ...s.tossed]) {
+      const fk: Kind | null = fKept.has(id) ? 'keep' : fTossedSet.has(id) ? 'toss' : null;
+      const sq = next.b.seq.get(id);
+      if (fk && sq !== undefined) under.set(id, { kind: fk, seq: sq });
+    }
+    if (under.size !== next.b.under.size) next = book(next, { under });
     // Frames saved with the marks join the index if it does not hold them (an index write that failed, or an index
     // that cannot be read). Without full access they stay out of view until Photos says they are shared.
     const add = (found.frames ?? []).map(cleanItem).map(i => ({ ...i, id: to(i.id) })).filter(i => !next.s.hidden.has(i.id));
@@ -566,6 +579,9 @@ export type Loaded = {
   askedSeq: ReadonlyMap<string, number | undefined> | null;
   /** Photos' access asked again before removing anything (round 4); undefined when not asked. */
   accessNow: lib.Access | null | undefined;
+  /** Photos' access asked before the read began. Every answer that removes something lies between this reading and
+   *  `accessNow`, so a lookup made while access was briefly less than full proves nothing gone. */
+  accessBefore?: lib.Access | null;
 };
 /** A library read lands. 'again': it was begun before an access change or a deletion, read again. */
 export function libraryLoaded(m: Model, r: Loaded): Step<'ok' | 'again' | 'stale'> {
@@ -579,10 +595,10 @@ export function libraryLoaded(m: Model, r: Loaded): Step<'ok' | 'again' | 'stale
   // Removing frames or marks only with full access confirmed just now: changed to limited in Settings before the app
   // heard, the limited list makes every unshared photo look gone.
   let out: 'ok' | 'again' = 'ok';
-  if ((hidden !== s.hidden || gone?.size) && (r.accessNow !== 'all' || b.outside !== r.ask.outside)) {
+  if ((hidden !== s.hidden || gone?.size) && (r.accessBefore !== 'all' || r.accessNow !== 'all' || b.outside !== r.ask.outside)) {
     hidden = s.hidden;
     gone = null;
-    if (r.accessNow) fx.push('refreshAccess');
+    if (r.accessNow || r.accessBefore) fx.push('refreshAccess');
     // Photos changed while it was asked: the answer proves nothing gone; ask again.
     if (b.outside !== r.ask.outside) out = 'again';
   }
@@ -637,6 +653,30 @@ const free = (s: State) => isLive(s.access);
 const noteFrames = (m: Model, ids: readonly string[]) => (ids.some(id => m.s.hidden.has(id)) ? dirtyHidden(m) : m);
 export type Kind = 'keep' | 'toss';
 const stillMarked = (s: State, id: string, kind: Kind) => (kind === 'keep' ? s.kept : s.tossedSet).has(id);
+/** The saved choice under a photo's present one, if that present one is still the choice that covered it. */
+const savedUnder = (m: Model, id: string): Kind | null => {
+  const u = m.b.under.get(id);
+  return u && u.seq === m.b.seq.get(id) ? u.kind : null;
+};
+/** Undo of these photos' choices: each goes back to the saved choice it covered (made before a late file read), or
+ *  to unmarked. */
+function takeBack(m: Model, ids: readonly string[]): Patch {
+  const drop = new Set(ids);
+  const kept = new Set([...m.s.kept].filter(id => !drop.has(id)));
+  const tossed = m.s.tossed.filter(t => !drop.has(t));
+  for (const id of ids) {
+    const k = savedUnder(m, id);
+    if (k === 'keep') kept.add(id);
+    else if (k === 'toss') tossed.push(id);
+  }
+  return { kept, tossed };
+}
+const underLess = (m: Model, ids: readonly string[]) => {
+  if (!ids.some(id => m.b.under.has(id))) return m.b.under;
+  const under = new Map(m.b.under);
+  for (const id of ids) under.delete(id);
+  return under;
+};
 
 export function decide(m: Model, id: string, kind: Kind, unlimited: boolean, now: Date): Step<false | { charged: string | null }> {
   const s = m.s;
@@ -657,11 +697,9 @@ export function decide(m: Model, id: string, kind: Kind, unlimited: boolean, now
 export function unmark(m: Model, id: string, charged: string | null, kind: Kind | undefined, now: Date): Step<boolean> {
   const s = m.s;
   if (!(kind ? stillMarked(s, id, kind) : s.kept.has(id) || s.tossedSet.has(id))) return { m, out: false };
-  const kept = new Set(s.kept);
-  kept.delete(id);
-  const p: Patch = { kept, tossed: s.tossed.filter(t => t !== id) };
+  const p: Patch = takeBack(m, [id]);
   if (charged && charged === quota.dayOf(now)) p.quota = quota.refund(s.quota, now);
-  return { m: put(m, p, {}, [id]), out: true, fx: ['save'] };
+  return { m: noteFrames(put(m, p, { under: underLess(m, [id]) }, [id]), [id]), out: true, fx: ['save'] };
 }
 
 export type SetEntry = { id: string; kind: Kind };
@@ -711,10 +749,9 @@ export function unmarkMany(m: Model, commit: SetCommit, now: Date): Step {
     toss ? stillMarked(s, id, toss.has(id) ? 'toss' : 'keep') : s.kept.has(id) || s.tossedSet.has(id),
   );
   if (!ids.length || s.deleting) return same(m);
-  const drop = new Set(ids);
-  const p: Patch = { kept: new Set([...s.kept].filter(id => !drop.has(id))), tossed: s.tossed.filter(t => !drop.has(t)) };
+  const p: Patch = takeBack(m, ids);
   if (commit.charged && commit.charged === quota.dayOf(now)) p.quota = quota.refundN(s.quota, now, ids.length);
-  return { m: put(m, p, {}, ids), out: undefined, fx: ['save'] };
+  return { m: noteFrames(put(m, p, { under: underLess(m, ids) }, ids), ids), out: undefined, fx: ['save'] };
 }
 
 /** From the bin: keep it after all. Not while iOS is deleting: the list is already on its way out. */
@@ -730,7 +767,7 @@ export function startOver(m: Model): Step {
   const next = put(
     m,
     { kept: new Set(), tossed: [], marksNotice: null },
-    { resetPending: true, resets: m.b.resets + 1, seq: new Map() },
+    { resetPending: true, resets: m.b.resets + 1, seq: new Map(), under: new Map() },
   );
   return { m: next, out: undefined, fx: ['save', 'forget'] };
 }

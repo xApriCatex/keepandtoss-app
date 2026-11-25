@@ -429,11 +429,6 @@ class Run {
     await this.settle();
     this.app('background');
     await this.settle();
-    if (process.env.KT_DEBUG) {
-      const m = (this.s as unknown as { __peek: () => { b: Record<string, unknown>; s: Record<string, unknown> } }).__peek();
-      const { seq, unshared, renamed, ...b } = m.b;
-      console.log(JSON.stringify({ b, ml: m.s.marksLocked, hl: m.s.hiddenLocked, saveFailed: m.s.saveFailed, files: mockW.files, fail: [...mockW.failWrites] }));
-    }
     await this.checkSettled('before restart');
     this.undo = [];
     if (harm === 'damaged-marks' && mockW.files['marks.json']) {

@@ -176,7 +176,7 @@ function save() {
       if (model.s.saveFailed && !pending && !indexFailed) dispatch(m => C.setSaveFailed(m, false));
     }
     writing = null;
-  })().catch(e => { console.log('SAVELOOP', e && e.stack); });
+  })();
 }
 const flush = save;
 
@@ -405,6 +405,8 @@ export function reload(): Promise<void> {
  *  mark by whether it is still the one Photos was asked about. */
 async function loadOnce() {
   const ask = C.loadAsk(model);
+  // Access is read before and after: only answers given while it was full both times may remove anything.
+  const accessBefore = model.s.access === 'all' ? await lib.checkAccess().catch(() => null) : null;
   const items = await lib.loadItems();
   // The saved burst frames are checked too: one deleted, hidden away or made its burst's own photo since goes (full
   // access); only the frames shared now show (limited).
@@ -428,7 +430,7 @@ async function loadOnce() {
   let accessNow: lib.Access | null | undefined;
   if (!C.loadStale(model, ask) && (C.framesAfter(model, ask, frameLive).hidden !== model.s.hidden || gone?.size))
     accessNow = await lib.checkAccess().catch(() => null);
-  const out = dispatch(m => C.libraryLoaded(m, { ask, items, frameLive, gone, askedSeq, accessNow }));
+  const out = dispatch(m => C.libraryLoaded(m, { ask, items, frameLive, gone, askedSeq, accessNow, accessBefore }));
   if (out === 'again') again = true;
 }
 
@@ -567,4 +569,3 @@ export function setHidden(list: readonly Item[]) {
 export function startOver() {
   dispatch(C.startOver);
 }
-export const __peek = () => ({ ...model, s: { ...model.s, saveFailed: [model.s.saveFailed, !!writing, pending, C.saveDue(model), JSON.stringify(C.planSave(model, false))] } });
