@@ -77,10 +77,12 @@ it('charges the last free swipe to the day it was checked against, even across m
   for (let i = 0; i < FREE_PER_DAY - 1; i++) expect(await store.decide(`p${i}`, 'keep', false)).toBeTruthy();
   const now = new Date();
   const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime();
-  let r: Awaited<ReturnType<typeof store.decide>> = false;
+  let p: ReturnType<typeof store.decide> = Promise.resolve(false);
+  // The swipe is checked and charged when it is made (the clock read then); it shows once it is saved.
   steppingClock(midnight - 1, () => {
-    r = await store.decide('p110', 'toss', false);
+    p = store.decide('p110', 'toss', false);
   });
+  const r = await p;
   expect(r).toMatchObject({ charged: day1 });
   expect(store.getState().quota).toEqual({ day: day1, used: FREE_PER_DAY });
 });
