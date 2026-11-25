@@ -53,6 +53,11 @@ it('42t: a slow start-up reading of "denied" that finishes after a newer "all" d
   expect(store.getState().access).toBe('all');
   // The first, older reading now finishes last with a stale answer.
   mockReads[0]('denied');
+  // Readings the library read itself takes (before and after it, save-layer playbook) answer with the truth.
+  for (let i = 0; i < 5; i++) {
+    await settle();
+    mockReads.slice(2).forEach(r => r('all'));
+  }
   await started;
   await settle();
   expect(store.getState().access).toBe('all');
