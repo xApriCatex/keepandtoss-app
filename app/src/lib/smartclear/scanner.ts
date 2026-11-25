@@ -122,7 +122,7 @@ export function fromPhone(snap: Snapshot): { scored: Scored[]; pairs: Pair[] } {
 /** `from`: photo access when the scan began. A scan begun under Limited Access lists only the shared frames, even if
  *  full access came back before it finished, so the store must not take it as the whole list (re-read 2026-11-25). */
 /** A scan that may not heal the frame index: its list is added, never trusted as complete. */
-const NO_HEAL: store.ScanFrom = { access: null, epoch: -1 };
+const NO_HEAL: store.ScanFrom = { access: null, epoch: -1, v: -1 };
 function apply(snap: Snapshot, from: store.ScanFrom, phone = false) {
   if (!snap.scored) return;
   // On the phone only a snapshot that says it was made with full access may heal (the re-read 2 of 2026-11-25).

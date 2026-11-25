@@ -95,14 +95,19 @@ function side<T>(f: () => Promise<T>): Promise<T> {
 /** Start over's removal of the damaged copy has not gone through: the save warning stays and Try again redoes it (the
  *  re-read 2 of 2026-11-25: with the note unwritten too, nothing would ever have tried again). */
 let forgetOwed = false;
-/** Removes the damaged copy kept aside, noting it on disk first so a removal that fails is tried again at launch. */
+/** Removes the damaged copy kept aside, noting it on disk first so a removal that fails is tried again at launch. Owed
+ *  from the start, not only once a step has failed (the re-read 3 of 2026-11-25: a note write that never answered left
+ *  no obligation at all), and a note that hangs is not waited for: the removal itself goes ahead. */
 async function forgetDamagedCopy() {
-  try {
-    await writeText(FORGET_NOTE, '1');
-  } catch {}
+  forgetOwed = true;
+  const note = writeText(FORGET_NOTE, '1').then(() => true);
+  const noted = await within(note, false);
   try {
     await removeText(UNREADABLE_FILE);
-    await removeText(FORGET_NOTE);
+    // A note still being written is removed once it lands (writes and removals of one file run in turn), so it never
+    // removes a newer copy at the next launch.
+    if (noted) await removeText(FORGET_NOTE);
+    else void note.catch(() => false).then(() => removeText(FORGET_NOTE)).catch(() => {});
     forgetOwed = false;
   } catch {
     // The note stays, if it could be written: the next launch tries again, and so does Try again now.
@@ -144,14 +149,17 @@ let retries = 0;
  *  hangs must never look like a save while the choices made after it wait in memory. Timed from the change, across
  *  every write and pass it waits for, never per write. */
 const STALL_MS = 3000;
-/** When the oldest change made while a pass was writing was made (null: none since that pass began). */
+/** A clock that never goes backwards (the re-read 3 of 2026-11-25: moving the phone's clock back an hour hid the
+ *  warning). The wall clock only where there is no other. */
+const mono = (): number => (typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now());
+/** When the oldest change made while a pass was writing was made (null: none since that pass began), by `mono`. */
 let owedSince: number | null = null;
 let stall: ReturnType<typeof setTimeout> | null = null;
 function stallFrom(since: number | null) {
   if (stall) clearTimeout(stall);
   stall = null;
   if (since === null) return;
-  stall = setTimeout(() => dispatch(m => C.setSaveFailed(m, true)), Math.max(0, since + STALL_MS - Date.now()));
+  stall = setTimeout(() => dispatch(m => C.setSaveFailed(m, true)), Math.max(0, since + STALL_MS - mono()));
   (stall as { unref?: () => void }).unref?.();
 }
 /** Everything owed is on disk: the save warning goes (unless Start over's removal is still owed). */
@@ -161,7 +169,7 @@ function allSaved() {
 function save() {
   pending = true;
   if (writing) {
-    owedSince ??= Date.now();
+    owedSince ??= mono();
     return;
   }
   // Checked before the loop starts: a loop that ended at once would clear `writing` before it was even set. Nothing
@@ -170,7 +178,7 @@ function save() {
     allSaved();
     return;
   }
-  const start = Date.now();
+  const start = mono();
   writing = (async () => {
     // An index write that failed is not tried again in this run (Try again does), but the ordinary choices carry on.
     let indexFailed = false;
@@ -180,7 +188,7 @@ function save() {
     while (pending) {
       pending = false;
       // Every change made so far is in this pass's snapshot: the oldest of them sets the deadline.
-      stallFrom(since ?? owedSince ?? Date.now());
+      stallFrom(since ?? owedSince ?? mono());
       since = null;
       owedSince = null;
       if (retries !== seen) {
@@ -192,15 +200,14 @@ function save() {
       let failed = false;
       // The daily count: after the marks it paid for are on disk (or already were), or first when it goes down (an
       // Undo), so wherever the app is killed the larger count on disk matches the marks on disk.
-      const putQuota = async (): Promise<boolean> => {
-        if (p.q === null) return true;
-        // A keychain read landed during the writes: this count is older than the one read, so plan again.
+      // 'later': a keychain read landed during the writes, so this count is older than the one read: plan again.
+      const putQuota = async (q: string | null): Promise<boolean | 'later'> => {
+        if (q === null) return true;
         if (model.b.quotaGen !== p.quotaGen || model.s.quotaUnread) {
           pending = true;
-          return true;
+          return 'later';
         }
-        if (p.q === model.b.storedQuota) return true;
-        const q = p.q;
+        if (q === model.b.storedQuota) return true;
         try {
           await writeSecret(QUOTA_KEY, q);
           // Remembered as stored only once the keychain took it (M1).
@@ -210,7 +217,11 @@ function save() {
           return false;
         }
       };
-      if (p.qFirst && !(await putQuota())) failed = true;
+      // A count that goes down is written before the marks; if it cannot be (or must wait), the marks wait too: an Undo
+      // whose refund is not on disk is not recorded (the re-read 3 of 2026-11-25).
+      const before = await putQuota(p.qBefore);
+      if (before === false) failed = true;
+      const marksMayGo = before === true;
       if (p.hidden !== null) {
         try {
           await writeText(HIDDEN_FILE, p.hidden);
@@ -222,7 +233,7 @@ function save() {
       }
       // Each file on its own (round 3): an index that could not be written never stops the ordinary choices.
       let marksOnDisk = p.marks === null;
-      if (p.marks !== null) {
+      if (p.marks !== null && marksMayGo) {
         try {
           await writeText(MARKS_FILE, p.marks);
           dispatch(m => C.savedMarks(m, p.marksV, p.resets));
@@ -231,7 +242,7 @@ function save() {
           failed = true;
         }
       }
-      if (!failed && !p.qFirst && marksOnDisk && !(await putQuota())) failed = true;
+      if (!failed && marksMayGo && marksOnDisk && p.q !== p.qBefore && (await putQuota(p.q)) === false) failed = true;
       if (!failed && p.repair !== null) {
         const q = p.repair;
         try {
@@ -342,6 +353,11 @@ async function readHidden(): Promise<void> {
   dispatch(m => C.hiddenLoaded(m, list, listId));
 }
 
+/** Damaged copies kept aside are joined by a line break; the same bytes are never kept twice. */
+const SEP = '\n';
+const joinBytes = (have: string | null, raw: string) =>
+  have === null ? raw : have.split(SEP).includes(raw) ? have : `${have}${SEP}${raw}`;
+
 /** Reads the saved choices, checked whole before anything changes: the main file first, then the copy a save leaves
  *  aside on the phone. A file that is there but cannot be read is not "no saved choices": saving them stays off
  *  (marksLocked) until a read works, and choices made meanwhile are merged in (the newer choice wins). */
@@ -384,13 +400,13 @@ async function readMarks(): Promise<boolean> {
     if (m) {
       found = m;
       if (m.dropped) {
-        unreadable = unreadable === null ? raw : `${unreadable}\n${raw}`;
+        unreadable = joinBytes(unreadable, raw);
         notice = 'repaired';
       } else if (unreadable !== null || mainBad) notice = 'repaired';
       break;
     }
     // Both files damaged: the bytes of each are kept (the re-read 2 of 2026-11-25), not only the first one's.
-    unreadable = unreadable === null ? raw : `${unreadable}\n${raw}`;
+    unreadable = joinBytes(unreadable, raw);
     if (name === MARKS_FILE) mainBad = true;
     notice = 'unreadable';
   }
@@ -404,7 +420,13 @@ async function readMarks(): Promise<boolean> {
         if (model.b.marksLoaded || model.b.resets !== resetsAtStart) return true;
         try {
           if (bytes !== null) {
-            await writeText(UNREADABLE_FILE, bytes);
+            // Added to the bytes already kept aside, never written over them (the re-read 3 of 2026-11-25: a save cut
+            // off after the first copy moved the main file over the second, and the next launch's copy replaced the
+            // only one that still held it). Not when Start over owes their removal: those bytes are to be forgotten.
+            // A copy that is there but cannot be read: saving stays off, as for the choices themselves.
+            const prev = forgetOwed ? null : await readText(UNREADABLE_FILE);
+            const add = bytes.split(SEP).filter(f => !prev?.includes(f));
+            if (add.length) await writeText(UNREADABLE_FILE, prev ? [prev, ...add].join(SEP) : add.join(SEP));
             // This newer copy replaced the one owed a removal: the note must not remove it at the next launch. A note
             // that cannot be removed keeps saving off, or the next launch would remove the only copy of these bytes.
             await removeText(FORGET_NOTE);
@@ -521,32 +543,12 @@ async function loadOnce() {
   // The saved burst frames are checked too: one deleted, hidden away or made its burst's own photo since goes (full
   // access); only the frames shared now show (limited).
   const frameLive = ask.had.size && C.isLive(ask.askedWith) ? await check([...ask.had.keys()], false).catch(() => null) : undefined;
-  let gone: Set<string> | null = null;
-  let askedSeq: Map<string, number | undefined> | null = null;
-  // With full access, a mark for a photo Photos itself says is gone can go (rule 43bp). Not while the frame index is
-  // unread: a frame's mark would look like one for a gone photo (41a). Photos could not be asked: nothing goes.
-  if (!C.loadStale(model, ask) && model.s.access === 'all' && model.b.hiddenRead) {
-    const after = C.framesAfter(model, ask, frameLive);
-    const seen = C.indexOf('all', items, after.hidden, after.unshared);
-    const missing = [...new Set([...model.s.kept, ...model.s.tossed])].filter(id => !seen.has(id));
-    if (missing.length) {
-      const seq = model.b.seq;
-      askedSeq = new Map(missing.map(id => [id, seq.get(id)]));
-      const live = await check(missing, false).catch(() => undefined);
-      if (live) gone = new Set(missing.filter(id => !live.has(id)));
-    }
-  }
-  // Removing frames or marks: Photos is asked whether access is still full first (round 4).
+  // No lookup removes a choice (the re-read 3 of 2026-11-25): a photo not listed now keeps its mark, out of view.
+  // Removing frames from the index: Photos is asked whether access is still full first (round 4).
   let accessNow: lib.Access | null | undefined;
-  if (!C.loadStale(model, ask) && (C.framesAfter(model, ask, frameLive).hidden !== model.s.hidden || gone?.size))
+  if (!C.loadStale(model, ask) && C.framesAfter(model, ask, frameLive).hidden !== model.s.hidden)
     accessNow = await lib.checkAccess().catch(() => null);
-  // Asked once more after access was confirmed (the re-read 2 of 2026-11-25): a photo restored while access was being
-  // asked is back before this read lands, and keeps its mark. No answer: nothing goes.
-  if (gone?.size && accessNow === 'all') {
-    const back = await check([...gone], false).catch(() => undefined);
-    gone = back ? new Set([...gone].filter(id => !back.has(id))) : null;
-  }
-  const out = dispatch(m => C.libraryLoaded(m, { ask, items, frameLive, gone, askedSeq, accessNow, accessBefore }));
+  const out = dispatch(m => C.libraryLoaded(m, { ask, items, frameLive, accessNow, accessBefore }));
   if (out === 'again') again = true;
 }
 
@@ -570,7 +572,7 @@ export function decide(id: string, kind: 'keep' | 'toss', unlimited: boolean): f
 
 /** Undo: the photo goes back into the pile. A free swipe is given back only if it was taken from today's allowance.
  *  Given the recorded choice, undo takes back only that choice: a newer one (a rescue from the bin) stays, unrefunded. */
-export function unmark(id: string, charged: string | null, kind?: SetEntry['kind'], v?: number | null): boolean {
+export function unmark(id: string, charged: string | null, kind?: SetEntry['kind'], v?: number | null): boolean | 'deleting' {
   return dispatch(m => C.unmark(m, id, charged, kind, new Date(), v));
 }
 
@@ -627,15 +629,18 @@ export async function commitSet(
 }
 
 /** Undo of a set: its photos go back, and what was charged today is given back. Photos already deleted from the
- *  phone stay deleted (and are not refunded). */
-export function unmarkMany(commit: SetCommit) {
-  dispatch(m => C.unmarkMany(m, commit, new Date()));
+ *  phone stay deleted (and are not refunded). 'deleting': refused, some of them are being deleted by Photos now. */
+export function unmarkMany(commit: SetCommit): true | 'deleting' {
+  return dispatch(m => C.unmarkMany(m, commit, new Date()));
 }
 
-/** From the bin: keep it after all. */
-export function rescue(id: string) {
-  dispatch(m => C.rescue(m, id));
+/** From the bin: keep it after all. 'deleting': refused, Photos is deleting it now. */
+export function rescue(id: string): boolean | 'deleting' {
+  return dispatch(m => C.rescue(m, id));
 }
+
+/** What a screen says when a change is refused because Photos is deleting those photos right now. */
+export const DELETING_MESSAGE = 'Photos is deleting these right now. Try again once it has finished.';
 
 /** The photos in the bin that still exist (and that we can see). */
 export function binIds(s: State = model.s): string[] {
@@ -654,12 +659,10 @@ export async function emptyBin(shown?: readonly string[]): Promise<number | 'can
     if (r === 'failed' || r === 0) return r;
     ids = r;
   }
-  // The list sent is made from the model right now, by identity: never the one read before the wait.
-  const send = C.deleteList(model, ids);
-  if (!send.length) {
-    dispatch(C.deleteEnd);
-    return 0;
-  }
+  // The list sent is made from the model right now, by identity: never the one read before the wait. Its photos are
+  // frozen in the same step, until Photos answers (the request cannot be taken back).
+  const send = dispatch(m => C.deleteSend(m, ids));
+  if (!send.length) return 0;
   // A delete that throws instead of answering counts as failed: the bin must never stay stuck on "deleting".
   const r = await lib.deleteItems(send).catch(() => 'failed' as const);
   // Burst frames iOS did not delete: Photos is asked about them again, then whether access is still full.
@@ -687,6 +690,6 @@ export function scanStart(): ScanFrom {
 
 /** Forgets every keep/toss mark, including the copy of a damaged save kept aside (marks.unreadable.json): "start
  *  over" must not leave old choices on the phone (blind-spot pilot, 2026-11-16). Deletes no photos. */
-export function startOver() {
-  dispatch(C.startOver);
+export function startOver(): true | 'deleting' {
+  return dispatch(C.startOver);
 }
