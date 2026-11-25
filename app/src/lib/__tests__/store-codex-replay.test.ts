@@ -449,7 +449,7 @@ describe('the daily count', () => {
 });
 
 describe('the marks file, read late', () => {
-  it('Undo of a choice made before a locked file is read gives the saved choice back (harness)', async () => {
+  it('impossible by design: a choice made over a locked file, then undone. A choice is refused while the saved ones cannot be read, so the saved choices come back untouched (harness)', async () => {
     await boot();
     keep('A');
     toss('B');
@@ -457,15 +457,13 @@ describe('the marks file, read late', () => {
     locked(true);
     await restart();
     expect(st().marksLocked).toBe(true);
-    // The photos look unsorted while the file is locked; the person sorts them again.
-    expect(await s.decide('A', 'toss', true)).toMatchObject({ charged: null });
-    expect(await s.decide('B', 'keep', true)).toMatchObject({ charged: null });
+    // The photos look unsorted while the database is locked; sorting them again is refused, not saved over.
+    expect(await s.decide('A', 'toss', true)).toBe(false);
+    expect(await s.decide('B', 'keep', true)).toBe(false);
     mockF.lockedReads.clear();
     app('active');
     await settle();
     expect(st().marksLocked).toBe(false);
-    expect(await s.unmark('A', null, 'toss')).toBe(true);
-    expect(await s.unmark('B', null, 'keep')).toBe(true);
     expect(st().kept.has('A')).toBe(true);
     expect(st().tossedSet.has('B')).toBe(true);
     await settle();
@@ -492,21 +490,20 @@ describe('the marks file, read late', () => {
     expect(st().kept.has('A')).toBe(true);
   });
 
-  it('Start over while the file is locked is what the next launch shows once it can be read (harness)', async () => {
+  it('Start over while the saved choices are locked is refused (it holds the counts), and after unlocking it clears them for good (harness)', async () => {
     await boot();
     keep('A');
     toss('B');
     await settle();
     locked(true);
     await restart();
-    void s.startOver();
-    await settle();
-    // Since the re-read 4 of 2026-11-25 Start over waits for the file to be read (it holds the counts): the warning
-    // shows until then.
+    expect(await s.startOver()).toBe(false);
     expect(s.saveBlocked(st())).toBe(true);
     mockF.lockedReads.clear();
     await s.retrySave();
     await settle();
+    expect(st().kept.size + st().tossed.length).toBe(2); // nothing was cleared unasked
+    expect(await s.startOver()).toBe(true);
     await restart();
     expect(st().kept.size + st().tossed.length).toBe(0);
   });
@@ -529,6 +526,7 @@ describe('the marks file, read late', () => {
     app('active');
     await settle();
     expect(st().marksLocked).toBe(false);
+    mockF.lockedReads.clear(); // unlocked again: a choice now is saved
     keep('B');
     await settle();
     expect(disk().kept.sort()).toEqual(['A', 'B']);
@@ -536,9 +534,10 @@ describe('the marks file, read late', () => {
 });
 
 describe('one writer', () => {
-  it('store.ts replaces the model in exactly one place', () => {
+  it('store.ts replaces the model in exactly one place (and sets only the save warning in one other)', () => {
     const src = fs.readFileSync(path.join(__dirname, '..', 'store.ts'), 'utf8');
-    expect(src.match(/(^|[^.\w])model\s*=(?!=)/gm)?.length).toBe(1); // the one in dispatch
+    const sets = src.match(/(^|[^.\w])model\s*=(?!=).*/gm) ?? [];
+    expect(sets.map(l => l.trim())).toEqual(['model = C.setSaveFailed(model, writeFailed || stalled).m;', 'model = r.m;']);
     expect(src).toMatch(/let model: C\.Model = C\.initial/);
   });
 });
