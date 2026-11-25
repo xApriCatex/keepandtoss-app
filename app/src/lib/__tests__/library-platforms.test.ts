@@ -9,7 +9,24 @@ jest.mock('../../../modules/smart-clear', () => ({
   },
 }));
 const mockAssetDelete = jest.fn();
+/** What the photo list's library lists, one answer per query (the last one repeats). */
+const mockListed: { id: string }[][] = [];
 jest.mock('expo-media-library', () => ({
+  AssetField: { MEDIA_TYPE: 'mediaType', CREATION_TIME: 'creationTime' },
+  MediaType: { IMAGE: 'image', VIDEO: 'video' },
+  MediaSubtype: { SCREENSHOT: 'screenshot' },
+  Query: class {
+    within() {
+      return this;
+    }
+    orderBy() {
+      return this;
+    }
+    async exeForMetadata() {
+      const rows = mockListed.length > 1 ? mockListed.shift() : mockListed[0];
+      return (rows ?? []).map(r => ({ ...r, creationTime: 1, mediaType: 'image' }));
+    }
+  },
   Asset: Object.assign(
     function Asset(this: { uri: string }, uri: string) {
       this.uri = uri;
@@ -27,6 +44,7 @@ beforeEach(() => {
   mockSmart.remove.mockReset();
   mockSmart.check.mockReset();
   mockAssetDelete.mockReset();
+  mockListed.length = 0;
 });
 
 describe('42v phone: Photos is asked through Smart Clear, burst frames included', () => {
@@ -45,8 +63,12 @@ describe('42v phone: Photos is asked through Smart Clear, burst frames included'
   it('without Smart Clear the photo list library deletes, and a "Don\'t Allow" reads as cancelled', async () => {
     mockSmart.on = false;
     mockAssetDelete.mockResolvedValueOnce(undefined);
-    expect(await phone.deleteItems(['a'])).toBe('deleted');
-    expect(mockAssetDelete).toHaveBeenLastCalledWith(['ph://a']);
+    // Only what was listed before and is gone after counts (the re-read 4 of 2026-11-25): never the whole list.
+    mockListed.push([{ id: 'a' }, { id: 'b' }], [{ id: 'b' }]);
+    expect(await phone.deleteItems(['a', 'b', 'gone'])).toEqual(['a']);
+    expect(mockAssetDelete).toHaveBeenLastCalledWith(['ph://a', 'ph://b']);
+    mockListed.length = 0;
+    mockListed.push([{ id: 'a' }]);
     mockAssetDelete.mockRejectedValueOnce(new Error('PHPhotosErrorDomain 3072'));
     expect(await phone.deleteItems(['a'])).toBe('cancelled');
     mockAssetDelete.mockRejectedValueOnce(new Error('disk'));

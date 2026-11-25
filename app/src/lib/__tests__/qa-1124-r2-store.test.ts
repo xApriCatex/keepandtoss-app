@@ -158,6 +158,7 @@ describe('C2 / 43bp: a cut-off or damaged frame index is never read as "no frame
     await settle();
     expect(s.getState().hiddenLocked).toBe(true);
     s.setHidden([mockItem('f1')]); // a limited scan finds the frame
+    await settle(); // and Photos says it is shared: it shows (a photo not in view takes no choice, re-read 4)
     expect(s.decide('f1', 'toss', true)).toBeTruthy();
     await settle();
     expect(disk().tossed).toEqual(['f1']);

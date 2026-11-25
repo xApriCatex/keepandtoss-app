@@ -444,7 +444,7 @@ describe('the marks file, read late', () => {
     expect(st().kept.has('A')).toBe(true);
   });
 
-  it('Start over while the file is locked is what the next launch shows (harness)', async () => {
+  it('Start over while the file is locked is what the next launch shows once it can be read (harness)', async () => {
     await boot();
     keep('A');
     toss('B');
@@ -453,7 +453,12 @@ describe('the marks file, read late', () => {
     await restart();
     s.startOver();
     await settle();
+    // Since the re-read 4 of 2026-11-25 Start over waits for the file to be read (it holds the counts): the warning
+    // shows until then.
+    expect(s.saveBlocked(st())).toBe(true);
     mockF.lockedReads.clear();
+    await s.retrySave();
+    await settle();
     await restart();
     expect(st().kept.size + st().tossed.length).toBe(0);
   });
