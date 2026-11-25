@@ -213,24 +213,38 @@ export type SavePlan = {
   resets: number;
   /** The daily count to write after the marks (null: nothing to write, or the marks cannot be saved). */
   q: string | null;
+  /** The count goes down (an Undo), so it is written before the marks (the re-read 2 of 2026-11-25): killed between
+   *  the two writes, the larger count on disk then still matches the marks on disk, both ways. */
+  qFirst: boolean;
   quotaGen: number;
   repair: string | null;
 };
 /** One snapshot for a whole save pass (rule 43bp): the index, the marks and the count written from the same moment. */
-export function planSave(m: Model, skipHidden: boolean): SavePlan | null {
+export function planSave(m: Model, skipHidden: boolean, now: Date = new Date()): SavePlan | null {
   const { s, b } = m;
   const marksOk = canWriteMarks(m);
   const hidden = !skipHidden && canWriteHidden(m) ? JSON.stringify([...s.hidden.values()]) : null;
-  const marks = marksOk && b.marksV !== b.diskMarksV ? marksText(s) : null;
+  const marks = marksOk && b.marksV !== b.diskMarksV ? marksText(m, now) : null;
   const qt = quotaText(m);
   const q = marksOk && qt !== null && qt !== b.storedQuota ? qt : null;
+  const qFirst = q !== null && b.storedQuota !== null && !quota.exceeds(s.quota, quota.parse(b.storedQuota), now);
   const repair = !marksOk && b.quotaRepair !== null && b.storedQuota === null ? b.quotaRepair : null;
   if (hidden === null && marks === null && q === null && repair === null) return null;
-  return { hidden, hiddenV: b.hiddenV, marks, marksV: b.marksV, resets: b.resets, q, quotaGen: b.quotaGen, repair };
+  return { hidden, hiddenV: b.hiddenV, marks, marksV: b.marksV, resets: b.resets, q, qFirst, quotaGen: b.quotaGen, repair };
+}
+/** The count written with the marks. While the keychain is unread (or not read yet) it is the file's own count read
+ *  at start plus what was spent since, so the copy on disk is never dropped while it is the only one (the re-read 2
+ *  of 2026-11-25). */
+function fileCount(m: Model, now: Date): quota.Quota | null {
+  const { s, b } = m;
+  if ((b.quotaGen > 0 && !s.quotaUnread) || !b.fileQuota) return s.quota;
+  // Not read yet: what is in memory was spent this run. Read once and failing since: it already holds the stored count.
+  return b.quotaGen === 0 ? quota.addSpent(b.fileQuota, s.quota, now) : quota.atLeast(b.fileQuota, s.quota, now);
 }
 /** The marks file: the marks, the burst frames among them (only when there are any), and the daily count as it is
  *  with these marks, so a count the keychain never got (the app killed between the two writes) is read back (43bx). */
-function marksText(s: State): string {
+function marksText(m: Model, now: Date): string {
+  const s = m.s;
   const frames: Item[] = [];
   for (const id of s.kept) {
     const f = s.hidden.get(id);
@@ -242,7 +256,8 @@ function marksText(s: State): string {
   }
   const o: Record<string, unknown> = { v: 1, kept: [...s.kept], tossed: s.tossed, deleted: s.deleted };
   if (frames.length) o.frames = frames;
-  if (s.quota && !s.quotaUnread) o.quota = s.quota;
+  const q = fileCount(m, now);
+  if (q) o.quota = q;
   return JSON.stringify(o);
 }
 export const savedHidden = (m: Model, hiddenV: number): Step => same(book(m, { diskHiddenV: hiddenV }));
@@ -266,9 +281,15 @@ const dirtyHidden = (m: Model): Model => book(m, { diskHiddenV: -1 });
 const MARKS_VERSION = 1;
 /** The saved choices, or null when the file is damaged, cut off, not ours, or from a newer version. A bad entry
  *  inside an otherwise good file is skipped and counted in `dropped`, never a reason to lose the rest. */
-export function parseMarks(
-  raw: string,
-): { marks: Pick<State, 'kept' | 'tossed' | 'deleted'>; dropped: number; frames?: Item[]; quota?: quota.Quota } | null {
+/** A marks file as read. `quotaDamaged`: the count saved with it is there but damaged (counted in `dropped` too). */
+export type ParsedMarks = {
+  marks: Pick<State, 'kept' | 'tossed' | 'deleted'>;
+  dropped: number;
+  frames?: Item[];
+  quota?: quota.Quota;
+  quotaDamaged?: true;
+};
+export function parseMarks(raw: string): ParsedMarks | null {
   let m: unknown;
   try {
     m = JSON.parse(raw);
@@ -302,14 +323,23 @@ export function parseMarks(
     frames = o.frames.filter(validItem);
     dropped += o.frames.length - frames.length;
   } else if (o.frames !== undefined) dropped++;
-  const out: { marks: Pick<State, 'kept' | 'tossed' | 'deleted'>; dropped: number; frames?: Item[]; quota?: quota.Quota } = {
+  const out: ParsedMarks = {
     marks: { kept, tossed, deleted },
     dropped,
   };
   if (frames.length) out.frames = frames;
-  // The count saved with the choices only ever raises the keychain's (a damaged one is no reason to doubt the marks).
-  const q = quota.fromValue((m as { quota?: unknown }).quota);
-  if (q) out.quota = q;
+  // The count saved with the choices only ever raises the keychain's. A damaged one is no reason to doubt the marks,
+  // but it is no fresh allowance either (the re-read 2 of 2026-11-25): it counts as used up today, and the file as
+  // repaired, so its bytes are kept aside before the next save writes over them.
+  const rawQuota = (m as { quota?: unknown }).quota;
+  if (rawQuota !== undefined) {
+    const q = quota.fromValue(rawQuota);
+    if (q) out.quota = q;
+    else {
+      out.quotaDamaged = true;
+      out.dropped++;
+    }
+  }
   return out;
 }
 
@@ -416,9 +446,10 @@ export function marksRead(m: Model, r: MarksFound, listId: ListId, now: Date): S
   let framesAdded = false;
   // The count saved with the choices raises the keychain's: now, if that was read, or when it is (43bx).
   let quotaRaised = false;
-  const fq = r.found?.quota;
+  const fq = r.found?.quotaDamaged ? { day: quota.dayOf(now), used: quota.FREE_PER_DAY } : r.found?.quota;
   if (fq && m.b.quotaGen > 0 && !m.s.quotaUnread) {
-    const q = quota.atLeast(m.s.quota, fq, now);
+    // The keychain was read: the file adds what it holds beyond the count read, on top of what was spent since.
+    const q = quota.lift(m.s.quota, quota.parse(m.b.storedQuota), fq, now);
     if (q !== m.s.quota) {
       next = put(next, { quota: q });
       quotaRaised = true;
@@ -495,9 +526,10 @@ export function quotaRead(m: Model, gen: number, raw: string | null, now: Date):
   const damaged = raw !== null && !parsed;
   const stored = damaged ? { day: quota.dayOf(now), used: quota.FREE_PER_DAY } : parsed;
   const wasUnread = m.s.quotaUnread;
-  const spent = wasUnread || gen === 0 ? quota.addSpent(stored, m.s.quota, now) : stored;
-  // A count saved with the choices but never written to the keychain (killed between the two writes) counts (43bx).
-  const merged = m.b.fileQuota ? quota.atLeast(spent, m.b.fileQuota, now) : spent;
+  // A count saved with the choices but never written to the keychain (killed between the two writes) counts (43bx):
+  // the larger of the two saved counts, then what was spent meanwhile on top (the re-read 2 of 2026-11-25).
+  const saved = m.b.fileQuota ? quota.atLeast(stored, m.b.fileQuota, now) : stored;
+  const merged = wasUnread || gen === 0 ? quota.addSpent(saved, m.s.quota, now) : saved;
   const next = put(
     m,
     { quota: merged, quotaUnread: false },
@@ -870,7 +902,13 @@ export function deleteList(m: Model, ids: readonly string[]): string[] {
   return ids.filter(id => s.tossedSet.has(id) && !s.kept.has(id) && s.byId.has(id));
 }
 /** Photos asked again about burst frames iOS did not delete, with full access confirmed after (null: not asked). */
-export type StuckProof = { live: ReadonlyMap<string, lib.Live> | null; accessNow: lib.Access | null } | null;
+export type StuckProof = {
+  live: ReadonlyMap<string, lib.Live> | null;
+  accessNow: lib.Access | null;
+  /** Each frame's index entry when Photos was asked: one replaced since (found again by a newer scan) is newer than
+   *  the answer and keeps its toss (the re-read 2 of 2026-11-25). */
+  entries: ReadonlyMap<string, Item | undefined>;
+} | null;
 /** iOS answered. Only what Photos really deleted counts. A burst frame it did not delete leaves the bin uncounted
  *  only when Photos, asked again with full access still confirmed and nothing changed meanwhile, says it is no longer
  *  a frame there (deleted, hidden away, made its burst's own photo). Otherwise it may just not be shared any more
@@ -897,7 +935,7 @@ export function deleteDone(
   // Only a frame Photos no longer has at all leaves the bin uncounted. One it hid away or made its burst's own photo
   // still exists: it keeps its toss, out of view until a reload or scan shows it again (re-read 2026-11-25: a frame
   // hidden in Photos and unhidden after came back undecided).
-  const dropped = proven ? stuck.filter(id => !proof?.live?.get(id)) : [];
+  const dropped = proven ? stuck.filter(id => !proof?.live?.get(id) && proof?.entries.get(id) === s.hidden.get(id)) : [];
   const kept = stuck.filter(id => !dropped.includes(id));
   const out = new Set([...gone, ...dropped]);
   const items = s.items.filter(i => !gone.has(i.id));

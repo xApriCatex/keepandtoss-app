@@ -121,8 +121,12 @@ export function fromPhone(snap: Snapshot): { scored: Scored[]; pairs: Pair[] } {
 
 /** `from`: photo access when the scan began. A scan begun under Limited Access lists only the shared frames, even if
  *  full access came back before it finished, so the store must not take it as the whole list (re-read 2026-11-25). */
+/** A scan that may not heal the frame index: its list is added, never trusted as complete. */
+const NO_HEAL: store.ScanFrom = { access: null, epoch: -1 };
 function apply(snap: Snapshot, from: store.ScanFrom, phone = false) {
   if (!snap.scored) return;
+  // On the phone only a snapshot that says it was made with full access may heal (the re-read 2 of 2026-11-25).
+  if (phone && snap.report?.limited !== false) from = NO_HEAL;
   const { scored, pairs } = phone ? fromPhone(snap) : { scored: parseScored(snap.scored), pairs: parsePairs(snap.pairs) };
   // Only the scanner sees every frame of a burst; hand the store the ones it does not have.
   store.setHidden(hiddenItems(scored), from);
@@ -182,14 +186,20 @@ async function loadLatest(native: NonNullable<typeof SmartClear>, from: store.Sc
 async function nativeScan(force: boolean): Promise<ScanState['status']> {
   const native = SmartClear!;
   const from = store.scanStart();
+  // Only a snapshot this scan made may heal the frame index (the re-read 2 of 2026-11-25): a scan that stops before
+  // its first pass (too hot, busy) hands back the last snapshot, which may be an older one made under Limited Access.
+  let made = false;
   const sub = native.addListener('onProgress', p => {
     set({ phase: p.phase, done: p.done, total: p.total });
     // Each finished pass shows its piles at once (screenshots and videos after the first second).
-    if (p.finished) loadLatest(native, from).catch(() => {});
+    if (p.finished) {
+      made = true;
+      loadLatest(native, from).catch(() => {});
+    }
   });
   try {
     const status = await native.scan(force);
-    await loadLatest(native, from);
+    await loadLatest(native, status === 'done' || made ? from : NO_HEAL);
     if (status === 'cancelled' && !stopped && AppState.currentState !== 'active') resumeOnReturn = true;
     set({ status, phase: null, finishedAt: status === 'done' ? Date.now() : state.finishedAt });
     return status;

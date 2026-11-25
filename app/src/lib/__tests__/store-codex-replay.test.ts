@@ -104,6 +104,11 @@ jest.mock('../storage', () => ({
       if (mockF.failWrites.has(`remove:${n}`)) throw new Error('file busy');
       delete mockF.files[n];
     }),
+  // As on the phone: the main file goes only when the copy a save leaves aside is there.
+  discardMain: (n: string) =>
+    mockAsk(`discard:${n}`, () => {
+      if (mockF.files[`${n}.old`] !== undefined) delete mockF.files[n];
+    }),
   readSecret: (k: string) =>
     mockAsk('readSecret', () => {
       if (mockF.keychainLocked) throw new Error('keychain locked');
@@ -701,5 +706,196 @@ describe('re-read 2026-11-25', () => {
     await Promise.all([r1, r2]);
     await settle();
     expect(st().hiddenLocked).toBe(false);
+  });
+});
+
+// The second outside re-read of the rebuilt layer (reports/kt-save-rebuild-reread2-2026-11-25.md), replayed. The two
+// findings about the phone's own files are in store-native-files.test.ts, the cached scan in smartclear-heal.test.ts.
+describe('re-read 2 2026-11-25', () => {
+  const fakeAll = () =>
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'clearImmediate', 'queueMicrotask', 'hrtime', 'performance'] });
+
+  it('a count saved with the choices that is damaged gives no free decisions, and is kept aside (Medium)', async () => {
+    const raw = JSON.stringify({ v: 1, kept: ['A'], tossed: [], deleted: 0, quota: { day: '2026-11-25', used: 0, past: { '2026-11-24': 'x' } } });
+    mockF.files['marks.json'] = raw;
+    await boot();
+    expect(st().kept.has('A')).toBe(true);
+    expect(s.freeLeft(new Date(T0))).toBe(0);
+    expect(st().marksNotice).toBe('repaired');
+    keep('B');
+    await settle();
+    expect(mockF.files['marks.unreadable.json']).toBe(raw);
+    await restart();
+    expect(s.freeLeft(new Date(T0))).toBe(0);
+  });
+
+  it('a late marks read adds the charge the keychain missed on top of one made since: each counts once (Medium)', async () => {
+    mockF.files['secret:quota'] = JSON.stringify({ day: '2026-11-25', used: 12 });
+    mockF.files['marks.json'] = JSON.stringify({ v: 1, kept: ['A'], tossed: [], deleted: 0, quota: { day: '2026-11-25', used: 13 } });
+    mockF.lockedReads.add('marks.json');
+    await boot();
+    expect(st().marksLocked).toBe(true);
+    expect(s.decide('B', 'keep', false)).toMatchObject({ charged: '2026-11-25' });
+    mockF.lockedReads.clear();
+    await s.retrySave();
+    await settle();
+    expect(s.freeLeft(new Date(T0))).toBe(86);
+    await restart();
+    expect(st().kept.has('A') && st().kept.has('B')).toBe(true);
+    expect(s.freeLeft(new Date(T0))).toBe(86);
+  });
+
+  it('while the keychain cannot be read, the marks file keeps the count it was opened with (Medium)', async () => {
+    mockF.files['marks.json'] = JSON.stringify({ v: 1, kept: ['A'], tossed: [], deleted: 0, quota: { day: '2026-11-25', used: 12 } });
+    mockF.keychainLocked = true;
+    await boot();
+    keep('B'); // a paid choice
+    await settle();
+    expect(disk().kept.sort()).toEqual(['A', 'B']);
+    expect(JSON.parse(mockF.files['marks.json']).quota).toEqual({ day: '2026-11-25', used: 12 });
+  });
+
+  it.each([['writeSecret'], ['write:marks.json']])(
+    'an Undo killed between its two writes (%s held) leaves the count matching the choices (Medium)',
+    async held => {
+      await boot();
+      expect(s.decide('A', 'keep', false)).toMatchObject({ charged: '2026-11-25' });
+      await settle();
+      expect(mockF.files['secret:quota']).toContain('"used":1');
+      hold(held);
+      expect(s.unmark('A', '2026-11-25', 'keep')).toBe(true);
+      expect(s.freeLeft(new Date(T0))).toBe(100);
+      await settle();
+      await restart();
+      const kept = st().kept.has('A');
+      expect(s.freeLeft(new Date(T0))).toBe(kept ? 99 : 100);
+    },
+  );
+
+  it('choices waiting behind two slow writes of one pass show the save warning after 3 s in all (Medium)', async () => {
+    fakeAll();
+    jest.setSystemTime(T0);
+    await boot();
+    hold('write:marks.json', 'writeSecret');
+    expect(s.decide('A', 'keep', false)).toMatchObject({ charged: '2026-11-25' });
+    toss('B');
+    keep('C');
+    await settle();
+    jest.advanceTimersByTime(2900);
+    await land('write:marks.json'); // the marks land just in time; the keychain write is slow too
+    expect(s.saveBlocked(st())).toBe(false);
+    jest.advanceTimersByTime(200);
+    expect(s.saveBlocked(st())).toBe(true);
+    await land('writeSecret');
+    await settle();
+    expect(s.saveBlocked(st())).toBe(false);
+    expect(disk().kept.sort()).toEqual(['A', 'C']);
+  });
+
+  it('a Bin frame Photos called gone, restored and found again by a newer scan before the reply, keeps its Toss (Medium)', async () => {
+    mockF.frames = new Set(['F']);
+    await boot();
+    s.setHidden(frames());
+    toss('F');
+    await settle();
+    expect(s.binIds()).toEqual(['F']);
+    hold('deleteItems');
+    const emptied = s.emptyBin(['F']);
+    await settle();
+    mockF.frames.delete('F'); // iOS skipped it, and Photos now says it is gone
+    hold('checkAccess');
+    await land('deleteItems');
+    mockF.frames.add('F'); // restored, and a fresh scan finds it before the final access reply
+    s.setHidden(frames());
+    await land('checkAccess');
+    expect(await emptied).toBe(0);
+    await settle();
+    await restart();
+    expect(s.binIds()).toContain('F');
+  });
+
+  it('a kept photo restored while the reload asks about access keeps its Keep (Medium)', async () => {
+    await boot();
+    keep('A');
+    await settle();
+    mockF.items.delete('A');
+    hold('check');
+    void s.reload();
+    await settle();
+    await landThen('check', () => hold('checkAccess')); // Photos says A is gone...
+    mockF.items.add('A'); // ...and it is restored before the access reply
+    await land('checkAccess');
+    libChanged();
+    await settle();
+    expect(st().kept.has('A')).toBe(true);
+    await restart();
+    expect(st().kept.has('A')).toBe(true);
+  });
+
+  it('a copy-aside write that hangs at start-up does not keep the app on its splash screen (Medium)', async () => {
+    fakeAll();
+    jest.setSystemTime(T0);
+    const damaged = '{"v":1,"kept":["A"';
+    mockF.files['marks.json'] = damaged;
+    mockF.gen++;
+    mockF.held.clear();
+    mockF.waiting = [];
+    hold('write:marks.unreadable.json');
+    jest.isolateModules(() => {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      s = require('../store');
+    });
+    let started = false;
+    void s.init().then(() => (started = true));
+    await settle();
+    expect(started).toBe(false);
+    jest.advanceTimersByTime(3100);
+    await settle();
+    expect(started).toBe(true);
+    expect(st().ready).toBe(true);
+    expect(s.saveBlocked(st())).toBe(true); // saving stays off, and says so
+    keep('C');
+    await settle();
+    expect(mockF.files['marks.json']).toBe(damaged);
+    await land('write:marks.unreadable.json');
+    await s.retrySave();
+    await settle();
+    expect(mockF.files['marks.unreadable.json']).toBe(damaged);
+    expect(s.saveBlocked(st())).toBe(false);
+    expect(disk().kept).toEqual(['C']);
+  });
+
+  it('the save warning clears once a slow write lands after Try again (Low)', async () => {
+    fakeAll();
+    jest.setSystemTime(T0);
+    await boot();
+    hold('write:marks.json');
+    keep('A');
+    await settle();
+    jest.advanceTimersByTime(3100);
+    expect(s.saveBlocked(st())).toBe(true);
+    const retried = s.retrySave();
+    await land('write:marks.json');
+    await retried;
+    await settle();
+    expect(disk().kept).toEqual(['A']);
+    expect(s.saveBlocked(st())).toBe(false);
+  });
+
+  it('Start over whose cleanup fails twice says so, and Try again finishes it (Low)', async () => {
+    mockF.files['marks.json'] = JSON.stringify({ v: 1, kept: ['A'], tossed: [], deleted: 0 });
+    mockF.files['marks.unreadable.json'] = 'OLD';
+    await boot();
+    mockF.failWrites.add('marks.forget-owed');
+    mockF.failWrites.add('remove:marks.unreadable.json');
+    s.startOver();
+    await settle();
+    expect(st().kept.size).toBe(0);
+    expect(s.saveBlocked(st())).toBe(true);
+    mockF.failWrites.clear();
+    await s.retrySave();
+    await settle();
+    expect(mockF.files['marks.unreadable.json']).toBeUndefined();
+    expect(s.saveBlocked(st())).toBe(false);
   });
 });

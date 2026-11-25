@@ -99,6 +99,45 @@ export function atLeast(a: Quota | null, b: Quota | null, now: Date): Quota | nu
   return JSON.stringify(out) === JSON.stringify(a) ? a : out;
 }
 
+/** Every day a count covers, by day. */
+function days(q: Quota | null, now: Date): Record<string, number> {
+  if (!q) return {};
+  const c = current(q, now);
+  return { ...(c.past ?? {}), [c.day]: c.used };
+}
+function fromDays(d: Record<string, number>, now: Date): Quota {
+  const day = dayOf(now);
+  const used = d[day] ?? 0;
+  const past: Record<string, number> = {};
+  for (const k of Object.keys(d).filter(k => k !== day).sort().slice(-KEEP_DAYS)) past[k] = d[k];
+  return Object.keys(past).length ? { day, used, past } : { day, used };
+}
+
+/** Day by day: `cur` plus whatever `file` holds beyond `base`. `base` is the keychain's count as it was read, `cur`
+ *  that count plus what this run spent since, `file` the count saved with the choices, which may hold charges the
+ *  keychain never got (killed between the two writes). Each charge counts once: the larger of `cur` and `file` (the
+ *  re-read 2 of 2026-11-25) let the file's missing charge hide one made since. */
+export function lift(cur: Quota | null, base: Quota | null, file: Quota | null, now: Date): Quota | null {
+  if (!file) return cur;
+  const c = days(cur, now);
+  const b = days(base, now);
+  let changed = false;
+  for (const [k, n] of Object.entries(days(file, now))) {
+    const extra = n - (b[k] ?? 0);
+    if (extra > 0) {
+      c[k] = (c[k] ?? 0) + extra;
+      changed = true;
+    }
+  }
+  return changed ? fromDays(c, now) : cur;
+}
+
+/** True when `a` counts more than `b` on some day (a count going up, which may be written only after its marks). */
+export function exceeds(a: Quota | null, b: Quota | null, now: Date): boolean {
+  const db = days(b, now);
+  return Object.entries(days(a, now)).some(([k, n]) => n > (db[k] ?? 0));
+}
+
 /** A whole set at once (Smart Clear): n decisions in one step. */
 export function spendN(q: Quota | null, now: Date, n: number): Quota {
   const c = current(q, now);

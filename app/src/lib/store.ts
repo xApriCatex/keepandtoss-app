@@ -92,6 +92,9 @@ function side<T>(f: () => Promise<T>): Promise<T> {
   sideChain = p.catch(() => {});
   return p;
 }
+/** Start over's removal of the damaged copy has not gone through: the save warning stays and Try again redoes it (the
+ *  re-read 2 of 2026-11-25: with the note unwritten too, nothing would ever have tried again). */
+let forgetOwed = false;
 /** Removes the damaged copy kept aside, noting it on disk first so a removal that fails is tried again at launch. */
 async function forgetDamagedCopy() {
   try {
@@ -100,9 +103,30 @@ async function forgetDamagedCopy() {
   try {
     await removeText(UNREADABLE_FILE);
     await removeText(FORGET_NOTE);
+    forgetOwed = false;
   } catch {
-    // The note stays: the next launch tries again.
+    // The note stays, if it could be written: the next launch tries again, and so does Try again now.
+    forgetOwed = true;
+    dispatch(m => C.setSaveFailed(m, true));
   }
+}
+/** A side-file job still running after STALL_MS is not waited for any longer (it carries on behind): start-up never
+ *  hangs on one, and Try again is never stuck behind it (the re-read 2 of 2026-11-25). */
+function within<T>(p: Promise<T>, late: T): Promise<T> {
+  return new Promise<T>(res => {
+    const t = setTimeout(() => res(late), STALL_MS);
+    (t as { unref?: () => void }).unref?.();
+    p.then(
+      v => {
+        clearTimeout(t);
+        res(v);
+      },
+      () => {
+        clearTimeout(t);
+        res(late);
+      },
+    );
+  });
 }
 
 // ---- saving: one loop, one snapshot per pass ----
@@ -116,34 +140,80 @@ let writing: Promise<void> | null = null;
 let pending = false;
 /** Counts Try again taps: one tapped while a pass is writing earns another pass even if that one fails. */
 let retries = 0;
-/** A write that has not finished after this long shows the save warning (the re-read of 2026-11-25): a write that
- *  hangs must never look like a save while the choices made after it wait in memory. */
+/** A change not on disk this long after it was made shows the save warning (the re-reads of 2026-11-25): a write that
+ *  hangs must never look like a save while the choices made after it wait in memory. Timed from the change, across
+ *  every write and pass it waits for, never per write. */
 const STALL_MS = 3000;
-function watched<T>(p: Promise<T>): Promise<T> {
-  const t = setTimeout(() => dispatch(m => C.setSaveFailed(m, true)), STALL_MS);
-  (t as { unref?: () => void }).unref?.();
-  return p.finally(() => clearTimeout(t));
+/** When the oldest change made while a pass was writing was made (null: none since that pass began). */
+let owedSince: number | null = null;
+let stall: ReturnType<typeof setTimeout> | null = null;
+function stallFrom(since: number | null) {
+  if (stall) clearTimeout(stall);
+  stall = null;
+  if (since === null) return;
+  stall = setTimeout(() => dispatch(m => C.setSaveFailed(m, true)), Math.max(0, since + STALL_MS - Date.now()));
+  (stall as { unref?: () => void }).unref?.();
+}
+/** Everything owed is on disk: the save warning goes (unless Start over's removal is still owed). */
+function allSaved() {
+  if (model.s.saveFailed && !forgetOwed) dispatch(m => C.setSaveFailed(m, false));
 }
 function save() {
   pending = true;
-  // Checked before the loop starts: a loop that ended at once would clear `writing` before it was even set.
-  if (writing || !C.saveDue(model)) return;
+  if (writing) {
+    owedSince ??= Date.now();
+    return;
+  }
+  // Checked before the loop starts: a loop that ended at once would clear `writing` before it was even set. Nothing
+  // owed: a warning left by a write that landed late, or by one a Try again redid, goes now.
+  if (!C.saveDue(model)) {
+    allSaved();
+    return;
+  }
+  const start = Date.now();
   writing = (async () => {
     // An index write that failed is not tried again in this run (Try again does), but the ordinary choices carry on.
     let indexFailed = false;
+    let ok = true;
     let seen = retries;
+    let since: number | null = start;
     while (pending) {
       pending = false;
+      // Every change made so far is in this pass's snapshot: the oldest of them sets the deadline.
+      stallFrom(since ?? owedSince ?? Date.now());
+      since = null;
+      owedSince = null;
       if (retries !== seen) {
         seen = retries;
         indexFailed = false;
       }
-      const p = C.planSave(model, indexFailed);
+      const p = C.planSave(model, indexFailed, new Date());
       if (!p) break;
       let failed = false;
+      // The daily count: after the marks it paid for are on disk (or already were), or first when it goes down (an
+      // Undo), so wherever the app is killed the larger count on disk matches the marks on disk.
+      const putQuota = async (): Promise<boolean> => {
+        if (p.q === null) return true;
+        // A keychain read landed during the writes: this count is older than the one read, so plan again.
+        if (model.b.quotaGen !== p.quotaGen || model.s.quotaUnread) {
+          pending = true;
+          return true;
+        }
+        if (p.q === model.b.storedQuota) return true;
+        const q = p.q;
+        try {
+          await writeSecret(QUOTA_KEY, q);
+          // Remembered as stored only once the keychain took it (M1).
+          dispatch(m => C.savedQuota(m, q, p.quotaGen));
+          return true;
+        } catch {
+          return false;
+        }
+      };
+      if (p.qFirst && !(await putQuota())) failed = true;
       if (p.hidden !== null) {
         try {
-          await watched(writeText(HIDDEN_FILE, p.hidden));
+          await writeText(HIDDEN_FILE, p.hidden);
           dispatch(m => C.savedHidden(m, p.hiddenV));
         } catch {
           indexFailed = true;
@@ -154,31 +224,18 @@ function save() {
       let marksOnDisk = p.marks === null;
       if (p.marks !== null) {
         try {
-          await watched(writeText(MARKS_FILE, p.marks));
+          await writeText(MARKS_FILE, p.marks);
           dispatch(m => C.savedMarks(m, p.marksV, p.resets));
           marksOnDisk = true;
         } catch {
           failed = true;
         }
       }
-      if (!failed && p.q !== null && marksOnDisk) {
-        // A keychain read landed during the writes: this count is older than the one read, so plan again.
-        if (model.b.quotaGen !== p.quotaGen || model.s.quotaUnread) pending = true;
-        else if (p.q !== model.b.storedQuota) {
-          const q = p.q;
-          try {
-            await watched(writeSecret(QUOTA_KEY, q));
-            // Remembered as stored only once the keychain took it (M1).
-            dispatch(m => C.savedQuota(m, q, p.quotaGen));
-          } catch {
-            failed = true;
-          }
-        }
-      }
+      if (!failed && !p.qFirst && marksOnDisk && !(await putQuota())) failed = true;
       if (!failed && p.repair !== null) {
         const q = p.repair;
         try {
-          await watched(writeSecret(QUOTA_KEY, q));
+          await writeSecret(QUOTA_KEY, q);
           dispatch(m => C.savedRepair(m, q));
         } catch {
           // The damaged count could not be written over: say so (Try again), never carry on as if it were.
@@ -192,10 +249,13 @@ function save() {
           pending = true;
           continue;
         }
+        ok = false;
         break;
       }
-      if (model.s.saveFailed && !pending && !indexFailed) dispatch(m => C.setSaveFailed(m, false));
     }
+    stallFrom(null);
+    owedSince = null;
+    if (ok && !indexFailed) allSaved();
     writing = null;
   })();
 }
@@ -207,6 +267,7 @@ export function dismissMarksNotice() {
 /** Try again: reads what could not be read, then saves. */
 export async function retrySave() {
   retries++;
+  if (forgetOwed) await within(side(forgetDamagedCopy), undefined);
   if (model.s.marksLocked || model.s.hiddenLocked) await loadMarks();
   if (model.s.quotaUnread) await readQuota();
   save();
@@ -287,11 +348,14 @@ async function readHidden(): Promise<void> {
 async function readMarks(): Promise<boolean> {
   const resetsAtStart = model.b.resets;
   // A damaged copy an earlier Start over could not remove goes first, before a newer copy could take its name.
-  await side(async () => {
-    try {
-      if ((await readText(FORGET_NOTE)) !== null) await forgetDamagedCopy();
-    } catch {}
-  });
+  await within(
+    side(async () => {
+      try {
+        if ((await readText(FORGET_NOTE)) !== null) await forgetDamagedCopy();
+      } catch {}
+    }),
+    undefined,
+  );
   await readHidden(); // its own lock never stops the ordinary choices from saving
   if (model.b.marksLoaded) return true;
   let unreadable: string | null = null;
@@ -308,6 +372,13 @@ async function readMarks(): Promise<boolean> {
       dispatch(C.marksLocked);
       return false;
     }
+    if (raw === '' && name === MARKS_FILE) {
+      // An empty main file is a cut-off save, not "nothing saved" (the re-read 2 of 2026-11-25): the copy beside it is
+      // read, and the empty one is moved out of its way like a damaged one.
+      mainBad = true;
+      notice = 'unreadable';
+      continue;
+    }
     if (!raw) continue;
     const m = parseMarks(raw);
     if (m) {
@@ -315,37 +386,46 @@ async function readMarks(): Promise<boolean> {
       if (m.dropped) {
         unreadable = unreadable === null ? raw : `${unreadable}\n${raw}`;
         notice = 'repaired';
-      } else if (unreadable !== null) notice = 'repaired';
+      } else if (unreadable !== null || mainBad) notice = 'repaired';
       break;
     }
-    unreadable ??= raw;
+    // Both files damaged: the bytes of each are kept (the re-read 2 of 2026-11-25), not only the first one's.
+    unreadable = unreadable === null ? raw : `${unreadable}\n${raw}`;
     if (name === MARKS_FILE) mainBad = true;
     notice = 'unreadable';
   }
-  if (unreadable !== null) {
+  if (unreadable !== null || (mainBad && found)) {
     // Keep the damaged bytes before any save can overwrite them; if that copy cannot be written, saving stays off.
     const bytes = unreadable;
-    const kept = await side(async () => {
-      // Read before Start over (or before the marks were read another way): these bytes are forgotten, not kept.
-      if (model.b.marksLoaded || model.b.resets !== resetsAtStart) return true;
-      try {
-        await writeText(UNREADABLE_FILE, bytes);
-        // This newer copy replaced the one owed a removal: the note must not remove it at the next launch. A note
-        // that cannot be removed keeps saving off, or the next launch would remove the only copy of these bytes.
-        await removeText(FORGET_NOTE);
-        if (mainBad && found) await discardMain(MARKS_FILE);
-        return true;
-      } catch {
-        return false;
-      }
-    });
+    // A copy that hangs is given up on for now: start-up goes on with saving off, and Try again reads again.
+    const kept = await within(
+      side(async () => {
+        // Read before Start over (or before the marks were read another way): these bytes are forgotten, not kept.
+        if (model.b.marksLoaded || model.b.resets !== resetsAtStart) return true;
+        try {
+          if (bytes !== null) {
+            await writeText(UNREADABLE_FILE, bytes);
+            // This newer copy replaced the one owed a removal: the note must not remove it at the next launch. A note
+            // that cannot be removed keeps saving off, or the next launch would remove the only copy of these bytes.
+            await removeText(FORGET_NOTE);
+            // The removal owed was for the copy this one replaced: owed no longer.
+            forgetOwed = false;
+          }
+          if (mainBad && found) await discardMain(MARKS_FILE);
+          return true;
+        } catch {
+          return false;
+        }
+      }),
+      false,
+    );
     if (!kept) {
       dispatch(C.marksLocked);
       return false;
     }
   }
   const r = dispatch(m => C.marksRead(m, { found, notice, keptAside: unreadable !== null, resetsAtStart }, listId, new Date()));
-  if (r.forget) await side(forgetDamagedCopy);
+  if (r.forget) await within(side(forgetDamagedCopy), undefined);
   return true;
 }
 
@@ -460,6 +540,12 @@ async function loadOnce() {
   let accessNow: lib.Access | null | undefined;
   if (!C.loadStale(model, ask) && (C.framesAfter(model, ask, frameLive).hidden !== model.s.hidden || gone?.size))
     accessNow = await lib.checkAccess().catch(() => null);
+  // Asked once more after access was confirmed (the re-read 2 of 2026-11-25): a photo restored while access was being
+  // asked is back before this read lands, and keeps its mark. No answer: nothing goes.
+  if (gone?.size && accessNow === 'all') {
+    const back = await check([...gone], false).catch(() => undefined);
+    gone = back ? new Set([...gone].filter(id => !back.has(id))) : null;
+  }
   const out = dispatch(m => C.libraryLoaded(m, { ask, items, frameLive, gone, askedSeq, accessNow, accessBefore }));
   if (out === 'again') again = true;
 }
@@ -581,9 +667,10 @@ export async function emptyBin(shown?: readonly string[]): Promise<number | 'can
   if (Array.isArray(r) && !d.limited) {
     const stuck = send.filter(id => !r.includes(id) && model.s.hidden.has(id));
     if (stuck.length) {
+      const entries = new Map(stuck.map(id => [id, model.s.hidden.get(id)]));
       const live = await check(stuck, false).catch(() => null);
       const accessNow = await lib.checkAccess().catch(() => null);
-      proof = { live, accessNow };
+      proof = { live, accessNow, entries };
     }
   }
   return dispatch(m => C.deleteDone(m, send, r, d, proof));
