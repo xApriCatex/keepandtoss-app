@@ -35,6 +35,10 @@ jest.mock('../storage', () => ({
     if (mockBroken.has(`remove:${n}`)) throw new Error('file busy');
     for (const k of [n, `${n}.old`, `${n}.tmp`]) delete mockFiles[k];
   },
+  discardMain: async (n: string) => {
+    if (mockBroken.has(`discard:${n}`)) throw new Error('file busy');
+    if (mockFiles[`${n}.old`] !== undefined) delete mockFiles[n];
+  },
   readSecret: async (k: string) => mockFiles[`secret:${k}`] ?? null,
   writeSecret: async (k: string, v: string) => {
     mockFiles[`secret:${k}`] = v;
@@ -42,9 +46,10 @@ jest.mock('../storage', () => ({
 }));
 
 type Store = typeof import('../store');
-async function boot(files: Record<string, string>): Promise<Store> {
+async function boot(files: Record<string, string>, broken: string[] = []): Promise<Store> {
   for (const k of Object.keys(mockFiles)) delete mockFiles[k];
   mockBroken.clear();
+  for (const k of broken) mockBroken.add(k);
   Object.assign(mockPhotos, { fav: new Set(), hidden: new Set(), fails: false });
   Object.assign(mockFiles, files);
   let store!: Store;
@@ -89,7 +94,22 @@ it.each([
 it('a damaged main file falls back to the copy a save leaves aside', async () => {
   const s = await boot({ 'marks.json': '{"v":1,"kept":["a"', 'marks.json.old': good });
   expect([...s.getState().kept]).toEqual(['a', 'b']);
-  expect(s.getState().deleted).toBe(4);
+  expect(s.getState().deleted).toBe(4);  // Re-read 2026-11-25: the damaged bytes are kept aside too, and the damaged file moved out of the good copy's way.
+  expect(mockFiles['marks.unreadable.json']).toBe('{"v":1,"kept":["a"');
+  expect(mockFiles['marks.json']).toBeUndefined();
+  expect(mockFiles['marks.json.old']).toBe(good);
+  expect(s.getState().marksNotice).toBe('repaired');
+  expect(s.getState().marksLocked).toBe(false);
+});
+
+it('a damaged main file that cannot be moved out of the way keeps saving off', async () => {
+  const s = await boot({ 'marks.json': '{"v":1,"kept":["a"', 'marks.json.old': good }, ['discard:marks.json']);
+  expect(s.getState().marksLocked).toBe(true);
+  expect(mockFiles['marks.json.old']).toBe(good);
+  mockBroken.clear();
+  await s.retrySave();
+  expect(s.getState().marksLocked).toBe(false);
+  expect([...s.getState().kept]).toEqual(['a', 'b']);
 });
 
 it('one bad entry is skipped with a notice and the rest load', async () => {

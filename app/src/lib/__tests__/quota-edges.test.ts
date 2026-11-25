@@ -14,11 +14,16 @@ it('a saved record keeps its past days, so moving the clock back after a reload 
   expect(left(q, at('2026-11-10'))).toBe(FREE_PER_DAY - 80);
 });
 
-it('past days in a saved record are cleaned: bad counts dropped, fractions and negatives fixed', () => {
-  const q = parse(JSON.stringify({ day: '2026-11-11', used: 3, past: { a: 'x', b: 2.7, c: -4, d: null } }));
-  expect(q).toEqual({ day: '2026-11-11', used: 3, past: { b: 2, c: 0 } });
-  expect(parse(JSON.stringify({ day: '2026-11-11', used: 3, past: 'junk' }))).toEqual({ day: '2026-11-11', used: 3 });
+it('a saved record with any damaged past day is damaged as a whole (re-read 2026-11-25)', () => {
+  // Moving the clock back to a day whose entry was damaged must not refill it.
+  for (const past of [{ a: 'x' }, { '2026-11-10': 2.7 }, { '2026-11-10': -4 }, { '2026-11-10': null }, { x: 1 }, { '2026-02-30': 1 }, 'junk', null, [1]])
+    expect(parse(JSON.stringify({ day: '2026-11-11', used: 3, past }))).toBeNull();
   expect(parse(JSON.stringify({ day: '2026-11-11', used: 3, past: {} }))).toEqual({ day: '2026-11-11', used: 3 });
+  expect(parse(JSON.stringify({ day: '2026-11-11', used: 3, past: { '2026-11-10': 7 } }))).toEqual({
+    day: '2026-11-11',
+    used: 3,
+    past: { '2026-11-10': 7 },
+  });
 });
 
 it('a record with no usable day or count is thrown away rather than giving an allowance of NaN', () => {
@@ -50,9 +55,8 @@ it('undoing a set gives its decisions back, never below zero, and ignores nonsen
   expect(spendN(q, at('2026-11-11'), 2.9).used).toBe(32);
 });
 
-it("a record whose past days are missing or null still keeps today's count, and today's record is used as is", () => {
-  expect(parse('{"day":"2026-11-16","used":30,"past":null}')).toEqual({ day: '2026-11-16', used: 30 });
-  expect(parse('{"day":"2026-11-16","used":30,"past":"x"}')).toEqual({ day: '2026-11-16', used: 30 });
+it("a record whose past days are missing keeps today's count, and today's record is used as is", () => {
+  expect(parse('{"day":"2026-11-16","used":30}')).toEqual({ day: '2026-11-16', used: 30 });
   const q: Quota = { day: '2026-11-16', used: 30, past: { '2026-11-15': 100 } };
   expect(current(q, at('2026-11-16'))).toBe(q);
 });

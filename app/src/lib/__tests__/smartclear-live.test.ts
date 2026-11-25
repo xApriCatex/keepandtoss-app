@@ -122,7 +122,7 @@ it('a saved burst frame that has gone from Photos, or been hidden there, is drop
   expect(store.getState().byId.has(mockPh(103))).toBe(false);
 });
 
-it('emptying the bin counts only what Photos really deleted, and a frame it could not delete leaves the bin', async () => {
+it('emptying the bin counts only what Photos really deleted; a frame it skipped because it is hidden keeps its Toss', async () => {
   // In the bin: 5, 14 (listed) and 101 (a burst frame). 101 is hidden away in Photos before the bin is emptied.
   expect(store.binIds().sort()).toEqual([mockPh(5), mockPh(14), mockPh(101)].sort());
   mockLib.live[mockPh(101)] = { away: true };
@@ -132,8 +132,10 @@ it('emptying the bin counts only what Photos really deleted, and a frame it coul
   expect(n).toBe(2);
   const s = store.getState();
   expect(s.deleted).toBe(before + 2);
-  expect(s.tossed).toEqual([]);
-  expect(s.hidden.has(mockPh(101))).toBe(false);
+  // Re-read 2026-11-25: a frame hidden away still exists; unhidden later it must come back tossed, not undecided.
+  expect(s.tossed).toEqual([mockPh(101)]);
+  expect(s.hidden.has(mockPh(101))).toBe(true);
+  expect(store.binIds()).toEqual([]);
   expect(s.byId.has(mockPh(5))).toBe(false);
   expect(s.items.some(i => i.id === mockPh(14))).toBe(false);
 });
