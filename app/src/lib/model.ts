@@ -33,8 +33,8 @@ export type State = {
   /** The last save failed (a full phone, say). Kept and retried on the next change or return. */
   saveFailed: boolean;
   /** 'unreadable': the saved choices could not be read (damaged, cut off, or from a newer version), so sorting
-   *  starts fresh. 'repaired': a few damaged entries were skipped and the rest loaded. Either way the file was kept
-   *  aside as marks.unreadable.json, and Home says so until it is dismissed. */
+   *  starts fresh. 'repaired': a few damaged entries were skipped and the rest loaded. Either way the damaged bytes are
+   *  kept aside in the database, and Home says so until it is dismissed. */
   marksNotice: 'unreadable' | 'repaired' | null;
   /** The database could not be opened or read (the phone still locked after a restart, say). Nothing that would change
    *  it is made meanwhile: no choice shows before it is saved. Read again on return to the app, or by Try again. */
@@ -228,10 +228,9 @@ export function mirrored(m: Model, text: string, now: Date): Step {
 
 // ---- reading what was saved ----
 const MARKS_VERSION = 1;
-/** A 1.1.0 choices file (marks.json) as the one-time import (db.ts) and the browser preview read it: the choices, or
- *  null when the file is damaged, cut off, not ours, or from a newer version. A bad entry
- *  inside an otherwise good file is skipped and counted in `dropped`, never a reason to lose the rest. */
-/** A marks file as read. `quotaDamaged`: the count saved with it is there but damaged (counted in `dropped` too). */
+/** A 1.1.0 choices file (marks.json) as the one-time import (db.ts) and the browser preview read it. A bad entry
+ *  inside an otherwise good file is skipped and counted in `dropped`, never a reason to lose the rest.
+ *  `quotaDamaged`: the count saved with it is there but damaged (counted in `dropped` too). */
 export type ParsedMarks = {
   marks: Pick<State, 'kept' | 'tossed' | 'deleted'>;
   dropped: number;
@@ -284,8 +283,8 @@ export function parseMarks(raw: string): ParsedMarks | null {
   let deleted = 0;
   if (typeof o.deleted === 'number' && Number.isFinite(o.deleted) && o.deleted >= 0) deleted = Math.floor(o.deleted);
   else if (o.deleted !== undefined) dropped++;
-  // The burst frames among the marked photos, saved with their marks in the one file (so a frame's choice is never on
-  // disk without the frame, whatever happened to the index file).
+  // The burst frames among the marked photos, which 1.1.0 saved with their marks in the one file (so a frame's choice
+  // is never imported without the frame, whatever happened to the index file).
   let frames: Item[] = [];
   if (Array.isArray(o.frames)) {
     frames = o.frames.filter(validItem);
@@ -629,7 +628,7 @@ export function setHidden(m: Model, list: readonly Item[], listId: ListId, from:
 // ---- decisions ----
 const free = (s: State) => isLive(s.access);
 /** Today's free count is not known: the database, which holds it, could not be read (the re-read 3 of 2026-11-25:
- *  100 in the locked file and 99 in the keychain let a 101st free swipe through), or it holds none and the keychain's
+ *  100 in the locked 1.1.0 file and 99 in the keychain let a 101st free swipe through), or it holds none and the keychain's
  *  mirror could not be read either. Free decisions pause until it is known; Unlimited carries on. */
 export const countUnknown = (s: State) => s.quotaUnread || s.marksLocked;
 const notCounted = (m: Model) => !m.b.counted || countUnknown(m.s);
@@ -779,7 +778,7 @@ export function sendable(m: Model, id: string): boolean {
   return b.marksLoaded && !s.marksLocked && s.tossedSet.has(id) && !s.kept.has(id) && !s.held.has(id);
 }
 /** "Toss them again" in the Bin: the person has looked at these held Tosses and confirms them. They become ordinary
- *  Tosses, saved as such, and may be deleted once the file holds them. Nothing held, or none of these: 0. */
+ *  Tosses, saved as such, and may be deleted once the database holds them. Nothing held, or none of these: 0. */
 export function confirmHeld(m: Model, ids: readonly string[]): Step<number | 'deleting'> {
   // Only the photos named, never "all held" (re-read 8 of 2026-11-25: the Bin's button confirmed held photos it was not
   // showing, out of a Limited choice, and one was deleted once back in view).
