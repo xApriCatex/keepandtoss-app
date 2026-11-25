@@ -82,9 +82,14 @@ it('a good file is imported with no message, and kept on disk until the next lau
   expect(st.marksNotice).toBeNull();
   expect(must()).toMatchObject({ kept: ['a', 'b'], tossed: ['c'], held: [], deleted: 4, aside: false, import: 'done' });
   expect(mockFiles['marks.json']).toBe(good);
-  // The next launch reads the database, not the file, then removes the file.
-  const again = await boot({ ...mockFiles, 'marks.json': JSON.stringify({ v: 1, kept: ['z'], tossed: [], deleted: 0 }) }, [], true);
-  expect([...again.getState().kept]).toEqual(['a', 'b']);
+  // The next launch reads the database. A file that changed since is imported again on top (its Keeps come in, its
+  // Toss never undoes a Keep, a new Toss would be held) and stays until a launch finds it unchanged (Codex SQLite
+  // read 1, High 3).
+  const z = JSON.stringify({ v: 1, kept: ['z'], tossed: ['a'], deleted: 0 });
+  const again = await boot({ ...mockFiles, 'marks.json': z }, [], true);
+  expect([...again.getState().kept].sort()).toEqual(['a', 'b', 'z']);
+  expect(mockFiles['marks.json']).toBe(z);
+  await boot({ ...mockFiles }, [], true);
   expect(mockFiles['marks.json']).toBeUndefined();
   expect(must().import).toBe('clean');
 });

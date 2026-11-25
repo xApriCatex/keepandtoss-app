@@ -292,19 +292,34 @@ function readQuota(meta: Map<string, string>, charges: { day: string; used: numb
 }
 
 // ---- the one-time import of 1.1.0's files ----
-/** A short fingerprint of the 1.1.0 files as read (FNV-1a): kept with the import, so their removal waits if they are
- *  not the files that were imported (Codex SQLite read 1, High 3). */
+/** A short fingerprint of each 1.1.0 file there as read (FNV-1a), by name: kept with the import, so their removal
+ *  waits if they are not the files that were imported (Codex SQLite read 1, High 3). */
 export function oldSum(f: OldFiles): string {
-  let h = 0x811c9dc5;
+  const out: Record<string, string> = {};
   for (const n of Object.keys(f).sort()) {
     const v = f[n];
-    const s = `${n}\u0000${v === null || v === undefined ? '\u0001' : v}\u0000`;
-    for (let i = 0; i < s.length; i++) {
-      h ^= s.charCodeAt(i);
+    if (v === null || v === undefined) continue;
+    let h = 0x811c9dc5;
+    for (let i = 0; i < v.length; i++) {
+      h ^= v.charCodeAt(i);
       h = Math.imul(h, 0x01000193) >>> 0;
     }
+    out[n] = `${v.length}.${h.toString(16)}`;
   }
-  return h.toString(16);
+  return JSON.stringify(out);
+}
+/** A file there now that was not imported, or differs from the one that was. A file gone since (a removal that stopped
+ *  part way) is no change. A fingerprint that cannot be read counts as a change: the files are imported again, held. */
+export function oldChanged(f: OldFiles, sum: string): boolean {
+  let was: unknown;
+  try {
+    was = JSON.parse(sum);
+  } catch {
+    return true;
+  }
+  if (!was || typeof was !== 'object' || Array.isArray(was)) return true;
+  const now = JSON.parse(oldSum(f)) as Record<string, string>;
+  return Object.keys(now).some(n => (was as Record<string, unknown>)[n] !== now[n]);
 }
 // 1.1.0 kept the choices in marks.json (with a ".old" copy a save left beside it), the burst frame index in
 // hidden.json, a note of Tosses at risk after a failed save in marks.hold.json, damaged files' bytes in
@@ -558,7 +573,7 @@ function sqlRepo(open: () => Promise<SqlDb>, name: (id: string) => string): Repo
           if (!fresh) {
             // nothing to do yet
           } else if (!anyOld(fresh)) await d.tx(t => t.run("UPDATE meta SET v = 'clean' WHERE k = 'import' AND v = 'done'"));
-          else if (sum !== null && oldSum(fresh) !== sum)
+          else if (sum !== null && oldChanged(fresh, sum))
             await d.tx(async t => {
               if ((await metaOf(t, 'import')) !== 'done') return;
               await writeImport(t, importOld(fresh, new Date(now), name), now, true);

@@ -218,10 +218,7 @@ function catchUp() {
   if (!drift) return;
   const m = db.merge(drift.base, C.persisted(model), drift.now, new Date());
   drift = null;
-  if (!db.same(m, C.persisted(model))) {
-    model = C.adopt(model, m);
-    publish();
-  }
+  if (!db.same(m, C.persisted(model))) apply({ m: C.adopt(model, m), out: undefined });
 }
 /** After a write that could not be read back: the next transaction reads what the database holds and merges, before
  *  anything the person does is worked out from the screen. False: still unsure. */
