@@ -1461,10 +1461,14 @@ describe('re-read 5 2026-11-25, round 4 (each failed on 0b7ec3c)', () => {
   async function bootLoose() {
     mockF.gen++;
     mockF.waiting = [];
+    if (fresh) newPhone();
+    else relaunch();
+    fresh = false;
     jest.isolateModules(() => {
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       s = require('../store');
     });
+    wireDb();
     const p = s.init();
     await settle();
     return p;
@@ -1493,7 +1497,7 @@ describe('re-read 5 2026-11-25, round 4 (each failed on 0b7ec3c)', () => {
     expect(mockF.sent.flat()).not.toContain('F');
   });
 
-  it('a frame deleted here while its old choices file was locked is not brought back by the late read (M4 route 2)', async () => {
+  it('a frame deleted here while its old choices file was locked is not brought back by the late read (M4 route 2; no Toss can be made while locked now)', async () => {
     mockF.frames = new Set(['F']);
     await boot();
     void s.setHidden(frames());
@@ -1503,7 +1507,7 @@ describe('re-read 5 2026-11-25, round 4 (each failed on 0b7ec3c)', () => {
     await restart();
     expect(st().marksLocked).toBe(true);
     void s.setHidden(frames());
-    toss('F');
+    expect(await s.decide('F', 'toss', true)).toBe(false);
     await settle();
     // Round 5 of 2026-11-25: the last gate sends nothing while the saved choices are locked, so the route is closed.
     expect(await s.emptyBin()).toBe(0);
@@ -1551,46 +1555,52 @@ describe('re-read 5 2026-11-25, round 4 (each failed on 0b7ec3c)', () => {
     expect(st().byId.has('A')).toBe(true);
   });
 
-  it('a choices write that never answers counts as failed after a while, and Try again saves (M6)', async () => {
+  it('impossible by design: a choices write given up on (a commit is never abandoned half-way). A commit that hangs shows the save warning after 3 s, the Keep shows once it lands, and the warning goes (M6)', async () => {
     fakeAll();
     await boot();
     hold('write:db');
-    keep('A');
+    const a = keep('A');
     await settle();
-    await advance(11_000);
-    expect(st().saveFailed).toBe(true);
-    mockF.held.delete('write:db');
-    const r = s.retrySave();
-    await advance(1000);
-    await r;
+    await advance(3100);
+    expect(s.saveBlocked(st())).toBe(true);
+    expect(st().kept.has('A')).toBe(false); // shown only once committed
+    expect(disk().kept).not.toContain('A');
+    await advance(30_000);
+    expect(s.saveBlocked(st())).toBe(true); // still waiting, nothing given up
+    await land('write:db');
+    await a;
+    await settle();
+    expect(st().kept.has('A')).toBe(true);
     expect(disk().kept).toContain('A');
-    expect(st().saveFailed).toBe(false);
+    expect(s.saveBlocked(st())).toBe(false);
   });
 
-  it('a choices-file read that never answers shows the save warning, and Try again reads again (M6)', async () => {
+  it('a database read that never answers opens the app locked after 15 s, with the save warning; Try again reads again once it has finished, and its late answer changes nothing (M6)', async () => {
     fakeAll();
     mockF.files['marks.json'] = JSON.stringify({ v: 1, kept: ['A'], tossed: [], deleted: 0 });
     hold('read:db');
     const started = bootLoose();
-    await advance(21_000);
-    await advance(21_000);
+    await advance(16_000);
     await started;
     expect(st().marksLocked).toBe(true);
     expect(s.saveBlocked(st())).toBe(true);
-    mockF.held.delete('read:db');
+    expect(await s.decide('B', 'keep', true)).toBe(false);
+    // While the slow read still holds the database, Try again stays locked: nothing is lost, nothing is chosen.
+    const r1 = s.retrySave();
+    await advance(16_000);
+    await r1;
+    expect(st().marksLocked).toBe(true);
+    await land('read:db'); // the slow read finishes; the app had stopped waiting for it
+    expect(st().marksLocked).toBe(true);
     const r = s.retrySave();
     await advance(1000);
     await r;
     expect(st().marksLocked).toBe(false);
     expect(st().kept.has('A')).toBe(true);
-    // The abandoned read answering late, with other bytes, changes nothing.
-    mockF.files['marks.json'] = JSON.stringify({ v: 1, kept: [], tossed: ['A'], deleted: 0 });
-    mockF.held.add('read:db');
-    await land('read:db');
-    expect(st().kept.has('A')).toBe(true);
+    expect(disk()).toMatchObject({ kept: ['A'], import: 'done' });
   });
 
-  it('Start over over a damaged main file never moves it over the good copy of the counts (M3)', async () => {
+  it('impossible by design: Start over over a damaged main file while locked is refused. Once read, the good copy of the counts comes across, and Start over keeps them (M3)', async () => {
     mockF.files['secret:quota'] = JSON.stringify({ day: '2026-11-25', used: 99 });
     mockF.files['marks.json'] = '{"v":1,"kept":["A"';
     mockF.files['marks.json.old'] = JSON.stringify({ v: 1, kept: ['A'], tossed: [], deleted: 8, quota: { day: '2026-11-25', used: 100 } });
@@ -1598,31 +1608,31 @@ describe('re-read 5 2026-11-25, round 4 (each failed on 0b7ec3c)', () => {
     mockF.lockedReads.add('marks.json.old');
     await boot();
     expect(st().marksLocked).toBe(true);
-    expect(await s.startOver()).toBe(true);
-    await settle();
+    expect(await s.startOver()).toBe(false);
     mockF.lockedReads.clear();
-    mockF.failWrites.add('move:marks.json'); // the move that installs the reset file fails
     await s.retrySave();
     await settle();
-    mockF.failWrites.clear();
+    expect(st().marksLocked).toBe(false);
+    expect(await s.startOver()).toBe(true);
+    await settle();
     await restart();
+    expect(st().kept.size).toBe(0);
     expect(st().deleted).toBe(8);
     expect(s.freeLeft(new Date(T0))).toBe(0);
   });
 
-  it('a late archive job never writes back bytes Start over forgot (Low 1)', async () => {
-    fakeAll();
+  it('impossible by design: a late archive job (the damaged bytes go in with the import). Start over clears them, and no restart brings them back (Low 1)', async () => {
     mockF.files['marks.json'] = '{"v":1,"kept":["A"';
-    hold('read:marks.unreadable.json');
-    const started = bootLoose();
-    await until(started, 'start-up'); // the side job's wait runs out; start-up goes on
+    await boot();
+    expect(disk().aside).toBe(true);
     expect(await s.startOver()).toBe(true);
     await settle();
-    await until(s.retrySave(), 'Try again');
+    expect(disk().aside).toBe(false);
+    await restart();
+    await restart();
+    expect(disk().aside).toBe(false);
     expect(mockF.files['marks.unreadable.json']).toBeUndefined();
-    await land('read:marks.unreadable.json'); // the old read answers now
-    await advance(3500);
-    expect(mockF.files['marks.unreadable.json']).toBeUndefined();
+    expect(mockF.files['marks.json']).toBeUndefined();
   });
 
   it('a damaged copy holding the envelope key among other fields is kept whole, not taken for an envelope (Low 2)', async () => {
