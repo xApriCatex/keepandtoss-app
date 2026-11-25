@@ -68,6 +68,16 @@ async function removeNow(name: string): Promise<void> {
   if (failed) throw failed;
 }
 
+/** Moves a damaged main file out of the way of the good ".old" copy beside it (the re-read of 2026-11-25): the next
+ *  write would otherwise move the damaged file over the good copy to make room, and a failure after that left only
+ *  the damaged one. The caller has kept the damaged bytes first. With no ".old" copy it removes nothing. */
+export function discardMain(name: string): Promise<void> {
+  return inTurn(name, async () => {
+    const f = new File(Paths.document, name);
+    if (f.exists && new File(Paths.document, `${name}.old`).exists) f.delete();
+  });
+}
+
 /** Rule 40b: a keychain read that fails is tried three times, then throws. It is never returned as "nothing stored",
  *  which would let the next write replace the real value (today's used free decisions). */
 export async function readSecret(key: string): Promise<string | null> {

@@ -88,6 +88,8 @@ export type Book = {
   quotaGen: number;
   /** A damaged count read as "used up today", owed to the keychain even while the marks cannot be saved. */
   quotaRepair: string | null;
+  /** The count saved in the marks file, waiting for the keychain's to be read: the larger of the two counts (43bx). */
+  fileQuota: quota.Quota | null;
 };
 
 export type Model = { readonly s: State; readonly b: Book };
@@ -141,6 +143,7 @@ export function initial(today: string): Model {
       storedQuota: null,
       quotaGen: 0,
       quotaRepair: null,
+      fileQuota: null,
     },
   };
 }
@@ -225,7 +228,8 @@ export function planSave(m: Model, skipHidden: boolean): SavePlan | null {
   if (hidden === null && marks === null && q === null && repair === null) return null;
   return { hidden, hiddenV: b.hiddenV, marks, marksV: b.marksV, resets: b.resets, q, quotaGen: b.quotaGen, repair };
 }
-/** The marks file: the marks, and the burst frames among them (only when there are any). */
+/** The marks file: the marks, the burst frames among them (only when there are any), and the daily count as it is
+ *  with these marks, so a count the keychain never got (the app killed between the two writes) is read back (43bx). */
 function marksText(s: State): string {
   const frames: Item[] = [];
   for (const id of s.kept) {
@@ -236,8 +240,10 @@ function marksText(s: State): string {
     const f = s.hidden.get(id);
     if (f) frames.push(f);
   }
-  const o = { v: 1, kept: [...s.kept], tossed: s.tossed, deleted: s.deleted };
-  return JSON.stringify(frames.length ? { ...o, frames } : o);
+  const o: Record<string, unknown> = { v: 1, kept: [...s.kept], tossed: s.tossed, deleted: s.deleted };
+  if (frames.length) o.frames = frames;
+  if (s.quota && !s.quotaUnread) o.quota = s.quota;
+  return JSON.stringify(o);
 }
 export const savedHidden = (m: Model, hiddenV: number): Step => same(book(m, { diskHiddenV: hiddenV }));
 export function savedMarks(m: Model, marksV: number, resets: number): Step {
@@ -262,7 +268,7 @@ const MARKS_VERSION = 1;
  *  inside an otherwise good file is skipped and counted in `dropped`, never a reason to lose the rest. */
 export function parseMarks(
   raw: string,
-): { marks: Pick<State, 'kept' | 'tossed' | 'deleted'>; dropped: number; frames?: Item[] } | null {
+): { marks: Pick<State, 'kept' | 'tossed' | 'deleted'>; dropped: number; frames?: Item[]; quota?: quota.Quota } | null {
   let m: unknown;
   try {
     m = JSON.parse(raw);
@@ -296,7 +302,15 @@ export function parseMarks(
     frames = o.frames.filter(validItem);
     dropped += o.frames.length - frames.length;
   } else if (o.frames !== undefined) dropped++;
-  return frames.length ? { marks: { kept, tossed, deleted }, dropped, frames } : { marks: { kept, tossed, deleted }, dropped };
+  const out: { marks: Pick<State, 'kept' | 'tossed' | 'deleted'>; dropped: number; frames?: Item[]; quota?: quota.Quota } = {
+    marks: { kept, tossed, deleted },
+    dropped,
+  };
+  if (frames.length) out.frames = frames;
+  // The count saved with the choices only ever raises the keychain's (a damaged one is no reason to doubt the marks).
+  const q = quota.fromValue((m as { quota?: unknown }).quota);
+  if (q) out.quota = q;
+  return out;
 }
 
 export function validItem(i: unknown): i is Item {
@@ -393,13 +407,23 @@ export type MarksFound = {
 };
 /** The saved choices, merged with any made meanwhile (the newer choice wins). `forget`: the damaged copy kept aside
  *  must be removed, because Start over was tapped while the file was being read. */
-export function marksRead(m: Model, r: MarksFound, listId: ListId): Step<{ forget: boolean }> {
+export function marksRead(m: Model, r: MarksFound, listId: ListId, now: Date): Step<{ forget: boolean }> {
   if (m.b.marksLoaded) return { m, out: { forget: false } };
   let { found, notice } = r;
   let next = m;
   let forget = false;
   let need = false;
   let framesAdded = false;
+  // The count saved with the choices raises the keychain's: now, if that was read, or when it is (43bx).
+  let quotaRaised = false;
+  const fq = r.found?.quota;
+  if (fq && m.b.quotaGen > 0 && !m.s.quotaUnread) {
+    const q = quota.atLeast(m.s.quota, fq, now);
+    if (q !== m.s.quota) {
+      next = put(next, { quota: q });
+      quotaRaised = true;
+    }
+  } else if (fq) next = book(next, { fileQuota: fq });
   if (m.b.resetPending || m.b.resets !== r.resetsAtStart) {
     // Start over was tapped while the old file was locked or being read: forget what was read, damaged copy included.
     forget = r.keptAside;
@@ -452,7 +476,7 @@ export function marksRead(m: Model, r: MarksFound, listId: ListId): Step<{ forge
   need ||= wasLocked || !!named || renamedOnRead || madeMeanwhile || next.b.resetPending;
   // Nothing new: what is in memory is what is on disk.
   if (!need) next = book(next, { diskMarksV: next.b.marksV });
-  const fx: Effect[] = need || framesAdded ? ['save'] : [];
+  const fx: Effect[] = need || framesAdded || quotaRaised ? ['save'] : [];
   // Frames taken from the marks file are checked against Photos like the rest.
   if (framesAdded && isLive(next.s.access)) fx.push('reload');
   return { m: next, out: { forget }, fx };
@@ -471,7 +495,9 @@ export function quotaRead(m: Model, gen: number, raw: string | null, now: Date):
   const damaged = raw !== null && !parsed;
   const stored = damaged ? { day: quota.dayOf(now), used: quota.FREE_PER_DAY } : parsed;
   const wasUnread = m.s.quotaUnread;
-  const merged = wasUnread || gen === 0 ? quota.addSpent(stored, m.s.quota, now) : stored;
+  const spent = wasUnread || gen === 0 ? quota.addSpent(stored, m.s.quota, now) : stored;
+  // A count saved with the choices but never written to the keychain (killed between the two writes) counts (43bx).
+  const merged = m.b.fileQuota ? quota.atLeast(spent, m.b.fileQuota, now) : spent;
   const next = put(
     m,
     { quota: merged, quotaUnread: false },
@@ -479,6 +505,7 @@ export function quotaRead(m: Model, gen: number, raw: string | null, now: Date):
       quotaGen: gen + 1,
       storedQuota: raw && parsed ? JSON.stringify(parsed) : null,
       quotaRepair: damaged && merged ? JSON.stringify(merged) : null,
+      fileQuota: null,
     },
   );
   return { m: next, out: undefined, fx: wasUnread || damaged || merged !== stored ? ['save'] : [] };
@@ -499,7 +526,8 @@ export function accessAtStart(m: Model, n: number, access: lib.Access): Step {
 export function accessRefreshed(m: Model, n: number, read: lib.Access | null): Step {
   if (n < m.b.accessLanded) return same(m);
   const access = read ?? m.s.access;
-  if (access === m.s.access) return same(book(m, { accessLanded: n }));
+  // Still Limited: the shared selection may have been changed in Settings without iOS saying so; read the list again.
+  if (access === m.s.access) return { m: book(m, { accessLanded: n }), out: undefined, fx: read === 'limited' ? ['reload'] : [] };
   const bp: Partial<Book> = { accessLanded: n, accessEpoch: m.b.accessEpoch + 1 };
   let next: Model;
   if (access === 'all') next = put(m, { access }, bp);
@@ -509,8 +537,11 @@ export function accessRefreshed(m: Model, n: number, read: lib.Access | null): S
   else next = put(m, { access, items: [] }, bp);
   return { m: next, out: undefined, fx: isLive(access) ? ['reload'] : [] };
 }
-/** The person's answer to the permission prompt: the newest word, outranking every check begun while it was open. */
-export function accessAnswered(m: Model, access: lib.Access): Step {
+/** The person's answer to the permission prompt, `asked` the reading number taken when it opened. It outranks every
+ *  check begun while it was open, unless one begun since has landed and disagrees: then the answer may be old (it was
+ *  delivered late, after a return from Settings), so Photos is asked again instead of applying it. */
+export function accessAnswered(m: Model, access: lib.Access, asked?: number): Step {
+  if (asked !== undefined && m.b.accessLanded > asked && m.s.access !== access) return { m, out: undefined, fx: ['refreshAccess'] };
   const n = m.b.accessReads + 1;
   const bp: Partial<Book> = { accessReads: n, accessLanded: n, accessEpoch: m.b.accessEpoch + 1 };
   if (access === 'limited' && m.s.access !== 'limited')
@@ -611,7 +642,9 @@ export function libraryLoaded(m: Model, r: Loaded): Step<'ok' | 'again' | 'stale
   if (gone?.size && r.askedSeq) {
     // Only a mark already there when Photos answered goes: one made or remade since is newer than the answer.
     const ask = r.askedSeq;
-    const drop = new Set([...gone].filter(id => ask.has(id) && b.seq.get(id) === ask.get(id)));
+    // Nor one for a photo the list or a newer scan shows now (a frame restored and scanned again meanwhile).
+    const now = indexOf('all', r.items, hidden, after.unshared);
+    const drop = new Set([...gone].filter(id => ask.has(id) && b.seq.get(id) === ask.get(id) && !now.has(id)));
     if ([...drop].some(id => s.kept.has(id) || s.tossedSet.has(id))) {
       p.kept = new Set([...s.kept].filter(id => !drop.has(id)));
       p.tossed = s.tossed.filter(id => !drop.has(id));
@@ -628,10 +661,15 @@ export const loadFailed = (m: Model): Step => same(put(m, { loadFailed: true }))
 /** The scanner's list of burst frames the photo list leaves out. A scan only adds to the index (rule 43bt): it may
  *  have been made with less access than now. With full access it heals an index that could not be read. Without full
  *  access nothing it found shows until Photos has said it is shared (the reload asks). */
-export function setHidden(m: Model, list: readonly Item[], listId: ListId): Step {
+/** When a scan began: the access it read the library with, and the access epoch then. */
+export type ScanFrom = { access: lib.Access | null; epoch: number };
+export const scanFrom = (m: Model): ScanFrom => ({ access: m.s.access, epoch: m.b.accessEpoch });
+export function setHidden(m: Model, list: readonly Item[], listId: ListId, from: ScanFrom = scanFrom(m)): Step {
   const found = new Map(list.filter(validItem).map(i => [i.id, cleanItem(i)]));
   let next = m;
-  if (!m.b.hiddenRead && m.s.access === 'all') {
+  // Only a scan begun and finished with full access lists every frame (the re-read of 2026-11-25: one begun under
+  // Limited and landing after full access came back is a partial list, never a cure for an unreadable index).
+  if (!m.b.hiddenRead && m.s.access === 'all' && from.access === 'all' && from.epoch === m.b.accessEpoch) {
     next = dirtyHidden(book(next, { hiddenRead: true }));
     if (next.s.hiddenLocked) next = put(next, { hiddenLocked: false });
   }
@@ -639,7 +677,9 @@ export function setHidden(m: Model, list: readonly Item[], listId: ListId): Step
   const hide: ReadonlySet<string> = next.s.access !== 'all' ? new Set(hidden.keys()) : new Set();
   const sameKeys = (x: ReadonlySet<string> | ReadonlyMap<string, unknown>, y: ReadonlySet<string> | ReadonlyMap<string, unknown>) =>
     x.size === y.size && [...x.keys()].every(id => y.has(id));
-  if (sameKeys(hidden, next.s.hidden) && sameKeys(hide, next.b.unshared)) return { m: next, out: undefined, fx: ['save'] };
+  // A frame found again takes its new entry even when nothing else changed: this scan is newer than any answer about
+  // the old entry still on its way (a reload that heard it was gone just before it was restored).
+  if (!found.size && sameKeys(hidden, next.s.hidden) && sameKeys(hide, next.b.unshared)) return { m: next, out: undefined, fx: ['save'] };
   next = put(next, { hidden }, { unshared: hide });
   next = renameMarks(next, listId) ?? next;
   const fx: Effect[] = ['save'];
@@ -678,9 +718,12 @@ const underLess = (m: Model, ids: readonly string[]) => {
   return under;
 };
 
-export function decide(m: Model, id: string, kind: Kind, unlimited: boolean, now: Date): Step<false | { charged: string | null }> {
+/** A decision made: the day it was charged to (null: free), and the version of the mark it made, which its Undo must
+ *  still find (null: nothing was marked, the photo already had a choice, so there is nothing to undo). */
+export type Decided = { charged: string | null; v: number | null };
+export function decide(m: Model, id: string, kind: Kind, unlimited: boolean, now: Date): Step<false | Decided> {
   const s = m.s;
-  if (s.kept.has(id) || s.tossedSet.has(id) || !free(s)) return { m, out: { charged: null } };
+  if (s.kept.has(id) || s.tossedSet.has(id) || !free(s)) return { m, out: { charged: null, v: null } };
   const p: Patch = kind === 'keep' ? { kept: new Set(s.kept).add(id) } : { tossed: [...s.tossed, id] };
   let charged: string | null = null;
   if (!unlimited) {
@@ -690,20 +733,24 @@ export function decide(m: Model, id: string, kind: Kind, unlimited: boolean, now
     p.quota = quota.spend(s.quota, now);
     charged = p.quota.day;
   }
-  return { m: noteFrames(put(m, p, {}, [id]), [id]), out: { charged }, fx: ['save'] };
+  const next = put(m, p, {}, [id]);
+  return { m: noteFrames(next, [id]), out: { charged, v: next.b.v }, fx: ['save'] };
 }
 
-/** Undo. Given the recorded choice, takes back only that choice: a newer one (a rescue from the bin) stays. */
-export function unmark(m: Model, id: string, charged: string | null, kind: Kind | undefined, now: Date): Step<boolean> {
+/** Undo. Given the recorded choice, takes back only that choice: a newer one (a rescue from the bin) stays. Given the
+ *  decision's version, only that very mark: not the same choice loaded from the file or made again after Start over. */
+export function unmark(m: Model, id: string, charged: string | null, kind: Kind | undefined, now: Date, v?: number | null): Step<boolean> {
   const s = m.s;
   if (!(kind ? stillMarked(s, id, kind) : s.kept.has(id) || s.tossedSet.has(id))) return { m, out: false };
+  if (v !== undefined && (v === null || m.b.seq.get(id) !== v)) return { m, out: false };
   const p: Patch = takeBack(m, [id]);
   if (charged && charged === quota.dayOf(now)) p.quota = quota.refund(s.quota, now);
   return { m: noteFrames(put(m, p, { under: underLess(m, [id]) }, [id]), [id]), out: true, fx: ['save'] };
 }
 
 export type SetEntry = { id: string; kind: Kind };
-export type SetCommit = { charged: string | null; ids: string[]; toss?: string[] };
+/** `v`: the version the set's marks were made at; its Undo takes back only marks still at it. */
+export type SetCommit = { charged: string | null; ids: string[]; toss?: string[]; v?: number };
 export function decideMany(
   m: Model,
   entries: readonly SetEntry[],
@@ -739,14 +786,17 @@ export function decideMany(
   p.kept = kept;
   p.tossed = [...s.tossed, ...toss];
   const ids = fresh.map(e => e.id);
-  return { m: noteFrames(put(m, p, {}, ids), ids), out: { charged, ids, toss }, fx: ['save'] };
+  const next = put(m, p, {}, ids);
+  return { m: noteFrames(next, ids), out: { charged, ids, toss, v: next.b.v }, fx: ['save'] };
 }
 
 export function unmarkMany(m: Model, commit: SetCommit, now: Date): Step {
   const s = m.s;
   const toss = commit.toss && new Set(commit.toss);
-  const ids = commit.ids.filter(id =>
-    toss ? stillMarked(s, id, toss.has(id) ? 'toss' : 'keep') : s.kept.has(id) || s.tossedSet.has(id),
+  const ids = commit.ids.filter(
+    id =>
+      (toss ? stillMarked(s, id, toss.has(id) ? 'toss' : 'keep') : s.kept.has(id) || s.tossedSet.has(id)) &&
+      (commit.v === undefined || m.b.seq.get(id) === commit.v),
   );
   if (!ids.length || s.deleting) return same(m);
   const p: Patch = takeBack(m, ids);
@@ -782,8 +832,11 @@ export function binIds(s: State): string[] {
   return s.tossed.filter(id => s.byId.has(id));
 }
 export type DeleteStart = { ids: string[]; limited: boolean; epoch: number; outside: number };
-export function deleteBegin(m: Model): Step<DeleteStart | null> {
-  const ids = binIds(m.s);
+/** `shown`: the photos the Bin screen displayed when its button was pressed. Only those can be sent: a toss that
+ *  landed after the last render is not in the count the button showed (re-read 2026-11-25). */
+export function deleteBegin(m: Model, shown?: readonly string[]): Step<DeleteStart | null> {
+  const on = shown && new Set(shown);
+  const ids = binIds(m.s).filter(id => !on || on.has(id));
   if (!ids.length || m.s.deleting) return { m, out: null };
   return { m: put(m, { deleting: true }), out: { ids, limited: m.s.access === 'limited', epoch: m.b.accessEpoch, outside: m.b.outside } };
 }
@@ -841,11 +894,10 @@ export function deleteDone(
     s.access === 'all' &&
     b.accessEpoch === d.epoch &&
     b.outside === d.outside;
-  const notFrame = (id: string) => {
-    const l = proof?.live?.get(id);
-    return !l || !l.frame || l.away;
-  };
-  const dropped = proven ? stuck.filter(notFrame) : [];
+  // Only a frame Photos no longer has at all leaves the bin uncounted. One it hid away or made its burst's own photo
+  // still exists: it keeps its toss, out of view until a reload or scan shows it again (re-read 2026-11-25: a frame
+  // hidden in Photos and unhidden after came back undecided).
+  const dropped = proven ? stuck.filter(id => !proof?.live?.get(id)) : [];
   const kept = stuck.filter(id => !dropped.includes(id));
   const out = new Set([...gone, ...dropped]);
   const items = s.items.filter(i => !gone.has(i.id));

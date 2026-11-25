@@ -163,7 +163,7 @@ export default function Swipe() {
   const price = product === "ready" ? shownPrice : null;
   const top = useRef<CardHandle>(null);
   const [history, setHistory] = useState<
-    { id: string; kind: Decision; charged: string | null }[]
+    { id: string; kind: Decision; charged: string | null; v: number }[]
   >([]);
   const [back, setBack] = useState<{ id: string; kind: Decision } | null>(null);
   // The card on its way off screen: its decision is not in the history yet, so Undo waits for it.
@@ -231,10 +231,14 @@ export default function Swipe() {
       return;
     }
     setBack(null);
-    setHistory((h) => [
-      ...h.slice(-(UNDO_DEPTH - 1)),
-      { id, kind, charged: r.charged },
-    ]);
+    // The photo already had a choice (a saved one read in while the card was moving): nothing new to undo, so the
+    // saved choice can never be taken back by this swipe's Undo (re-read 2026-11-25).
+    const v = r.v;
+    if (v !== null)
+      setHistory((h) => [
+        ...h.slice(-(UNDO_DEPTH - 1)),
+        { id, kind, charged: r.charged, v },
+      ]);
     const s = getState();
     if (deck(ids, { kept: s.kept, tossed: s.tossedSet }).length === 0)
       haptic.done();
@@ -243,7 +247,7 @@ export default function Swipe() {
   const undo = () => {
     if (!undoReady) return;
     const last = undoable[undoable.length - 1];
-    unmark(last.id, last.charged, last.kind);
+    unmark(last.id, last.charged, last.kind, last.v);
     setHistory(undoable.slice(0, -1));
     setLater((l) => l.filter((x) => x !== last.id));
     setBack({ id: last.id, kind: last.kind });

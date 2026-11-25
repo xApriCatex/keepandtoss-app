@@ -20,6 +20,11 @@ export async function removeText(name: string): Promise<void> {
   ls()?.removeItem(`file:${name}`);
 }
 
+/** Removes the main file only (there is no copy beside it here). */
+export async function discardMain(name: string): Promise<void> {
+  ls()?.removeItem(`file:${name}`);
+}
+
 export async function readSecret(key: string): Promise<string | null> {
   return ls()?.getItem(`secret:${key}`) ?? null;
 }

@@ -9,11 +9,12 @@ import * as lib from './library';
 import * as C from './model';
 import * as quota from './quota';
 import { buildSessions, type Item, type Session } from './sessions';
-import { readSecret, readText, removeText, writeSecret, writeText } from './storage';
+import { discardMain, readSecret, readText, removeText, writeSecret, writeText } from './storage';
 
 export type State = C.State;
 export type SetEntry = C.SetEntry;
 export type SetCommit = C.SetCommit;
+export type ScanFrom = C.ScanFrom;
 export const parseMarks = C.parseMarks;
 
 /** One state for "something saved could not be read or written" (rule 43bm): the save warning and its Try again show
@@ -113,6 +114,16 @@ async function forgetDamagedCopy() {
 // write stays owed.
 let writing: Promise<void> | null = null;
 let pending = false;
+/** Counts Try again taps: one tapped while a pass is writing earns another pass even if that one fails. */
+let retries = 0;
+/** A write that has not finished after this long shows the save warning (the re-read of 2026-11-25): a write that
+ *  hangs must never look like a save while the choices made after it wait in memory. */
+const STALL_MS = 3000;
+function watched<T>(p: Promise<T>): Promise<T> {
+  const t = setTimeout(() => dispatch(m => C.setSaveFailed(m, true)), STALL_MS);
+  (t as { unref?: () => void }).unref?.();
+  return p.finally(() => clearTimeout(t));
+}
 function save() {
   pending = true;
   // Checked before the loop starts: a loop that ended at once would clear `writing` before it was even set.
@@ -120,14 +131,19 @@ function save() {
   writing = (async () => {
     // An index write that failed is not tried again in this run (Try again does), but the ordinary choices carry on.
     let indexFailed = false;
+    let seen = retries;
     while (pending) {
       pending = false;
+      if (retries !== seen) {
+        seen = retries;
+        indexFailed = false;
+      }
       const p = C.planSave(model, indexFailed);
       if (!p) break;
       let failed = false;
       if (p.hidden !== null) {
         try {
-          await writeText(HIDDEN_FILE, p.hidden);
+          await watched(writeText(HIDDEN_FILE, p.hidden));
           dispatch(m => C.savedHidden(m, p.hiddenV));
         } catch {
           indexFailed = true;
@@ -138,7 +154,7 @@ function save() {
       let marksOnDisk = p.marks === null;
       if (p.marks !== null) {
         try {
-          await writeText(MARKS_FILE, p.marks);
+          await watched(writeText(MARKS_FILE, p.marks));
           dispatch(m => C.savedMarks(m, p.marksV, p.resets));
           marksOnDisk = true;
         } catch {
@@ -151,7 +167,7 @@ function save() {
         else if (p.q !== model.b.storedQuota) {
           const q = p.q;
           try {
-            await writeSecret(QUOTA_KEY, q);
+            await watched(writeSecret(QUOTA_KEY, q));
             // Remembered as stored only once the keychain took it (M1).
             dispatch(m => C.savedQuota(m, q, p.quotaGen));
           } catch {
@@ -162,7 +178,7 @@ function save() {
       if (!failed && p.repair !== null) {
         const q = p.repair;
         try {
-          await writeSecret(QUOTA_KEY, q);
+          await watched(writeSecret(QUOTA_KEY, q));
           dispatch(m => C.savedRepair(m, q));
         } catch {
           // The damaged count could not be written over: say so (Try again), never carry on as if it were.
@@ -171,6 +187,11 @@ function save() {
       }
       if (failed) {
         dispatch(m => C.setSaveFailed(m, true));
+        // Try again tapped while this pass was writing: it gets its own pass, never swallowed by this failure.
+        if (retries !== seen) {
+          pending = true;
+          continue;
+        }
         break;
       }
       if (model.s.saveFailed && !pending && !indexFailed) dispatch(m => C.setSaveFailed(m, false));
@@ -185,6 +206,7 @@ export function dismissMarksNotice() {
 }
 /** Try again: reads what could not be read, then saves. */
 export async function retrySave() {
+  retries++;
   if (model.s.marksLocked || model.s.hiddenLocked) await loadMarks();
   if (model.s.quotaUnread) await readQuota();
   save();
@@ -235,7 +257,7 @@ function loadMarks(): Promise<boolean> {
     do {
       marksAgain = false;
       ok = await readMarks();
-    } while (!ok && marksAgain);
+    } while ((!ok || model.s.hiddenLocked) && marksAgain);
     return ok;
   })().finally(() => (marksRead = null));
   return marksRead;
@@ -275,6 +297,9 @@ async function readMarks(): Promise<boolean> {
   let unreadable: string | null = null;
   let notice: State['marksNotice'] = null;
   let found: ReturnType<typeof parseMarks> = null;
+  // The main file is there but damaged, and the copy beside it is good (the re-read of 2026-11-25): its bytes are
+  // kept aside too, and it is moved out of the way, or the next save would push the good copy out to make room.
+  let mainBad = false;
   for (const name of [MARKS_FILE, `${MARKS_FILE}.old`]) {
     let raw: string | null;
     try {
@@ -288,12 +313,13 @@ async function readMarks(): Promise<boolean> {
     if (m) {
       found = m;
       if (m.dropped) {
-        unreadable = raw;
+        unreadable = unreadable === null ? raw : `${unreadable}\n${raw}`;
         notice = 'repaired';
-      } else unreadable = null;
+      } else if (unreadable !== null) notice = 'repaired';
       break;
     }
     unreadable ??= raw;
+    if (name === MARKS_FILE) mainBad = true;
     notice = 'unreadable';
   }
   if (unreadable !== null) {
@@ -304,8 +330,10 @@ async function readMarks(): Promise<boolean> {
       if (model.b.marksLoaded || model.b.resets !== resetsAtStart) return true;
       try {
         await writeText(UNREADABLE_FILE, bytes);
-        // This newer copy replaced the one owed a removal: the note must not remove it at the next launch.
-        await removeText(FORGET_NOTE).catch(() => {});
+        // This newer copy replaced the one owed a removal: the note must not remove it at the next launch. A note
+        // that cannot be removed keeps saving off, or the next launch would remove the only copy of these bytes.
+        await removeText(FORGET_NOTE);
+        if (mainBad && found) await discardMain(MARKS_FILE);
         return true;
       } catch {
         return false;
@@ -316,7 +344,7 @@ async function readMarks(): Promise<boolean> {
       return false;
     }
   }
-  const r = dispatch(m => C.marksRead(m, { found, notice, keptAside: unreadable !== null, resetsAtStart }, listId));
+  const r = dispatch(m => C.marksRead(m, { found, notice, keptAside: unreadable !== null, resetsAtStart }, listId, new Date()));
   if (r.forget) await side(forgetDamagedCopy);
   return true;
 }
@@ -372,8 +400,10 @@ async function refreshAccess() {
 }
 
 export async function requestAccess() {
+  // Numbered like a reading: an answer delivered after a newer reading landed is checked again, never applied.
+  const n = dispatch(C.accessStart);
   const access = await lib.askAccess().catch(() => 'denied' as const);
-  dispatch(m => C.accessAnswered(m, access));
+  dispatch(m => C.accessAnswered(m, access, n));
   if (C.isLive(access)) await reload();
   return access;
 }
@@ -448,14 +478,14 @@ export function freeLeft(now = new Date()) {
 
 /** Returns false when the free allowance for today is used up; otherwise the day the decision was charged to
  *  (null when it cost nothing), which Undo needs so it only gives back today's swipes. */
-export function decide(id: string, kind: 'keep' | 'toss', unlimited: boolean): false | { charged: string | null } {
+export function decide(id: string, kind: 'keep' | 'toss', unlimited: boolean): false | C.Decided {
   return dispatch(m => C.decide(m, id, kind, unlimited, new Date()));
 }
 
 /** Undo: the photo goes back into the pile. A free swipe is given back only if it was taken from today's allowance.
  *  Given the recorded choice, undo takes back only that choice: a newer one (a rescue from the bin) stays, unrefunded. */
-export function unmark(id: string, charged: string | null, kind?: SetEntry['kind']): boolean {
-  return dispatch(m => C.unmark(m, id, charged, kind, new Date()));
+export function unmark(id: string, charged: string | null, kind?: SetEntry['kind'], v?: number | null): boolean {
+  return dispatch(m => C.unmark(m, id, charged, kind, new Date(), v));
 }
 
 /** Smart Clear: marks a whole set in one step. Only photos not yet marked are marked and charged (one each);
@@ -528,8 +558,8 @@ export function binIds(s: State = model.s): string[] {
 
 /** Deletes everything in the bin in one go. iOS asks first. Returns how many went, 'cancelled' when the person said
  *  no to iOS, or 'failed' when iOS could not delete them. Nothing is deleted in either of the last two. */
-export async function emptyBin(): Promise<number | 'cancelled' | 'failed'> {
-  const d = dispatch(C.deleteBegin);
+export async function emptyBin(shown?: readonly string[]): Promise<number | 'cancelled' | 'failed'> {
+  const d = dispatch(m => C.deleteBegin(m, shown));
   if (!d) return 0;
   let ids = d.ids;
   if (d.limited) {
@@ -560,8 +590,12 @@ export async function emptyBin(): Promise<number | 'cancelled' | 'failed'> {
 }
 
 /** The scanner's full list of burst frames the photo list leaves out (see model.setHidden). */
-export function setHidden(list: readonly Item[]) {
-  dispatch(m => C.setHidden(m, list, listId));
+export function setHidden(list: readonly Item[], from?: ScanFrom) {
+  dispatch(m => C.setHidden(m, list, listId, from));
+}
+/** Taken when a scan begins and handed back with its list (see setHidden). */
+export function scanStart(): ScanFrom {
+  return C.scanFrom(model);
 }
 
 /** Forgets every keep/toss mark, including the copy of a damaged save kept aside (marks.unreadable.json): "start

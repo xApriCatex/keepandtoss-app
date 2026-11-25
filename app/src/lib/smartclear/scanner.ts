@@ -119,11 +119,13 @@ export function fromPhone(snap: Snapshot): { scored: Scored[]; pairs: Pair[] } {
   };
 }
 
-function apply(snap: Snapshot, phone = false) {
+/** `from`: photo access when the scan began. A scan begun under Limited Access lists only the shared frames, even if
+ *  full access came back before it finished, so the store must not take it as the whole list (re-read 2026-11-25). */
+function apply(snap: Snapshot, from: store.ScanFrom, phone = false) {
   if (!snap.scored) return;
   const { scored, pairs } = phone ? fromPhone(snap) : { scored: parseScored(snap.scored), pairs: parsePairs(snap.pairs) };
   // Only the scanner sees every frame of a burst; hand the store the ones it does not have.
-  store.setHidden(hiddenItems(scored));
+  store.setHidden(hiddenItems(scored), from);
   set({ scored, pairs, report: snap.report ?? null });
 }
 
@@ -171,22 +173,23 @@ export function scan(force = false): Promise<ScanState['status']> {
 /** Counts reads of the scanner's results. Only the newest read may land: an earlier, slower one finishing after it
  *  would put an older scan's piles (and burst-frame list) back over the finished one (APP-CHECKLIST 41w). */
 let loads = 0;
-async function loadLatest(native: NonNullable<typeof SmartClear>): Promise<void> {
+async function loadLatest(native: NonNullable<typeof SmartClear>, from: store.ScanFrom): Promise<void> {
   const n = ++loads;
   const snap = await native.load();
-  if (n === loads) apply(snap, true);
+  if (n === loads) apply(snap, from, true);
 }
 
 async function nativeScan(force: boolean): Promise<ScanState['status']> {
   const native = SmartClear!;
+  const from = store.scanStart();
   const sub = native.addListener('onProgress', p => {
     set({ phase: p.phase, done: p.done, total: p.total });
     // Each finished pass shows its piles at once (screenshots and videos after the first second).
-    if (p.finished) loadLatest(native).catch(() => {});
+    if (p.finished) loadLatest(native, from).catch(() => {});
   });
   try {
     const status = await native.scan(force);
-    await loadLatest(native);
+    await loadLatest(native, from);
     if (status === 'cancelled' && !stopped && AppState.currentState !== 'active') resumeOnReturn = true;
     set({ status, phase: null, finishedAt: status === 'done' ? Date.now() : state.finishedAt });
     return status;
@@ -216,6 +219,7 @@ async function noScanner(): Promise<ScanState['status']> {
 let demoCancelled = false;
 async function demoScan(): Promise<ScanState['status']> {
   demoCancelled = false;
+  const from = store.scanStart();
   const items = store.getState().items;
   const snap = demoSnapshot(items);
   const steps: [Phase, number][] = [
@@ -232,9 +236,9 @@ async function demoScan(): Promise<ScanState['status']> {
       await new Promise(r => setTimeout(r, 120));
       set({ phase, done: Math.round((total * k) / 10), total });
     }
-    if (phase === 'metadata') apply({ ...snap, pairs: [] });
+    if (phase === 'metadata') apply({ ...snap, pairs: [] }, from);
   }
-  apply(snap);
+  apply(snap, from);
   set({ status: 'done', phase: null, finishedAt: Date.now() });
   return 'done';
 }

@@ -63,18 +63,40 @@ const count = (n: unknown): n is number => Number.isInteger(n) && (n as number) 
 export function parse(raw: string | null): Quota | null {
   if (!raw) return null;
   try {
-    const v = JSON.parse(raw);
-    // Round 4 (rule 43bn): a day or count this app would never write (a made-up or impossible day, a negative or
-    // fractional count) is damaged, not a fresh allowance. Past days stay cleaned as before (41p): a bad one is dropped.
-    if (!realDay(v?.day) || !count(v?.used)) return null;
-    const past: Record<string, number> = {};
-    if (v.past && typeof v.past === 'object') {
-      for (const [k, n] of Object.entries(v.past)) if (Number.isFinite(n)) past[k] = Math.max(0, Math.floor(n as number));
-    }
-    const q: Quota = { day: v.day, used: v.used };
-    return Object.keys(past).length ? { ...q, past } : q;
+    return fromValue(JSON.parse(raw));
   } catch {}
   return null;
+}
+
+/** A count as this app writes it, or null. Round 4 (rule 43bn): a day or count it would never write (a made-up or
+ *  impossible day, a negative or fractional count) is damaged, not a fresh allowance. The re-read of 2026-11-25: the
+ *  same goes for every past day, since moving the clock back to a day whose entry was damaged must not refill it. */
+export function fromValue(v: unknown): Quota | null {
+  const o = v as { day?: unknown; used?: unknown; past?: unknown } | null;
+  if (!o || typeof o !== 'object' || !realDay(o.day) || !count(o.used)) return null;
+  const q: Quota = { day: o.day, used: o.used };
+  if (o.past === undefined) return q;
+  if (!o.past || typeof o.past !== 'object' || Array.isArray(o.past)) return null;
+  const past: Record<string, number> = {};
+  for (const [k, n] of Object.entries(o.past)) {
+    if (!realDay(k) || !count(n)) return null;
+    past[k] = n;
+  }
+  return Object.keys(past).length ? { ...q, past } : q;
+}
+
+/** The larger count for every day of the two: the count saved with the choices (written first) and the keychain's
+ *  (written right after). An app killed between the two writes gives back nothing (rule 43bx). */
+export function atLeast(a: Quota | null, b: Quota | null, now: Date): Quota | null {
+  if (!a || !b) return a ?? b;
+  const ca = current(a, now);
+  const cb = current(b, now);
+  const past: Record<string, number> = { ...(ca.past ?? {}) };
+  for (const [k, n] of Object.entries(cb.past ?? {})) past[k] = Math.max(n, past[k] ?? 0);
+  for (const k of Object.keys(past).sort().slice(0, -KEEP_DAYS)) delete past[k];
+  const used = Math.max(ca.used, cb.used);
+  const out: Quota = Object.keys(past).length ? { day: ca.day, used, past } : { day: ca.day, used };
+  return JSON.stringify(out) === JSON.stringify(a) ? a : out;
 }
 
 /** A whole set at once (Smart Clear): n decisions in one step. */

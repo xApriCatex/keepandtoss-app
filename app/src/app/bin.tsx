@@ -45,7 +45,8 @@ export default function Bin() {
     setFailed(false);
     const label = count;
     const asked = ids.length;
-    const n = await emptyBin();
+    // Only the photos this screen showed (and counted on the button) can be sent.
+    const n = await emptyBin(ids);
     if (typeof n === 'number' && n > 0) {
       haptic.done();
       // Rule 43s: the message names what Photos really deleted, not what was in the bin when Delete was tapped.
