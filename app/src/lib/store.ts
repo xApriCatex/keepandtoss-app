@@ -657,11 +657,13 @@ export async function emptyBin(shown?: readonly string[]): Promise<number | 'can
     try {
       granted = await timed(() => repo.claim(base, to, list, Date.now()));
     } catch {
-      // Nothing is sent. If it did commit, the photos it marked as out are freed by the next write (never sent, so
-      // never held); the database is read back so the next write knows.
+      // Nothing is sent. If it did commit, the photos it marked as out were never sent: they are freed at once (left,
+      // the next launch would hold them). The database is read back first, and the model takes what it holds.
       writeFailed = true;
       await readBack(base, to);
       apply(C.deleteEnd(model));
+      catchUp();
+      if (!unsure && saved && !db.same(saved, C.persisted(model))) await write(C.persisted(model), 'save');
       catchUp();
       return null;
     }

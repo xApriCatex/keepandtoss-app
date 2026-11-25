@@ -33,6 +33,8 @@ export type Ctl = {
   failAt: number | null;
   killAt: number | null;
   killAfter: number | null;
+  /** The statement runs (a COMMIT commits), then reports failure: iOS can fail a transaction after its COMMIT. */
+  failAfter: number | null;
   failWhen: ((n: number, sql: string) => boolean) | null;
   gate: ((n: number, sql: string) => Promise<void> | void) | null;
   locked: boolean;
@@ -78,6 +80,7 @@ const ctl: Ctl = (g.__sqlite ??= {
   failAt: null,
   killAt: null,
   killAfter: null,
+  failAfter: null,
   failWhen: null,
   gate: null,
   locked: false,
@@ -89,7 +92,7 @@ const ctl: Ctl = (g.__sqlite ??= {
     this.dead = false;
     this.count = 0;
     this.log = [];
-    this.failAt = this.killAt = this.killAfter = null;
+    this.failAt = this.killAt = this.killAfter = this.failAfter = null;
     this.failWhen = this.gate = null;
     this.locked = false;
   },
@@ -153,6 +156,7 @@ async function step<T>(gen: number, sql: string, f: () => T): Promise<T> {
     ctl.dead = true;
     return never();
   }
+  if (!rollback && ctl.failAfter === n) throw new Error(`disk I/O error (injected after statement ${n})`);
   return out;
 }
 

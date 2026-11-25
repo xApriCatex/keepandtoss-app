@@ -8,7 +8,7 @@ test('smoke', async () => {
   const l = await r.load(Date.now());
   expect(l.snap.tossed).toEqual([]);
   const to = { ...EMPTY, kept: new Set(['a']), tossed: ['b', 'c'] };
-  await r.save(l.snap, to, 1, 'test');
+  await r.save(l.snap, to, 1, 'test', false);
   const got = await r.claim(to, to, ['b', 'a', 'c'], 2);
   expect(got).toEqual(['b', 'c']);
   const g = globalThis as any;

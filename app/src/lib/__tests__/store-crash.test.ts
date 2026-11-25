@@ -136,7 +136,7 @@ const OPS: Op[] = [
   { name: 'Empty Bin', run: s => s.emptyBin(), ok: o => o === 2, keep: ['A', 'E'] },
 ];
 
-type Mode = 'killAt' | 'killAfter' | 'failAt';
+type Mode = 'killAt' | 'killAfter' | 'failAt' | 'failAfter';
 
 /** Runs `op` with the fault at its `n`th statement. Returns null once `n` is past the command's last statement. */
 async function trial(op: Op, mode: Mode, n: number) {
@@ -196,7 +196,7 @@ describe.each(OPS)('$name', op => {
     expect(after).not.toEqual(before);
   }, 60_000); // the first one also builds the phone
 
-  it.each<Mode>(['killAt', 'killAfter', 'failAt'])('%s every statement: saved state is before or after, and nothing kept is sent', async mode => {
+  it.each<Mode>(['killAt', 'killAfter', 'failAt', 'failAfter'])('%s every statement: saved state is before or after, and nothing kept is sent', async mode => {
     let n = 1;
     for (; n < 200; n++) {
       const r = await trial(op, mode, n);
