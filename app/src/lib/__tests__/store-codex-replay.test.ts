@@ -101,6 +101,7 @@ jest.mock('../storage', () => ({
     }),
   removeText: (n: string) =>
     mockAsk(`remove:${n}`, () => {
+      if (mockF.failWrites.has(`remove:${n}`)) throw new Error('file busy');
       delete mockF.files[n];
     }),
   readSecret: (k: string) =>
@@ -129,6 +130,15 @@ async function land(name: string) {
   const now = mockF.waiting.filter(w => w.name === name);
   mockF.waiting = mockF.waiting.filter(w => w.name !== name);
   now.forEach(w => w.land());
+  await settle();
+}
+/** Lets the held answers of this kind land, worked out now, then changes the world before anything else runs. */
+async function landThen(name: string, then: () => void) {
+  mockF.held.delete(name);
+  const now = mockF.waiting.filter(w => w.name === name);
+  mockF.waiting = mockF.waiting.filter(w => w.name !== name);
+  now.forEach(w => w.land());
+  then();
   await settle();
 }
 const app = (st: string) => mockF.app.filter(l => l.gen === mockF.gen).forEach(l => l.cb(st));
@@ -472,5 +482,224 @@ describe('one writer', () => {
     const src = fs.readFileSync(path.join(__dirname, '..', 'store.ts'), 'utf8');
     expect(src.match(/(^|[^.\w])model\s*=(?!=)/gm)?.length).toBe(1); // the one in dispatch
     expect(src).toMatch(/let model: C\.Model = C\.initial/);
+  });
+});
+
+// The outside re-read of the rebuilt layer (reports/kt-save-rebuild-reread-2026-11-25.md), every finding replayed.
+describe('re-read 2026-11-25', () => {
+  it('the Bin sends only the photos it showed, not a toss that landed after it was drawn (High)', async () => {
+    await boot();
+    toss('A');
+    const shown = s.binIds(); // what the screen counted on its button
+    toss('B'); // lands before the next draw
+    await s.emptyBin(shown);
+    await settle();
+    expect(mockF.sent).toEqual([['A']]);
+    expect(st().tossedSet.has('B')).toBe(true);
+    expect(mockF.items.has('B')).toBe(true);
+  });
+
+  it('a save write that hangs shows the save warning, and it clears once the write lands (Medium)', async () => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'clearImmediate', 'queueMicrotask', 'hrtime', 'performance'] });
+    jest.setSystemTime(T0);
+    await boot();
+    hold('write:marks.json');
+    keep('A');
+    toss('B');
+    keep('C');
+    await settle();
+    expect(s.saveBlocked(st())).toBe(false);
+    jest.advanceTimersByTime(3100);
+    expect(s.saveBlocked(st())).toBe(true);
+    await land('write:marks.json');
+    expect(s.saveBlocked(st())).toBe(false);
+    expect(disk().kept.sort()).toEqual(['A', 'C']);
+  });
+
+  it('a free decision whose keychain write never landed is still counted after a restart (Medium)', async () => {
+    await boot();
+    hold('writeSecret');
+    expect(s.decide('A', 'keep', false)).toMatchObject({ charged: '2026-11-25' });
+    await settle();
+    expect(disk().kept).toEqual(['A']);
+    await restart(); // killed before the keychain took the count
+    expect(st().kept.has('A')).toBe(true);
+    expect(s.freeLeft(new Date(T0))).toBe(99);
+  });
+
+  it('a count whose history has a damaged day gives no free decisions (Medium)', async () => {
+    mockF.files['secret:quota'] = JSON.stringify({ day: '2026-11-25', used: 0, past: { '2026-11-24': 'x' } });
+    await boot();
+    expect(s.freeLeft(new Date(T0))).toBe(0);
+    expect(s.decide('A', 'keep', false)).toBe(false);
+  });
+
+  it('Undo of a swipe that found a saved choice already there leaves the saved choice (Medium)', async () => {
+    mockF.files['marks.json'] = JSON.stringify({ v: 1, kept: ['A'], tossed: [], deleted: 0 });
+    mockF.lockedReads.add('marks.json');
+    await boot();
+    expect(st().marksLocked).toBe(true);
+    mockF.lockedReads.clear();
+    await s.retrySave(); // the saved Keep is read in while the card is moving
+    await settle();
+    const r = s.decide('A', 'keep', true);
+    expect(r).toEqual({ charged: null, v: null });
+    expect(s.unmark('A', null, 'keep', null)).toBe(false);
+    await settle();
+    await restart();
+    expect(st().kept.has('A')).toBe(true);
+  });
+
+  it('an Undo from before Start over does not take back the same choice made again after it (Medium)', async () => {
+    await boot();
+    const r1 = s.decide('A', 'keep', true);
+    s.startOver();
+    await settle();
+    const r2 = s.decide('A', 'keep', true);
+    expect(r1 && r2 && r1.v !== r2.v).toBe(true);
+    expect(r1 && s.unmark('A', r1.charged, 'keep', r1.v)).toBe(false);
+    expect(st().kept.has('A')).toBe(true);
+    // The same for a Smart Clear set.
+    const c1 = s.decideMany([{ id: 'B', kind: 'toss' }], true);
+    s.startOver();
+    await settle();
+    s.decideMany([{ id: 'B', kind: 'toss' }], true);
+    if (c1 && 'ids' in c1) s.unmarkMany(c1);
+    expect(st().tossedSet.has('B')).toBe(true);
+  });
+
+  it('a scan begun under Limited Access does not heal an unreadable index after full access returns (Medium)', async () => {
+    mockF.frames = new Set(['F1', 'F2']);
+    await boot();
+    s.setHidden(frames());
+    toss('F2');
+    await settle();
+    mockF.lockedReads.add('hidden.json');
+    await restart();
+    mockF.access = 'limited';
+    mockF.shared = new Set(['F1']);
+    app('background');
+    app('active');
+    await settle();
+    expect(st().access).toBe('limited');
+    const from = s.scanStart();
+    const seen = frames(); // the scanner, under Limited, sees F1 only
+    mockF.access = 'all';
+    app('background');
+    app('active');
+    await settle();
+    expect(st().access).toBe('all');
+    s.setHidden(seen, from); // its result arrives now
+    await settle();
+    expect(st().hiddenLocked).toBe(true);
+    mockF.lockedReads.clear();
+    await restart();
+    expect(s.binIds()).toContain('F2');
+  });
+
+  it('a frame restored and found by a fresh scan during a reload that heard it was gone keeps its Toss (Medium)', async () => {
+    mockF.frames = new Set(['F']);
+    await boot();
+    s.setHidden(frames());
+    toss('F');
+    await settle();
+    hold('check');
+    void s.reload();
+    await settle();
+    mockF.frames.delete('F'); // Photos says F is gone
+    hold('checkAccess');
+    await land('check');
+    mockF.frames.add('F'); // restored, and a fresh scan finds it before the final access check returns
+    s.setHidden(frames());
+    await land('checkAccess');
+    libChanged();
+    await settle();
+    await restart();
+    expect(s.binIds()).toContain('F');
+  });
+
+  it('an old Start-over note never removes a newly damaged file copied aside while the note could not go (Medium)', async () => {
+    const damaged = '{"v":1,"kept":["A"';
+    Object.assign(mockF.files, { 'marks.forget-owed': '1', 'marks.unreadable.json': 'OLD', 'marks.json': damaged });
+    mockF.failWrites.add('remove:marks.forget-owed');
+    await boot();
+    expect(st().marksLocked).toBe(true); // saving stays off: the note could remove the only copy
+    keep('C');
+    await settle();
+    expect(mockF.files['marks.json']).toBe(damaged);
+    mockF.failWrites.clear();
+    await restart();
+    expect(mockF.files['marks.unreadable.json']).toBe(damaged);
+    expect(mockF.files['marks.forget-owed']).toBeUndefined();
+  });
+
+  it('a return to the app under Limited Access shows a changed selection without a Photos notice (Medium)', async () => {
+    await boot();
+    toss('A', 'B');
+    await settle();
+    mockF.access = 'limited';
+    mockF.shared = new Set(['A']);
+    app('background');
+    app('active');
+    await settle();
+    expect(s.binIds()).toEqual(['A']);
+    app('background');
+    mockF.shared = new Set(['B']); // changed in Settings; iOS says nothing
+    app('active');
+    await settle();
+    expect(s.binIds()).toEqual(['B']);
+  });
+
+  it('a late denial from the permission prompt does not empty a library that is open again (Medium)', async () => {
+    mockF.access = 'denied';
+    await boot();
+    hold('askAccess');
+    const asked = s.requestAccess();
+    await settle();
+    mockF.access = 'all'; // turned on in Settings meanwhile
+    app('background');
+    app('active');
+    await settle();
+    expect(st().items.length).toBe(3);
+    mockF.access = 'denied'; // the prompt's old answer, a denial...
+    await landThen('askAccess', () => {
+      mockF.access = 'all'; // ...delivered after Photos is open again
+    });
+    await asked;
+    await settle();
+    expect(st().access).toBe('all');
+    expect(st().items.length).toBe(3);
+  });
+
+  it('Try again tapped while a write is out gets its own pass when that write fails (Low)', async () => {
+    await boot();
+    hold('write:marks.json');
+    mockF.failWrites.add('marks.json');
+    keep('A');
+    await settle();
+    const retried = s.retrySave();
+    await landThen('write:marks.json', () => mockF.failWrites.clear());
+    await retried;
+    await settle();
+    expect(disk().kept).toEqual(['A']);
+    expect(s.saveBlocked(st())).toBe(false);
+  });
+
+  it('two Try agains over a locked index, the older read failing as it unlocks, leave it unlocked (Low)', async () => {
+    mockF.frames = new Set(['F1']);
+    await boot();
+    s.setHidden(frames());
+    await settle();
+    mockF.lockedReads.add('hidden.json');
+    await restart();
+    expect(st().hiddenLocked).toBe(true);
+    hold('read:hidden.json');
+    const r1 = s.retrySave();
+    await settle();
+    const r2 = s.retrySave();
+    await landThen('read:hidden.json', () => mockF.lockedReads.clear());
+    await Promise.all([r1, r2]);
+    await settle();
+    expect(st().hiddenLocked).toBe(false);
   });
 });
