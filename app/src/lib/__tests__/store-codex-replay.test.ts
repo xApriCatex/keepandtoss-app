@@ -1418,7 +1418,7 @@ describe('re-read 4 2026-11-25', () => {
     await settle();
     expect(st().marksLocked).toBe(false);
     expect(s.asideCopies(disk().meta.aside ?? null)).toEqual(['{"v":1,"kept":["A"']);
-    expect(disk().import).toBe('done');
+    expect(disk().import).toBe('clean'); // the late commit was the import: Try again found it and removed the file
   });
 
   it('damaged copies that hold line breaks are each kept byte for byte (M10)', async () => {
@@ -1597,7 +1597,7 @@ describe('re-read 5 2026-11-25, round 4 (each failed on 0b7ec3c)', () => {
     await r;
     expect(st().marksLocked).toBe(false);
     expect(st().kept.has('A')).toBe(true);
-    expect(disk()).toMatchObject({ kept: ['A'], import: 'done' });
+    expect(disk()).toMatchObject({ kept: ['A'], import: 'clean' }); // the slow read's own import landed; Try again confirmed it
   });
 
   it('impossible by design: Start over over a damaged main file while locked is refused. Once read, the good copy of the counts comes across, and Start over keeps them (M3)', async () => {
