@@ -1680,7 +1680,7 @@ describe('re-read 6 2026-11-25 (each failed on e1c9436)', () => {
     expect(st().marksNotice).toBe('repaired');
     expect(await s.emptyBin()).toBe(0);
     expect(mockF.sent.flat()).not.toContain('A');
-    expect(JSON.parse(mockF.files['marks.json'])).toMatchObject({ tossed: [], held: ['A'] });
+    expect(disk()).toMatchObject({ tossed: ['A'], held: ['A'] });
     await restart();
     expect(st().held.has('A')).toBe(true);
     expect(await s.emptyBin()).toBe(0);
@@ -1716,57 +1716,64 @@ describe('round 5 2026-11-25: the older copy and the last gate (each failed on 8
     expect(mockF.sent.flat()).not.toContain('A');
   });
 
-  it('a repair that fails halfway never makes the older copy look like an interrupted save (re-read 7 High 2)', async () => {
+  it("impossible by design: a repair that fails halfway (the import never writes the files). A full phone holds the whole import back, files untouched; once in, the older copy's Toss is held (re-read 7 High 2)", async () => {
     mockF.files['marks.json'] = '{"v":1,"kept":["A"';
     mockF.files['marks.json.old'] = OLD;
-    mockF.failWrites.add('move:marks.json'); // the repaired file never goes in
+    mockF.failWrites.add('db'); // the phone full: the import cannot commit
     await boot();
     await settle();
-    expect(mockF.files['marks.json']).toBeUndefined();
+    expect(st().marksLocked).toBe(true);
+    expect(mockF.files['marks.json']).toBe('{"v":1,"kept":["A"');
     expect(mockF.files['marks.json.old']).toBe(OLD);
+    expect(await s.emptyBin()).toBe(0);
     mockF.failWrites.clear();
     await restart();
     expect(await s.emptyBin()).toBe(0);
     expect(mockF.sent.flat()).not.toContain('A');
     expect(st().held.has('A')).toBe(true);
-    // The damaged bytes stay on the phone until a good file is in.
-    await settle();
-    expect(JSON.parse(mockF.files['marks.json'])).toMatchObject({ kept: ['B'], tossed: [], held: ['A'] });
-    expect(mockF.files['marks.json.bad']).toBeUndefined();
+    expect(disk()).toMatchObject({ kept: ['B'], tossed: ['A'], held: ['A'], aside: true, import: 'done' });
+    expect(mockF.files['marks.json']).toBe('{"v":1,"kept":["A"'); // the files go only on a later launch
+    await restart();
+    expect(disk().import).toBe('clean');
+    expect(mockF.files['marks.json']).toBeUndefined();
   });
 
   it('a held Toss goes only once tossed again and saved; rescued, it never goes', async () => {
     mockF.files['marks.json.old'] = JSON.stringify({ v: 1, kept: [], tossed: ['A', 'C'], deleted: 0 });
     await boot();
     expect(s.binIds().sort()).toEqual(['A', 'C']);
-    void s.rescue('C');
+    expect(await s.rescue('C')).toBe(true);
+    expect(await s.emptyBin()).toBe(0); // A is held
     hold('write:db');
-    expect(await s.tossAgain(['A'])).toBe(1);
-    expect(st().held.has('A')).toBe(false);
-    // Its save has not landed: the gate waits a moment for it, then sends nothing.
-    expect(await s.emptyBin()).toBe(0);
+    const again = s.tossAgain(['A']);
+    const empty = s.emptyBin(); // tapped while the Toss again is still being saved: it waits its turn
+    await settle();
+    expect(st().held.has('A')).toBe(true); // shown only once saved
     expect(mockF.sent.flat()).toEqual([]);
     await land('write:db');
-    expect(disk()).toMatchObject({ kept: ['C'], tossed: ['A'] });
-    expect(await s.emptyBin()).toBe(1);
+    expect(await again).toBe(1);
+    expect(await empty).toBe(1);
+    expect(disk()).toMatchObject({ kept: ['C'], tossed: [] });
     expect(mockF.sent.flat()).toEqual(['A']);
     await settle();
     await restart();
     expect(st().kept.has('C')).toBe(true);
     expect(s.binIds()).toEqual([]);
-  }, 15_000);
+  });
 
-  it('the last gate: a fresh Toss whose save failed is never sent; once saved it is', async () => {
+  it('the last gate: a Toss whose save failed is not made (nothing is shown before it is saved), so never sent; once saved it is', async () => {
     await boot();
     mockF.failWrites.add('db');
-    toss('A');
+    expect(await s.decide('A', 'toss', true)).toBe(false);
     await settle();
     expect(st().saveFailed).toBe(true);
+    expect(st().tossedSet.has('A')).toBe(false);
     expect(await s.emptyBin()).toBe(0);
     expect(mockF.sent.flat()).toEqual([]);
     mockF.failWrites.clear();
     await s.retrySave();
     await settle();
+    await toss('A');
     expect(await s.emptyBin()).toBe(1);
     expect(mockF.sent.flat()).toEqual(['A']);
   });
@@ -1776,7 +1783,7 @@ describe('round 5 2026-11-25: the older copy and the last gate (each failed on 8
     locked(true);
     await boot();
     expect(st().marksLocked).toBe(true);
-    toss('B');
+    expect(await s.decide('B', 'toss', true)).toBe(false); // no Toss is made while locked
     await settle();
     expect(await s.emptyBin()).toBe(0);
     expect(mockF.sent.flat()).toEqual([]);
@@ -1800,32 +1807,36 @@ describe('re-read 8 2026-11-25: a rescue that never reached the file, and held p
     expect(mockF.sent.flat()).toEqual(['A']);
   });
 
-  it('a rescue whose save failed is not undone by closing the app (re-read 8 High 2)', async () => {
+  it('impossible by design: a rescue shown but never saved. A rescue whose save failed is not shown: the photo stays in the Bin with the save warning, and made again once saving works it survives closing the app (re-read 8 High 2)', async () => {
     mockF.files['marks.json'] = MAIN;
     await boot();
     mockF.failWrites.add('db');
-    void s.rescue('A');
+    expect(await s.rescue('A')).toBe(false);
     await settle();
     expect(st().saveFailed).toBe(true);
-    expect(mockF.files['marks.json']).toBe(MAIN); // the main file still has the Toss
+    expect(s.binIds()).toEqual(['A']); // what the screen shows is what is saved
+    expect(disk().tossed).toEqual(['A']);
     mockF.failWrites.clear();
-    await restart(); // killed before any retry
+    await s.retrySave();
+    expect(await s.rescue('A')).toBe(true);
+    await restart();
+    expect(st().kept.has('A')).toBe(true);
     expect(await s.emptyBin()).toBe(0);
     expect(mockF.sent.flat()).not.toContain('A');
-    expect(st().held.has('A')).toBe(true);
-    // Once a save lands with the hold in the file, the note goes.
-    await settle();
-    expect(JSON.parse(mockF.files['marks.json'])).toMatchObject({ tossed: [], held: ['A'] });
-    expect(mockF.files['marks.hold.json']).toBeUndefined();
   });
 
   it('a deleted photo whose clearing save failed, restored from Recently Deleted, is not sent again (re-read 8 High 2b)', async () => {
     mockF.files['marks.json'] = MAIN;
     await boot();
-    mockF.failWrites.add('db');
-    expect(await s.emptyBin()).toBe(1);
+    hold('deleteItems');
+    const done = s.emptyBin();
     await settle();
-    expect(mockF.files['marks.json']).toBe(MAIN);
+    expect(mockF.sent.flat()).toEqual(['A']);
+    mockF.failWrites.add('db'); // the save of Photos' answer fails
+    await land('deleteItems');
+    await done;
+    await settle();
+    expect(disk().pending).toEqual(['A']); // the freeze is still on disk
     mockF.items.add('A'); // restored in Photos
     mockF.failWrites.clear();
     await restart();
@@ -1835,18 +1846,19 @@ describe('re-read 8 2026-11-25: a rescue that never reached the file, and held p
     expect(mockF.sent.flat()).toEqual(['A']); // only the first, asked-for delete
   });
 
-  it('after a write that failed halfway nothing is sent until a save lands (re-read 8 Medium 1)', async () => {
+  it('impossible by design: a write that failed halfway (each change is one transaction). With saving failing, a Toss is not made and Empty Bin sends nothing; once saving works both go (re-read 8 Medium 1)', async () => {
     mockF.files['marks.json'] = MAIN;
     await boot();
-    mockF.failWrites.add('move:marks.json'); // the main file is moved aside and the new one never goes in
-    toss('B');
+    mockF.failWrites.add('db');
+    expect(await s.decide('B', 'toss', true)).toBe(false);
     await settle();
-    expect(mockF.files['marks.json']).toBeUndefined();
-    expect(await s.emptyBin()).toBe(0);
+    expect(disk().tossed).toEqual(['A']);
+    expect(await s.emptyBin()).toBe('failed'); // the pending delete could not be recorded: nothing is sent
     expect(mockF.sent.flat()).toEqual([]);
     mockF.failWrites.clear();
     await s.retrySave();
     await settle();
+    await toss('B');
     expect(await s.emptyBin()).toBe(2);
   });
 
