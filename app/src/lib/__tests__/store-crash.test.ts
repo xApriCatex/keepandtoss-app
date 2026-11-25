@@ -59,13 +59,21 @@ async function launch(): Promise<Store> {
   return s;
 }
 
-/** The phone as 1.1.0 left it, imported, then used: A and E kept (E a charged free swipe), B and C free Tosses, D a
- *  Toss held from 1.1.0's older copy, F to H not yet chosen. */
-async function phone(): Promise<{ s: Store; vE: number | null }> {
+/** The phone as 1.1.0 left it, imported, then used: A and E kept, B and C free Tosses, D a Toss held from 1.1.0's
+ *  older copy, F to H not yet chosen. Built once through the app itself, then put back byte for byte for each trial. */
+let built: { disk: Map<string, Uint8Array>; files: Record<string, string>; secrets: Record<string, string> } | null = null;
+async function phone(): Promise<Store> {
   for (const k of Object.keys(mockFiles)) delete mockFiles[k];
   for (const k of Object.keys(mockSecrets)) delete mockSecrets[k];
   mockLib.items = new Set(['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H']);
   mockLib.sent = [];
+  if (built) {
+    newPhone();
+    for (const [k, v] of built.disk) sq().disk.set(k, v);
+    Object.assign(mockFiles, built.files);
+    Object.assign(mockSecrets, built.secrets);
+    return launch();
+  }
   // A cut-off main file beside 1.1.0's older copy: the copy's Tosses come in held.
   mockFiles['marks.json'] = '{"v":1,"kept":[';
   mockFiles['marks.json.old'] = JSON.stringify({ v: 1, kept: ['A'], tossed: ['B', 'C', 'D'], deleted: 1 });
@@ -73,14 +81,13 @@ async function phone(): Promise<{ s: Store; vE: number | null }> {
   let s = await launch();
   s = await launch(); // the import confirmed, the old files gone
   expect(await s.tossAgain(['B', 'C'])).toBe(2);
-  // Today's count came from the older copy, so today counts as used up; a new day starts it fresh.
-  const r = await s.decide('E', 'keep', true);
-  expect(r).toBeTruthy();
+  expect(await s.decide('E', 'keep', true)).toBeTruthy();
   await settle();
   const st = must();
   expect(st).toMatchObject({ kept: ['A', 'E'], held: ['D'], pending: [], import: 'clean' });
   expect([...st.tossed].sort()).toEqual(['B', 'C', 'D']);
-  return { s, vE: r ? r.v : null };
+  built = { disk: new Map(sq().disk), files: { ...mockFiles }, secrets: { ...mockSecrets } };
+  return launch();
 }
 
 /** What the database holds that matters here, in a form two states can be compared in. */
@@ -101,7 +108,7 @@ const noUsed = ({ used: _u, ...rest }: Look) => rest;
 
 type Op = {
   name: string;
-  run: (s: Store, vE: number | null) => Promise<unknown>;
+  run: (s: Store) => Promise<unknown>;
   ok: (out: unknown) => boolean;
   /** Photos the user has said to keep by the end of this command: never sent. */
   keep: string[];
@@ -110,7 +117,7 @@ const OPS: Op[] = [
   { name: 'a paid Keep', run: s => s.decide('F', 'keep', true), ok: o => !!o, keep: ['A', 'E', 'F'] },
   { name: 'a paid Toss', run: s => s.decide('F', 'toss', true), ok: o => !!o, keep: ['A', 'E'] },
   { name: 'a rescue from the Bin', run: s => s.rescue('B'), ok: o => o === true, keep: ['A', 'E', 'B'] },
-  { name: 'Undo of a free swipe', run: (s, v) => s.unmark('E', null, 'keep', v), ok: o => o === true, keep: ['A'] },
+  { name: 'Undo of a Keep', run: s => s.unmark('E', null, 'keep'), ok: o => o === true, keep: ['A'] },
   { name: 'Toss again of a held photo', run: s => s.tossAgain(['D']), ok: o => o === 1, keep: ['A', 'E'] },
   { name: 'Start over', run: s => s.startOver(), ok: o => o === true, keep: [] },
   {
@@ -133,13 +140,13 @@ type Mode = 'killAt' | 'killAfter' | 'failAt';
 
 /** Runs `op` with the fault at its `n`th statement. Returns null once `n` is past the command's last statement. */
 async function trial(op: Op, mode: Mode, n: number) {
-  const { s, vE } = await phone();
+  const s = await phone();
   const before = pick(must());
   const base = sq().count;
   sq()[mode] = base + n;
   let out: unknown = undefined;
   let finished = false;
-  void op.run(s, vE).then(o => {
+  void op.run(s).then(o => {
     out = o;
     finished = true;
   });
@@ -167,7 +174,8 @@ async function trial(op: Op, mode: Mode, n: number) {
   await again.emptyBin();
   await settle();
   const sent = mockLib.sent.flat();
-  for (const id of op.keep) expect(sent).not.toContain(id);
+  // Kept as the reopened app reads it, and kept by the command if it said it was done.
+  for (const id of [...now.kept, ...(finished && op.ok(out) ? op.keep : [])]) expect(sent).not.toContain(id);
   expect(new Set(sent).size).toBe(sent.length);
   for (const id of sent.slice(sentBefore.length)) expect(free).toContain(id);
   return { reached, before, now, finished, ok: op.ok(out) };
@@ -180,9 +188,9 @@ describe.each(OPS)('$name', op => {
   let before: Look;
   let after: Look;
   beforeAll(async () => {
-    const { s, vE } = await phone();
+    const s = await phone();
     before = pick(must());
-    expect(op.ok(await op.run(s, vE))).toBe(true);
+    expect(op.ok(await op.run(s))).toBe(true);
     await settle();
     after = pick(must());
     expect(after).not.toEqual(before);
