@@ -169,9 +169,12 @@ it('a kill part-way through the first launch import leaves the 1.1.0 files alone
     jest.isolateModules(() => {
       store = require('../store'); // eslint-disable-line @typescript-eslint/no-require-imports
     });
-    void store.init();
-    await wait(20);
+    // Waits until this launch was killed or finished, so none of it runs on after the test (or into the next launch).
+    let finished = false;
+    void store.init().then(() => (finished = true));
+    for (let i = 0; i < 500 && !finished && !sq().dead; i++) await wait(10);
     const reached = sq().dead;
+    expect(reached || finished).toBe(true);
     expect(mockFiles['marks.json']).toBe(saved.files['marks.json']);
     expect(mockFiles['hidden.json']).toBe(saved.files['hidden.json']);
     const again = await launch();
