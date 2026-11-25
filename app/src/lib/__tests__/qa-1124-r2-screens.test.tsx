@@ -72,6 +72,7 @@ jest.mock('@/lib/store', () => {
     commitSet: jest.fn(async () => false),
     rescue: jest.fn(),
     emptyBin: jest.fn(async () => 'cancelled'),
+    tossAgain: jest.fn(() => 0),
     startOver: jest.fn(),
     retrySave: jest.fn(async () => {}),
     reload: jest.fn(async () => {}),
@@ -418,4 +419,19 @@ it('round 3: a failed save is named first, even while a file is also unreadable'
   const { saveMessage } = require('@/ui/SaveBanner') as typeof import('@/ui/SaveBanner');
   expect(saveMessage({ ...base(), saveFailed: true, hiddenLocked: true })).toBe(SAVE_FAILED);
   expect(saveMessage({ ...base(), hiddenLocked: true })).toBe(READ_LOCKED);
+});
+
+it('re-read 8 High 1: "Toss these again" names only the held photos the Bin shows (failed on fa9fdf3)', async () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const store = require('@/lib/store') as { tossAgain: jest.Mock };
+  store.tossAgain.mockClear();
+  // "z" is held but out of view (outside a Limited choice): it is not in the photo list.
+  mockSet({ tossed: ['a', 'z'], held: new Set(['a', 'z']) });
+  const B = BinScreen;
+  await draw(<B />);
+  await act(async () => {
+    fireEvent.press(screen.getByText('Toss these again'));
+  });
+  expect(store.tossAgain).toHaveBeenCalledTimes(1);
+  expect(store.tossAgain).toHaveBeenCalledWith(['a']);
 });

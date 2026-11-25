@@ -113,6 +113,10 @@ export type Book = {
   /** The Tosses (not held) the main choices file is known to hold: as this run last read it, or as this run last wrote
    *  it, narrowed while a write is out (either copy may be on disk then). Empty Bin sends only these (round 5). */
   diskTossed: ReadonlySet<string>;
+  /** Every Toss the main choices file on disk may hold as an ordinary one (re-read 8 of 2026-11-25): as read, plus
+   *  each write's Tosses while it is out. One no longer an ordinary Toss here (rescued, deleted, held) is written to the
+   *  hold note when a save fails, so a later launch holds it if the app is closed before a save lands. */
+  maybeDisk: ReadonlySet<string>;
 };
 
 export type Model = { readonly s: State; readonly b: Book };
@@ -174,6 +178,7 @@ export function initial(today: string): Model {
       pulled: new Map(),
       gone: new Set(),
       diskTossed: new Set(),
+      maybeDisk: new Set(),
     },
   };
 }
@@ -287,8 +292,26 @@ export const savedHidden = (m: Model, hiddenV: number): Step => same(book(m, { d
 export function savingMarks(m: Model, tossed: readonly string[]): Step {
   const t = new Set(tossed);
   const d = m.b.diskTossed;
-  if (![...d].some(id => !t.has(id))) return same(m);
-  return same(book(m, { diskTossed: new Set([...d].filter(id => t.has(id))) }));
+  const may = m.b.maybeDisk;
+  const grow = tossed.some(id => !may.has(id));
+  const narrow = [...d].some(id => !t.has(id));
+  if (!grow && !narrow) return same(m);
+  return same(
+    book(m, {
+      ...(narrow ? { diskTossed: new Set([...d].filter(id => t.has(id))) } : {}),
+      ...(grow ? { maybeDisk: new Set([...may, ...tossed]) } : {}),
+    }),
+  );
+}
+/** A write of the marks failed: what is on disk is not known (the old file, the new one, or only the copy beside it), so
+ *  nothing passes the last gate until a write lands (re-read 8 of 2026-11-25). */
+export const marksWriteFailed = (m: Model): Step => same(m.b.diskTossed.size ? book(m, { diskTossed: new Set() }) : m);
+/** What the hold note must list after a save failed (re-read 8 of 2026-11-25): the Tosses the main file on disk may
+ *  still hold that are no longer ordinary Tosses here. Read at the next launch, each is held (shown with Check, never
+ *  deleted until tossed again), so a rescue or a deletion that never reached the file is not undone by it. */
+export function holdNote(m: Model): string[] {
+  const { s } = m;
+  return [...m.b.maybeDisk].filter(id => !s.tossedSet.has(id) || s.held.has(id));
 }
 /** The marks at `marksV`, with the count `count` and the Tosses `tossed`, are on disk. */
 export function savedMarks(
@@ -300,7 +323,10 @@ export function savedMarks(
 ): Step {
   const done = m.b.resetPending && m.b.resets === resets;
   const bp: Partial<Book> = { diskMarksV: marksV, diskCount: count };
-  if (tossed) bp.diskTossed = new Set(tossed);
+  if (tossed) {
+    bp.diskTossed = new Set(tossed);
+    bp.maybeDisk = new Set(tossed);
+  }
   if (!done) return { m: book(m, bp), out: undefined, fx: ['mirror'] };
   // Start over is on disk: the file holds exactly what is in memory, so it counts as read (a read still out is old).
   const next = book(m, { ...bp, resetPending: false, marksLoaded: true });
@@ -508,6 +534,9 @@ export type MarksFound = {
   resetsAtStart: number;
   /** `found` is the main file as read (not the backup copy): its Tosses that are not held pass the last gate. */
   fromMain?: boolean;
+  /** The hold note left by a save that failed (re-read 8 of 2026-11-25): these Tosses in the file are held. 'all': the
+   *  note is there but damaged, so every Toss in the file is. */
+  hold?: readonly string[] | 'all';
 };
 /** The saved choices, merged with any made meanwhile (the newer choice wins). `forget`: the damaged copy kept aside
  *  must be removed, because Start over was tapped while the file was being read. */
@@ -548,6 +577,10 @@ export function marksRead(m: Model, r: MarksFound, listId: ListId, now: Date): S
     const fKept = new Set([...found.marks.kept].map(to).filter(id => !gone.has(id)));
     const fTossed = [...new Set(found.marks.tossed.map(to))].filter(id => !fKept.has(id) && !gone.has(id));
     const fHeld = new Set((found.held ?? []).map(to));
+    // A save that failed left a note of the Tosses the file may still hold that were rescued, deleted or held since:
+    // each is held now (re-read 8 of 2026-11-25), under either of its names.
+    const note = r.hold === 'all' ? null : r.hold && new Set(r.hold);
+    if (r.hold) for (const id of found.marks.tossed) if (!note || note.has(id) || note.has(to(id))) fHeld.add(to(id));
     const memKept = s.kept;
     const memTossed = s.tossedSet;
     const kept = new Set([...fKept].filter(id => !memTossed.has(id)));
@@ -559,7 +592,7 @@ export function marksRead(m: Model, r: MarksFound, listId: ListId, now: Date): S
     const fromFile = [...fKept, ...fTossed].filter(id => !memKept.has(id) && !memTossed.has(id));
     next = put(next, { kept, tossed, held, deleted: found.marks.deleted + s.deleted }, {}, fromFile);
     // The last gate (round 5): the main file's own Tosses, never the backup copy's or a held one.
-    if (r.fromMain) next = book(next, { diskTossed: new Set(fTossed.filter(id => !fHeld.has(id))) });
+    if (r.fromMain) next = book(next, { diskTossed: new Set(fTossed.filter(id => !fHeld.has(id))), maybeDisk: new Set(fTossed) });
     // A photo marked here while the file was unread and also marked in the file: the file's choice is kept under it.
     // Never a held Toss (round 5): an Undo would bring it back as an ordinary one.
     const under = new Map(next.b.under);
@@ -595,7 +628,8 @@ export function marksRead(m: Model, r: MarksFound, listId: ListId, now: Date): S
   // A damaged count saved with the choices is repaired once, on this read (the re-read 3 of 2026-11-25): the file is
   // written again with a good count at once, or every later launch would charge the damage to that day again.
   const repairCount = !!r.found?.quotaDamaged;
-  need ||= wasLocked || !!named || renamedOnRead || madeMeanwhile || next.b.resetPending || repairCount;
+  // A hold note is written into the file as held at once, so the note can go (re-read 8 of 2026-11-25).
+  need ||= wasLocked || !!named || renamedOnRead || madeMeanwhile || next.b.resetPending || repairCount || !!r.hold;
   // Nothing new: what is in memory is what is on disk.
   if (!need) next = book(next, { diskMarksV: next.b.marksV });
   const fx: Effect[] = need || framesAdded ? ['save', 'mirror'] : ['mirror'];
@@ -1039,8 +1073,10 @@ export function sendable(m: Model, id: string): boolean {
 }
 /** "Toss them again" in the Bin: the person has looked at these held Tosses and confirms them. They become ordinary
  *  Tosses, saved as such, and may be deleted once the file holds them. Nothing held, or none of these: 0. */
-export function confirmHeld(m: Model, ids?: readonly string[]): Step<number | 'deleting'> {
-  const want = (ids ?? [...m.s.held]).filter(id => m.s.held.has(id));
+export function confirmHeld(m: Model, ids: readonly string[]): Step<number | 'deleting'> {
+  // Only the photos named, never "all held" (re-read 8 of 2026-11-25: the Bin's button confirmed held photos it was not
+  // showing, out of a Limited choice, and one was deleted once back in view).
+  const want = (ids ?? []).filter(id => m.s.held.has(id));
   if (!want.length) return { m, out: 0 };
   if (frozen(m, want)) return { m, out: 'deleting' };
   const drop = new Set(want);
@@ -1125,6 +1161,11 @@ export function deleteDone(m: Model, ids: readonly string[], r: lib.DeleteResult
     gone: gone.size ? new Set([...b.gone, ...gone]) : b.gone,
   };
   if (stuck.length) bp.unshared = new Set([...b.unshared, ...stuck]);
+  // Sent, but Photos did not say it went (Expo Go's delete never does; a photo iOS could not find): held from now on
+  // (re-read 8 of 2026-11-25), so one that went and is later restored from Recently Deleted is never sent again
+  // without the person tossing it again.
+  const unproven = ids.filter(id => !gone.has(id) && s.tossedSet.has(id) && !s.held.has(id));
+  if (unproven.length) p.held = new Set([...s.held, ...unproven]);
   // Frames out of the index or out of view by this answer: an older scan does not put them back.
   const pull = [...gone, ...stuck].filter(id => s.hidden.has(id));
   if (pull.length) bp.pulled = new Map([...b.pulled, ...pull.map(id => [id, v] as const)]);

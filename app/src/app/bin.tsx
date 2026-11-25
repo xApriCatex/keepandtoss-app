@@ -102,9 +102,10 @@ export default function Bin() {
             {heldCount > 0 && (
               <View style={[styles.heldBox, { backgroundColor: c.card, borderColor: c.line }]}>
                 <Text style={[styles.heldText, { color: c.text }]}>
-                  {heldCount === 1 ? 'One of these came' : `${heldCount.toLocaleString('en-US')} of these came`} back from an
-                  older copy of your choices, so {heldCount === 1 ? 'it is' : 'they are'} not deleted yet. Look through the
-                  ones marked Check, keep any you want, then tap Toss these again.
+                  {heldCount === 1 ? 'One of these needs' : `${heldCount.toLocaleString('en-US')} of these need`} a second
+                  look: a change you made to {heldCount === 1 ? 'it' : 'them'} may not have been saved, so{' '}
+                  {heldCount === 1 ? 'it is' : 'they are'} not deleted yet. Look through the ones marked Check, keep any you
+                  want, then tap Toss these again.
                 </Text>
                 <Button
                   label="Toss these again"
@@ -112,7 +113,8 @@ export default function Bin() {
                   disabled={deleting}
                   hint="They can then be deleted with the rest"
                   onPress={() => {
-                    if (tossAgain() === 'deleting') Alert.alert('Not yet', DELETING_MESSAGE);
+                    // Only the held photos this screen shows (re-read 8 of 2026-11-25): never one out of view.
+                    if (tossAgain(ids.filter(id => held.has(id))) === 'deleting') Alert.alert('Not yet', DELETING_MESSAGE);
                   }}
                 />
               </View>

@@ -20,6 +20,8 @@ const mockF = {
   failWrites: new Set<string>(),
   keychainLocked: false,
   keychainWritesFail: false,
+  /** Photos deletes but says nothing about which went (the Expo Go path without Smart Clear). */
+  deleteSaysNothing: false,
   held: new Set<string>(),
   waiting: [] as { name: string; land: () => void }[],
   sent: [] as string[][],
@@ -78,6 +80,7 @@ jest.mock('../library', () => ({
         mockF.items.delete(id);
         mockF.frames.delete(id);
       }
+      if (mockF.deleteSaysNothing) return [];
       return done.length === ids.length ? 'deleted' : done;
     });
   },
@@ -199,6 +202,7 @@ beforeEach(() => {
     files: {},
     keychainLocked: false,
     keychainWritesFail: false,
+    deleteSaysNothing: false,
     waiting: [],
     sent: [],
     app: [],
@@ -1726,5 +1730,111 @@ describe('round 5 2026-11-25: the older copy and the last gate (each failed on 8
     await settle();
     expect(await s.emptyBin()).toBe(0);
     expect(mockF.sent.flat()).toEqual([]);
+  });
+});
+
+describe('re-read 8 2026-11-25: a rescue that never reached the file, and held photos out of view (each failed on fa9fdf3)', () => {
+  const MAIN = JSON.stringify({ v: 1, kept: [], tossed: ['A'], deleted: 0 });
+
+  it('"Toss these again" with no photos named confirms none (re-read 8 High 1)', async () => {
+    mockF.files['marks.json.old'] = JSON.stringify({ v: 1, kept: [], tossed: ['A', 'B'], deleted: 0 });
+    await boot();
+    expect([...st().held].sort()).toEqual(['A', 'B']);
+    expect((s.tossAgain as (ids?: readonly string[]) => number | 'deleting')()).toBe(0);
+    expect([...st().held].sort()).toEqual(['A', 'B']);
+    // A held photo out of view (outside a Limited choice) stays held when the ones on screen are confirmed.
+    expect(s.tossAgain(['A'])).toBe(1);
+    await settle();
+    expect(st().held.has('B')).toBe(true);
+    expect(await s.emptyBin()).toBe(1);
+    expect(mockF.sent.flat()).toEqual(['A']);
+  });
+
+  it('a rescue whose save failed is not undone by closing the app (re-read 8 High 2)', async () => {
+    mockF.files['marks.json'] = MAIN;
+    await boot();
+    mockF.failWrites.add('marks.json');
+    s.rescue('A');
+    await settle();
+    expect(st().saveFailed).toBe(true);
+    expect(mockF.files['marks.json']).toBe(MAIN); // the main file still has the Toss
+    mockF.failWrites.clear();
+    await restart(); // killed before any retry
+    expect(await s.emptyBin()).toBe(0);
+    expect(mockF.sent.flat()).not.toContain('A');
+    expect(st().held.has('A')).toBe(true);
+    // Once a save lands with the hold in the file, the note goes.
+    await settle();
+    expect(JSON.parse(mockF.files['marks.json'])).toMatchObject({ tossed: [], held: ['A'] });
+    expect(mockF.files['marks.hold.json']).toBeUndefined();
+  });
+
+  it('a deleted photo whose clearing save failed, restored from Recently Deleted, is not sent again (re-read 8 High 2b)', async () => {
+    mockF.files['marks.json'] = MAIN;
+    await boot();
+    mockF.failWrites.add('marks.json');
+    expect(await s.emptyBin()).toBe(1);
+    await settle();
+    expect(mockF.files['marks.json']).toBe(MAIN);
+    mockF.items.add('A'); // restored in Photos
+    mockF.failWrites.clear();
+    await restart();
+    expect(s.binIds()).toEqual(['A']);
+    expect(st().held.has('A')).toBe(true);
+    expect(await s.emptyBin()).toBe(0);
+    expect(mockF.sent.flat()).toEqual(['A']); // only the first, asked-for delete
+  });
+
+  it('after a write that failed halfway nothing is sent until a save lands (re-read 8 Medium 1)', async () => {
+    mockF.files['marks.json'] = MAIN;
+    await boot();
+    mockF.failWrites.add('move:marks.json'); // the main file is moved aside and the new one never goes in
+    toss('B');
+    await settle();
+    expect(mockF.files['marks.json']).toBeUndefined();
+    expect(await s.emptyBin()).toBe(0);
+    expect(mockF.sent.flat()).toEqual([]);
+    mockF.failWrites.clear();
+    await s.retrySave();
+    await settle();
+    expect(await s.emptyBin()).toBe(2);
+  });
+
+  it('a damaged hold note holds every Toss in the file', async () => {
+    mockF.files['marks.json'] = MAIN;
+    mockF.files['marks.hold.json'] = '["A"';
+    await boot();
+    expect(st().held.has('A')).toBe(true);
+    expect(await s.emptyBin()).toBe(0);
+    expect(mockF.sent.flat()).toEqual([]);
+  });
+
+  it('a hold note that cannot be read keeps the choices locked, so nothing is sent', async () => {
+    mockF.files['marks.json'] = MAIN;
+    mockF.files['marks.hold.json'] = '["A"]';
+    mockF.lockedReads.add('marks.hold.json');
+    await boot();
+    expect(st().marksLocked).toBe(true);
+    expect(await s.emptyBin()).toBe(0);
+    expect(mockF.sent.flat()).toEqual([]);
+  });
+
+  it('a photo sent with no word back from Photos (Expo Go) is held, so restored it is not deleted again (re-read 8 High 3)', async () => {
+    mockF.files['marks.json'] = MAIN;
+    mockF.deleteSaysNothing = true;
+    await boot();
+    expect(await s.emptyBin()).toBe(0);
+    expect(mockF.sent.flat()).toEqual(['A']);
+    await settle();
+    mockF.items.add('A'); // restored from Recently Deleted
+    libChanged();
+    await settle(80);
+    expect(s.binIds()).toEqual(['A']);
+    expect(st().held.has('A')).toBe(true);
+    expect(await s.emptyBin()).toBe(0);
+    expect(mockF.sent.flat()).toEqual(['A']);
+    await restart();
+    expect(st().held.has('A')).toBe(true);
+    expect(await s.emptyBin()).toBe(0);
   });
 });

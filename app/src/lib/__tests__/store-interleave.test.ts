@@ -534,9 +534,10 @@ class Run {
     if (this.r() < 0.7) this.app('active');
     return `clock -> ${new Date(this.now).toISOString()}`;
   }
-  /** "Toss these again" in the Bin, for every Toss held back. */
+  /** "Toss these again" in the Bin, for the held Tosses it shows (re-read 8 of 2026-11-25: never one out of view). */
   tossAgain() {
-    const n = this.s.tossAgain();
+    const held = this.s.getState().held;
+    const n = this.s.tossAgain(this.s.binIds().filter(id => held.has(id)));
     if (n === 'deleting') {
       this.refused('toss again', null);
       return 'toss again -> refused, deleting';

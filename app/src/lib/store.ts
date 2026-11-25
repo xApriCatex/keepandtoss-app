@@ -29,6 +29,10 @@ const UNREADABLE_FILE = 'marks.unreadable.json';
 // Rule 42w: written before Start over removes the damaged copy, and removed once it has gone, so a removal that fails
 // (the phone locked, the file busy) is finished at the next launch.
 const FORGET_NOTE = 'marks.forget-owed';
+// Re-read 8 of 2026-11-25: written when a save of the choices fails, listing the Tosses the file on disk may still hold
+// that were rescued, deleted or held here since. A later launch holds each of them, so a rescue that never reached the
+// file is not undone by closing the app. Removed once a save lands with nothing left to list.
+const HOLD_FILE = 'marks.hold.json';
 const QUOTA_KEY = 'quota';
 
 /** Photos' own word on these photos right now (burst frames included), or null where it cannot be asked this way
@@ -202,6 +206,28 @@ function within<T>(p: Promise<T>, late: T): Promise<T> {
 // keychain, whose mirror is written after the file and never holds a save back.
 let writing: Promise<void> | null = null;
 let pending = false;
+/** A hold note may be on disk (written this run, or found at start-up). */
+let holdOnDisk = false;
+/** Brings the hold note up to date: written while anything is at risk, removed once nothing is. Best effort and timed:
+ *  a note that is not written leaves things as before, and one left over only holds Tosses (the safe way). */
+async function writeHold(): Promise<void> {
+  const ids = C.holdNote(model);
+  if (!ids.length && !holdOnDisk) return;
+  await within(
+    (async () => {
+      try {
+        if (ids.length) {
+          holdOnDisk = true;
+          await writeText(HOLD_FILE, JSON.stringify(ids));
+        } else {
+          await removeText(HOLD_FILE);
+          holdOnDisk = false;
+        }
+      } catch {}
+    })(),
+    undefined,
+  );
+}
 /** Counts Try again taps: one tapped while a pass is writing earns another pass even if that one fails. */
 let retries = 0;
 /** A change not on disk this long after it was made shows the save warning (the re-reads of 2026-11-25): a write that
@@ -276,7 +302,11 @@ function save() {
           dispatch(m => C.savedMarks(m, p.marksV, p.resets, p.count, p.tossed));
         } catch {
           failed = true;
+          dispatch(C.marksWriteFailed);
         }
+        // After every write of the marks, landed or not: a failure lists what the file may still hold against the
+        // person's newer choices; a landed one removes the note once nothing is left to list.
+        if (failed || holdOnDisk) await writeHold();
       }
       if (failed) {
         dispatch(m => C.setSaveFailed(m, true));
@@ -537,7 +567,30 @@ async function readMarks(): Promise<boolean> {
       return false;
     }
   }
-  const r = dispatch(m => C.marksRead(m, { found, notice, keptAside: unreadable.length > 0, resetsAtStart, fromMain }, listId, new Date()));
+  // The note a failed save left (re-read 8 of 2026-11-25). One that cannot be read keeps the choices locked, as the file
+  // itself does; one that is damaged holds every Toss in the file.
+  let hold: string[] | 'all' | undefined;
+  {
+    let raw: string | null;
+    try {
+      raw = await readSideFile(HOLD_FILE);
+    } catch {
+      dispatch(C.marksLocked);
+      return false;
+    }
+    if (raw !== null) {
+      holdOnDisk = true;
+      try {
+        const v = JSON.parse(raw) as unknown;
+        hold = Array.isArray(v) && v.every(x => typeof x === 'string') ? v : 'all';
+      } catch {
+        hold = 'all';
+      }
+    }
+  }
+  const r = dispatch(m =>
+    C.marksRead(m, { found, notice, keptAside: unreadable.length > 0, resetsAtStart, fromMain, hold }, listId, new Date()),
+  );
   if (r.forget) await within(side(forgetDamagedCopy), undefined);
   return true;
 }
@@ -769,7 +822,7 @@ export async function emptyBin(shown?: readonly string[]): Promise<number | 'can
 
 /** "Toss these again" in the Bin: held Tosses (brought back from an older copy of the choices) become ordinary ones,
  *  deletable once saved. Returns how many, or 'deleting' while Photos is deleting them. */
-export function tossAgain(ids?: readonly string[]): number | 'deleting' {
+export function tossAgain(ids: readonly string[]): number | 'deleting' {
   return dispatch(m => C.confirmHeld(m, ids));
 }
 
