@@ -1,6 +1,7 @@
-// The save layer's model (docs/save-layer-playbook.md): the app state plus the bookkeeping that decides what may be
-// saved, and every change to them as a pure function, model in, model out. store.ts holds the one live model and
-// applies these one at a time; nothing here waits, reads the clock or touches a file.
+// The save layer's model (docs/save-layer-playbook.md): the app state plus its bookkeeping, and every change to them
+// as a pure function, model in, model out. store.ts holds the one live model and applies these one at a time, saving
+// the part the database holds (`persisted`) before a change shows; nothing here waits, reads the clock or touches a file.
+import type { Snap } from './db';
 import type * as lib from './library';
 import * as quota from './quota';
 import type { Item } from './sessions';
@@ -35,16 +36,11 @@ export type State = {
    *  starts fresh. 'repaired': a few damaged entries were skipped and the rest loaded. Either way the file was kept
    *  aside as marks.unreadable.json, and Home says so until it is dismissed. */
   marksNotice: 'unreadable' | 'repaired' | null;
-  /** The saved choices are there but could not be read (the phone still locked after a restart, say), or their
-   *  damaged bytes could not be kept aside. Saving them stays off so nothing on disk is overwritten; choices made
-   *  meanwhile are kept in memory and merged in when a later read works (on return to the app, or Try again). */
+  /** The database could not be opened or read (the phone still locked after a restart, say). Nothing that would change
+   *  it is made meanwhile: no choice shows before it is saved. Read again on return to the app, or by Try again. */
   marksLocked: boolean;
-  /** The saved burst-frame index (hidden.json) is there but could not be read, or is damaged. Decided per file: ordinary
-   *  choices still save; the index is not written over, and no mark is dropped as "gone" while it is unread. Cleared
-   *  by a read that works, or by a full-access scan, which lists every frame afresh. */
-  hiddenLocked: boolean;
-  /** The choices file holds no daily count (a fresh install, a reinstall, a damaged file) and the keychain's copy could
-   *  not be read either (rule 40b). Free decisions pause until it is read; Try again reads it again. */
+  /** The database holds no daily count (a fresh install, a reinstall) and the keychain's copy could not be read either
+   *  (rule 40b). Free decisions pause until it is read; Try again reads it again. */
   quotaUnread: boolean;
 };
 
@@ -55,9 +51,6 @@ export type Book = {
   /** For each marked photo, the version its present mark was made at. A late answer about a photo ("gone") removes
    *  its mark only if this is unchanged since the question was asked. */
   seq: ReadonlyMap<string, number>;
-  /** The saved choice a choice made here covered when the marks file was read late (made while it was locked), with
-   *  the version of the covering choice. Undo of that covering choice gives the saved one back, not a blank. */
-  under: ReadonlyMap<string, { kind: Kind; seq: number }>;
   /** Saved burst frames not shared with the app right now (limited access). They stay in `hidden`, with their marks,
    *  but are left out of `byId`, so the Bin neither shows nor counts nor deletes them (H2). */
   unshared: ReadonlySet<string>;
@@ -71,33 +64,22 @@ export type Book = {
   /** Up each time Photos may have changed under a read: iOS said the library changed, or the app left the screen
    *  (where access is changed). A read that saw one may add but never removes (a Limited answer looks like deletion). */
   outside: number;
-  /** Start overs so far, and whether the emptied marks are not on disk yet. */
+  /** Start overs so far: a Photos lookup that began before one is old. */
   resets: number;
-  resetPending: boolean;
-  /** The saved burst-frame index has been read (or there was none). Until then it is not written over. */
-  hiddenRead: boolean;
-  /** The saved choices have been read (or there were none). Until then they are not written over. */
+  /** The database has been read. Until then nothing that would change it is made. */
   marksLoaded: boolean;
   /** Burst frames saved under the scanner's bare names, and their photo-list names. */
   renamed: ReadonlyMap<string, string>;
-  /** The version of the marks in memory and of the marks known to be on disk; equal means clean. */
-  marksV: number;
-  diskMarksV: number;
-  /** The same for the frame index. -1 on disk means "write it again". */
-  hiddenV: number;
-  diskHiddenV: number;
-  /** Today's charges are known: read from the choices file, or, when the file holds no count, from the keychain's copy.
-   *  Until then free decisions pause. The choices file is the only source of truth (round 4 of 2026-11-25). */
+  /** Today's charges are known: read from the database, or, when it holds no count, from the keychain's copy. Until
+   *  then free decisions pause. The database is the only source of truth. */
   counted: boolean;
   /** The keychain's copy as read at start-up (a damaged one reads as "used up today"); undefined: not read, or the read
-   *  failed. Used only when the choices file holds no count (a reinstall). */
+   *  failed. Used only when the database holds no count (a reinstall). */
   keyQuota: quota.Quota | null | undefined;
   /** A keychain read has finished, either way: the mirror may be written from now on. */
   keyTried: boolean;
   /** The highest count per day known to be in the keychain (read or written), as text. The mirror only goes up. */
   mirror: string | null;
-  /** The count in the choices file on disk, the mirror's source. */
-  diskCount: quota.Quota | null;
   /** Burst frames Photos confirmed it deleted here, with their entries: a reload looks for them again, so a frame
    *  restored from Recently Deleted comes back (the re-read 5 of 2026-11-25). */
   back: ReadonlyMap<string, Item>;
@@ -107,20 +89,14 @@ export type Book = {
   /** Burst frames a Photos lookup took out of the index or out of view, with the version it did so at. A scan begun
    *  before that (or an old snapshot) is older than the lookup and never puts them back (the re-read 3). */
   pulled: ReadonlyMap<string, number>;
-  /** Photos Photos confirmed it deleted, this run. A saved choice read late (the file was locked) never brings one of
-   *  them back (the re-read 4 of 2026-11-25: a Toss of a deleted photo was written back and binned it once restored). */
+  /** Photos Photos confirmed it deleted, this run. */
   gone: ReadonlySet<string>;
-  /** The Tosses (not held) the main choices file is known to hold: as this run last read it, or as this run last wrote
-   *  it, narrowed while a write is out (either copy may be on disk then). Empty Bin sends only these (round 5). */
-  diskTossed: ReadonlySet<string>;
-  /** Every Toss the main choices file on disk may hold as an ordinary one (re-read 8 of 2026-11-25): as read, plus
-   *  each write's Tosses while it is out. One no longer an ordinary Toss here (rescued, deleted, held) is written to the
-   *  hold note when a save fails, so a later launch holds it if the app is closed before a save lands. */
-  maybeDisk: ReadonlySet<string>;
+  /** The database keeps the bytes of a damaged 1.1.0 choices file aside (imported). Start over forgets them. */
+  aside: boolean;
 };
 
 export type Model = { readonly s: State; readonly b: Book };
-export type Effect = 'save' | 'reload' | 'refreshAccess' | 'forget' | 'mirror';
+export type Effect = 'reload' | 'refreshAccess';
 export type Step<R = void> = { m: Model; out: R; fx?: Effect[] };
 type Patch = Partial<Omit<State, 'tossedSet' | 'byId'>>;
 
@@ -146,13 +122,11 @@ export function initial(today: string): Model {
       saveFailed: false,
       marksNotice: null,
       marksLocked: false,
-      hiddenLocked: false,
       quotaUnread: false,
     },
     b: {
       v: 0,
       seq: new Map(),
-      under: new Map(),
       unshared: new Set(),
       accessReads: 0,
       accessLanded: 0,
@@ -160,25 +134,17 @@ export function initial(today: string): Model {
       deletions: 0,
       outside: 0,
       resets: 0,
-      resetPending: false,
-      hiddenRead: false,
       marksLoaded: false,
       renamed: new Map(),
-      marksV: 0,
-      diskMarksV: 0,
-      hiddenV: 0,
-      diskHiddenV: 0,
       counted: false,
       keyQuota: undefined,
       keyTried: false,
       mirror: null,
-      diskCount: null,
       back: new Map(),
       sending: new Set(),
       pulled: new Map(),
       gone: new Set(),
-      diskTossed: new Set(),
-      maybeDisk: new Set(),
+      aside: false,
     },
   };
 }
@@ -196,8 +162,8 @@ export function indexOf(
   return m;
 }
 
-/** The one way the state changes: a new version, `tossedSet` and `byId` worked out again from what they come from,
- *  the marks' and index's versions moved on when they change, and `touched` photos stamped with the new version. */
+/** The one way the state changes: a new version, `tossedSet` and `byId` worked out again from what they come from, and
+ *  `touched` photos stamped with the new version. */
 function put(m: Model, p: Patch, bp: Partial<Book> = {}, touched?: Iterable<string>): Model {
   const v = m.b.v + 1;
   const b: Book = { ...m.b, ...bp, v };
@@ -206,13 +172,6 @@ function put(m: Model, p: Patch, bp: Partial<Book> = {}, touched?: Iterable<stri
   // A held Toss that is no longer a Toss (rescued, undone, deleted, Start over) is held no longer.
   if ((p.tossed || p.held) && s.held.size && [...s.held].some(id => !s.tossedSet.has(id)))
     s.held = new Set([...s.held].filter(id => s.tossedSet.has(id)));
-  // The daily count lives in the choices file with the choices it paid for: one write carries both.
-  if (p.kept || p.tossed || p.held || 'deleted' in p || 'quota' in p) b.marksV = v;
-  if (p.hidden) {
-    b.hiddenV = v;
-    // A marked frame's entry is saved with the marks too.
-    if (!p.kept && !p.tossed && [...s.kept, ...s.tossed].some(id => s.hidden.get(id) !== m.s.hidden.get(id))) b.marksV = v;
-  }
   if (p.items || p.hidden || 'access' in p || bp.unshared) s.byId = indexOf(s.access, s.items, s.hidden, b.unshared);
   if (touched) {
     const seq = new Map(b.seq);
@@ -228,123 +187,36 @@ function put(m: Model, p: Patch, bp: Partial<Book> = {}, touched?: Iterable<stri
 const book = (m: Model, bp: Partial<Book>): Model => ({ s: m.s, b: { ...m.b, ...bp } });
 const same = (m: Model): Step => ({ m, out: undefined });
 
-// ---- what may be written ----
-/** The marks file may be written once it was read. Start over too waits for the read (the re-read 4 of 2026-11-25:
- *  writing over a locked file lost the charges and the lifetime deletion count it held, and gave a free swipe back);
- *  the read then forgets the choices it finds and keeps only those counts. Until then the save warning shows. */
-export const canWriteMarks = (m: Model) => !m.s.marksLocked && m.b.marksLoaded;
-export const canWriteHidden = (m: Model) => m.b.hiddenRead && m.b.hiddenV !== m.b.diskHiddenV;
-/** Something is owed to disk (cheap: nothing is turned into text). The keychain is never owed anything: it is a
- *  best-effort mirror, written after the file (round 4 of 2026-11-25). */
-export function saveDue(m: Model): boolean {
-  return canWriteHidden(m) || (canWriteMarks(m) && m.b.marksV !== m.b.diskMarksV);
-}
-export type SavePlan = {
-  hidden: string | null;
-  hiddenV: number;
-  marks: string | null;
-  marksV: number;
-  resets: number;
-  /** The daily count written inside `marks`, for the keychain mirror once the file has it. */
-  count: quota.Quota | null;
-  /** The Tosses (not held) written inside `marks`: the last gate's list once the file has them. */
-  tossed: readonly string[];
-};
-/** One snapshot for a whole save pass (rule 43bp): the index and the marks, with the daily count inside the marks,
- *  written from the same moment. */
-export function planSave(m: Model, skipHidden: boolean): SavePlan | null {
+// ---- what the database holds ----
+/** The part of the model the database holds (db.ts): the choices in Bin order, the holds, the lifetime deletion count,
+ *  the daily charges once known, the frame index, the photos out with Photos, and whether a damaged copy is kept aside.
+ *  store.ts saves every change to it, in one transaction, before the change shows (write-ahead). */
+export function persisted(m: Model): Snap {
   const { s, b } = m;
-  const hidden = !skipHidden && canWriteHidden(m) ? JSON.stringify([...s.hidden.values()]) : null;
-  const marks = canWriteMarks(m) && b.marksV !== b.diskMarksV ? marksText(m) : null;
-  if (hidden === null && marks === null) return null;
-  return { hidden, hiddenV: b.hiddenV, marks, marksV: b.marksV, resets: b.resets, count: fileCount(m), tossed: freeTosses(s) };
-}
-/** The Tosses that are not held, as the file's `tossed` list holds them. */
-const freeTosses = (s: State): readonly string[] => (s.held.size ? s.tossed.filter(id => !s.held.has(id)) : s.tossed);
-/** The count written with the marks: only once it is known, so a file written before then never carries a count that
- *  would hide the keychain's at the next launch. */
-const fileCount = (m: Model): quota.Quota | null => (m.b.counted ? m.s.quota : null);
-/** The marks file: the marks, the burst frames among them (only when there are any), the lifetime deletion count and
- *  the daily charges, all in one atomic write, so the choices and what they cost can never disagree on disk. */
-function marksText(m: Model): string {
-  const s = m.s;
-  const frames: Item[] = [];
-  for (const id of s.kept) {
-    const f = s.hidden.get(id);
-    if (f) frames.push(f);
-  }
-  for (const id of s.tossed) {
-    const f = s.hidden.get(id);
-    if (f) frames.push(f);
-  }
-  // Held Tosses go under their own key (round 5), never in `tossed`, so no later read takes them for ordinary ones; an
-  // older version of the app ignores the key and simply forgets them (the safe direction).
-  const o: Record<string, unknown> = { v: 1, kept: [...s.kept], tossed: freeTosses(s), deleted: s.deleted };
-  if (s.held.size) o.held = s.tossed.filter(id => s.held.has(id));
-  if (frames.length) o.frames = frames;
-  const q = fileCount(m);
-  if (q) o.quota = q;
-  return JSON.stringify(o);
-}
-export const savedHidden = (m: Model, hiddenV: number): Step => same(book(m, { diskHiddenV: hiddenV }));
-/** A write of the marks with these Tosses is starting: until it answers, either the old or the new file may be on disk,
- *  so the last gate trusts only the Tosses both hold. */
-export function savingMarks(m: Model, tossed: readonly string[]): Step {
-  const t = new Set(tossed);
-  const d = m.b.diskTossed;
-  const may = m.b.maybeDisk;
-  const grow = tossed.some(id => !may.has(id));
-  const narrow = [...d].some(id => !t.has(id));
-  if (!grow && !narrow) return same(m);
-  return same(
-    book(m, {
-      ...(narrow ? { diskTossed: new Set([...d].filter(id => t.has(id))) } : {}),
-      ...(grow ? { maybeDisk: new Set([...may, ...tossed]) } : {}),
-    }),
-  );
-}
-/** A write of the marks failed: what is on disk is not known (the old file, the new one, or only the copy beside it), so
- *  nothing passes the last gate until a write lands (re-read 8 of 2026-11-25). */
-export const marksWriteFailed = (m: Model): Step => same(m.b.diskTossed.size ? book(m, { diskTossed: new Set() }) : m);
-/** What the hold note must list after a save failed (re-read 8 of 2026-11-25): the Tosses the main file on disk may
- *  still hold that are no longer ordinary Tosses here. Read at the next launch, each is held (shown with Check, never
- *  deleted until tossed again), so a rescue or a deletion that never reached the file is not undone by it. */
-export function holdNote(m: Model): string[] {
-  const { s } = m;
-  return [...m.b.maybeDisk].filter(id => !s.tossedSet.has(id) || s.held.has(id));
-}
-/** The marks at `marksV`, with the count `count` and the Tosses `tossed`, are on disk. */
-export function savedMarks(
-  m: Model,
-  marksV: number,
-  resets: number,
-  count: quota.Quota | null = m.b.diskCount,
-  tossed?: readonly string[],
-): Step {
-  const done = m.b.resetPending && m.b.resets === resets;
-  const bp: Partial<Book> = { diskMarksV: marksV, diskCount: count };
-  if (tossed) {
-    bp.diskTossed = new Set(tossed);
-    bp.maybeDisk = new Set(tossed);
-  }
-  if (!done) return { m: book(m, bp), out: undefined, fx: ['mirror'] };
-  // Start over is on disk: the file holds exactly what is in memory, so it counts as read (a read still out is old).
-  const next = book(m, { ...bp, resetPending: false, marksLoaded: true });
-  return { m: next.s.marksLocked ? put(next, { marksLocked: false }) : next, out: undefined, fx: ['mirror'] };
+  return {
+    kept: s.kept,
+    tossed: s.tossed,
+    held: s.held,
+    deleted: s.deleted,
+    quota: b.counted ? s.quota : null,
+    frames: s.hidden,
+    pending: b.sending,
+    aside: b.aside,
+  };
 }
 export const setSaveFailed = (m: Model, f: boolean): Step => same(m.s.saveFailed === f ? m : put(m, { saveFailed: f }));
-const dirtyHidden = (m: Model): Model => book(m, { diskHiddenV: -1 });
 
 // ---- the keychain mirror (round 4 of 2026-11-25) ----
-// The keychain holds, per day, the highest count ever saved in the choices file, so a reinstall (which removes the
-// file but not the keychain) does not refill today's free swipes. It is written after the file, best effort; a failure
+// The keychain holds, per day, the highest count ever saved in the database, so a reinstall (which removes the database
+// but not the keychain) does not refill today's free swipes. It is written after each commit, best effort; a failure
 // is logged and ignored, and nothing about the choices ever waits for it. Undo never lowers it: after a reinstall an
 // undone swipe may still count, which errs toward fewer free swipes.
-/** The text the keychain should hold now, or null when it already does (or may not be written yet). */
-export function mirrorTarget(m: Model, now: Date): string | null {
+/** The text the keychain should hold now, or null when it already does (or may not be written yet). `count`: the
+ *  count the database holds now (committed), the mirror's only source. */
+export function mirrorTarget(m: Model, count: quota.Quota | null, now: Date): string | null {
   const { b } = m;
-  if (!b.keyTried || !b.diskCount) return null;
-  const t = quota.atLeast(quota.parse(b.mirror), b.diskCount, now);
+  if (!b.keyTried || !count) return null;
+  const t = quota.atLeast(quota.parse(b.mirror), count, now);
   const text = t && JSON.stringify(t);
   return text && text !== b.mirror ? text : null;
 }
@@ -356,7 +228,8 @@ export function mirrored(m: Model, text: string, now: Date): Step {
 
 // ---- reading what was saved ----
 const MARKS_VERSION = 1;
-/** The saved choices, or null when the file is damaged, cut off, not ours, or from a newer version. A bad entry
+/** A 1.1.0 choices file (marks.json) as the one-time import (db.ts) and the browser preview read it: the choices, or
+ *  null when the file is damaged, cut off, not ours, or from a newer version. A bad entry
  *  inside an otherwise good file is skipped and counted in `dropped`, never a reason to lose the rest. */
 /** A marks file as read. `quotaDamaged`: the count saved with it is there but damaged (counted in `dropped` too). */
 export type ParsedMarks = {
@@ -472,13 +345,14 @@ function renameMarks(m: Model, listId: ListId): Model | null {
   return put(m, { kept, tossed, held }, {}, moved);
 }
 
-/** Takes in frames read from the saved index. Frames a scan found meanwhile are newer and win. Without full access a
- *  frame from the file stays out of view until Photos says it is shared (rule 43bo). `whole`: the file was read whole,
- *  so what is now in memory is what is on disk unless something was added or renamed. */
-function adopt(m: Model, list: readonly Item[], listId: ListId, whole: boolean): Step {
+/** The database as read at start-up (or by Try again): the choices, holds and counts, and the frame index, with the
+ *  frames a scan found meanwhile (newer, they win). Without full access a saved frame stays out of view until Photos
+ *  says it is shared (rule 43bo). Nothing was decided meanwhile: no choice is made before the database is read. */
+export function loaded(m: Model, snap: Snap, notice: State['marksNotice'], listId: ListId, now: Date): Step {
+  if (m.b.marksLoaded) return same(m);
   const renamed = new Map(m.b.renamed);
   const hidden = new Map<string, Item>();
-  for (const raw of list) {
+  for (const raw of snap.frames.values()) {
     const i = cleanItem(raw);
     const id = listId(i.id);
     if (id !== i.id) renamed.set(i.id, id);
@@ -491,184 +365,53 @@ function adopt(m: Model, list: readonly Item[], listId: ListId, whole: boolean):
     const seen = new Set([...scanned.keys()].filter(id => !unshared.has(id)));
     unshared = new Set([...hidden.keys()].filter(id => !seen.has(id)));
   }
-  let next = put(m, { hidden }, { renamed, unshared });
-  const fx: Effect[] = [];
-  // Frames found while the index was unread, or renamed, are written now (rule 43bp).
-  if (scanned.size || renamed.size) {
-    next = dirtyHidden(next);
-    fx.push('save');
-  } else if (whole) next = book(next, { diskHiddenV: next.b.hiddenV });
-  const r = renameMarks(next, listId);
-  if (r) {
-    next = r;
-    fx.push('save');
-  }
-  // The frames read are checked against Photos like the rest (once access is known).
-  if (isLive(next.s.access)) fx.push('reload');
-  return { m: next, out: undefined, fx };
-}
-
-/** The saved index as read: an array, or undefined when the file could not be read or parsed. A damaged row makes
- *  the whole file unreadable (its frame's decision must not be dropped), but the healthy rows still show. */
-export function hiddenLoaded(m: Model, list: unknown, listId: ListId): Step {
-  if (m.b.hiddenRead) return same(m); // a full-access scan listed every frame meanwhile
-  if (!Array.isArray(list) || !list.every(validItem)) {
-    const good = Array.isArray(list) ? list.filter(validItem) : [];
-    const r = good.length ? adopt(m, good, listId, false) : same(m);
-    if (!r.m.s.hiddenLocked) r.m = put(r.m, { hiddenLocked: true });
-    return r;
-  }
-  const r = adopt(book(m, { hiddenRead: true }), list, listId, true);
-  if (r.m.s.hiddenLocked) r.m = put(r.m, { hiddenLocked: false });
-  return r;
-}
-
-/** A read of the marks file failed. One that lands after the marks were read (or Start over wrote them) is old. */
-export const marksLocked = (m: Model): Step => same(m.s.marksLocked || m.b.marksLoaded ? m : put(m, { marksLocked: true }));
-
-export type MarksFound = {
-  found: ReturnType<typeof parseMarks>;
-  notice: State['marksNotice'];
-  /** The damaged bytes were kept aside as marks.unreadable.json. */
-  keptAside: boolean;
-  resetsAtStart: number;
-  /** `found` is the main file as read (not the backup copy): its Tosses that are not held pass the last gate. */
-  fromMain?: boolean;
-  /** The hold note left by a save that failed (re-read 8 of 2026-11-25): these Tosses in the file are held. 'all': the
-   *  note is there but damaged, so every Toss in the file is. */
-  hold?: readonly string[] | 'all';
-};
-/** The saved choices, merged with any made meanwhile (the newer choice wins). `forget`: the damaged copy kept aside
- *  must be removed, because Start over was tapped while the file was being read. */
-export function marksRead(m: Model, r: MarksFound, listId: ListId, now: Date): Step<{ forget: boolean }> {
-  if (m.b.marksLoaded) return { m, out: { forget: false } };
-  let { found, notice } = r;
-  let next = m;
-  let forget = false;
-  let need = false;
-  let framesAdded = false;
-  // Today's charges are the file's (round 4 of 2026-11-25: the file is the only source of truth). A damaged count is no
-  // fresh allowance (the re-read 2): it counts as used up today and is written again at once. A file with no count (a
-  // fresh install, a reinstall, a file from 1.0.1) takes the keychain's mirror, now if it was read, or when it is.
-  const fq = r.found?.quotaDamaged ? { day: quota.dayOf(now), used: quota.FREE_PER_DAY, floor: quota.dayOf(now) } : r.found?.quota;
-  if (fq) next = settle(next, fq, now, r.found?.quota ?? null);
-  else if (m.b.keyQuota !== undefined) {
-    next = settle(next, m.b.keyQuota, now, null);
-    need ||= !!m.b.keyQuota;
-  }
-  if (m.b.resetPending || m.b.resets !== r.resetsAtStart) {
-    // Start over was tapped while the old file was locked or being read: forget what was read, damaged copy included.
-    forget = r.keptAside;
-    if (found) next = put(next, { deleted: found.marks.deleted + next.s.deleted });
-    need = true;
-    found = null;
-    notice = null;
-  }
-  const s = next.s;
-  const madeMeanwhile = s.kept.size > 0 || s.tossed.length > 0;
-  const to = nameOf(next, listId);
-  const renamedOnRead = !!found && [...found.marks.kept, ...found.marks.tossed].some(id => to(id) !== id);
-  if (found) {
-    // Old names are renamed before the merge (round 3), so a choice made here under the new name is newer and wins.
-    // Inside the one file, a photo saved as kept under one name and tossed under the other stays kept (round 4).
-    // A photo Photos confirmed it deleted this run never gets a choice back from the file (the re-read 4 of 2026-11-25:
-    // its Toss came back and binned it again once restored from Recently Deleted).
-    const gone = next.b.gone;
-    const fKept = new Set([...found.marks.kept].map(to).filter(id => !gone.has(id)));
-    const fTossed = [...new Set(found.marks.tossed.map(to))].filter(id => !fKept.has(id) && !gone.has(id));
-    const fHeld = new Set((found.held ?? []).map(to));
-    // A save that failed left a note of the Tosses the file may still hold that were rescued, deleted or held since:
-    // each is held now (re-read 8 of 2026-11-25), under either of its names.
-    const note = r.hold === 'all' ? null : r.hold && new Set(r.hold);
-    if (r.hold) for (const id of found.marks.tossed) if (!note || note.has(id) || note.has(to(id))) fHeld.add(to(id));
-    const memKept = s.kept;
-    const memTossed = s.tossedSet;
-    const kept = new Set([...fKept].filter(id => !memTossed.has(id)));
-    for (const id of memKept) kept.add(id);
-    const fNew = fTossed.filter(id => !memKept.has(id) && !memTossed.has(id));
-    const tossed = [...fNew, ...s.tossed];
-    // A held Toss from the file stays held; one made here meanwhile is the newer choice and is not.
-    const held = new Set([...s.held, ...fNew.filter(id => fHeld.has(id))]);
-    const fromFile = [...fKept, ...fTossed].filter(id => !memKept.has(id) && !memTossed.has(id));
-    next = put(next, { kept, tossed, held, deleted: found.marks.deleted + s.deleted }, {}, fromFile);
-    // The last gate (round 5): the main file's own Tosses, never the backup copy's or a held one.
-    if (r.fromMain) next = book(next, { diskTossed: new Set(fTossed.filter(id => !fHeld.has(id))), maybeDisk: new Set(fTossed) });
-    // A photo marked here while the file was unread and also marked in the file: the file's choice is kept under it.
-    // Never a held Toss (round 5): an Undo would bring it back as an ordinary one.
-    const under = new Map(next.b.under);
-    const fTossedSet = new Set(fTossed);
-    for (const id of [...memKept, ...s.tossed]) {
-      const fk: Kind | null = fKept.has(id) ? 'keep' : fTossedSet.has(id) && !fHeld.has(id) ? 'toss' : null;
-      const sq = next.b.seq.get(id);
-      if (fk && sq !== undefined) under.set(id, { kind: fk, seq: sq });
-    }
-    if (under.size !== next.b.under.size) next = book(next, { under });
-    // Frames saved with the marks join the index if it does not hold them (an index write that failed, or an index
-    // that cannot be read). Without full access they stay out of view until Photos says they are shared.
-    // A frame Photos deleted this run never comes back from the file, and every frame from it waits out of view for
-    // Photos' word, with any access (the re-read 5 of 2026-11-25: a late read made a gone frame chargeable again).
-    const add = (found.frames ?? [])
-      .map(cleanItem)
-      .map(i => ({ ...i, id: to(i.id) }))
-      .filter(i => !next.s.hidden.has(i.id) && !gone.has(i.id));
-    if (add.length) {
-      const hidden = new Map(next.s.hidden);
-      for (const i of add) hidden.set(i.id, i);
-      const unshared = new Set([...next.b.unshared, ...add.map(i => i.id)]);
-      next = put(next, { hidden }, { unshared });
-      framesAdded = true;
-    }
-  }
-  next = book(next, { marksLoaded: true });
-  const named = renameMarks(next, listId);
-  if (named) next = named;
-  const wasLocked = next.s.marksLocked;
+  const tossed = snap.tossed.filter(id => !snap.kept.has(id));
+  let next = put(
+    m,
+    { kept: new Set(snap.kept), tossed, held: new Set(snap.held), deleted: snap.deleted, hidden },
+    { renamed, unshared, marksLoaded: true, aside: snap.aside },
+    [...snap.kept, ...tossed],
+  );
+  // Today's charges are the database's. One with no count (a fresh install, a reinstall) takes the keychain's mirror,
+  // now if it was read, or when it is.
+  if (snap.quota) next = settle(next, snap.quota, now);
+  else if (m.b.keyQuota !== undefined) next = settle(next, m.b.keyQuota, now);
+  next = renameMarks(next, listId) ?? next;
   // Not counted yet: free decisions pause, said on screen, until the keychain is read (or Try again reads it).
   next = put(next, { marksLocked: false, quotaUnread: !next.b.counted, ...(notice ? { marksNotice: notice } : {}) });
-  // A damaged count saved with the choices is repaired once, on this read (the re-read 3 of 2026-11-25): the file is
-  // written again with a good count at once, or every later launch would charge the damage to that day again.
-  const repairCount = !!r.found?.quotaDamaged;
-  // A hold note is written into the file as held at once, so the note can go (re-read 8 of 2026-11-25).
-  need ||= wasLocked || !!named || renamedOnRead || madeMeanwhile || next.b.resetPending || repairCount || !!r.hold;
-  // Nothing new: what is in memory is what is on disk.
-  if (!need) next = book(next, { diskMarksV: next.b.marksV });
-  const fx: Effect[] = need || framesAdded ? ['save', 'mirror'] : ['mirror'];
-  // Frames taken from the marks file are checked against Photos like the rest.
-  if (framesAdded && isLive(next.s.access)) fx.push('reload');
-  return { m: next, out: { forget }, fx };
+  // The frames read are checked against Photos like the rest (once access is known).
+  return { m: next, out: undefined, fx: hidden.size && isLive(next.s.access) ? ['reload'] : [] };
 }
 
+/** The database could not be opened or read. One that lands after it was read is old. */
+export const marksLocked = (m: Model): Step => same(m.s.marksLocked || m.b.marksLoaded ? m : put(m, { marksLocked: true }));
+
 /** Today's charges are known from now on: `q`, plus anything spent before (nothing, since free decisions wait for
- *  this; Unlimited ones are not charged). `onDisk`: the count the choices file holds now. */
-function settle(m: Model, q: quota.Quota | null, now: Date, onDisk: quota.Quota | null): Model {
+ *  this; Unlimited ones are not charged). */
+function settle(m: Model, q: quota.Quota | null, now: Date): Model {
   const merged = quota.addSpent(q, m.s.quota, now);
   const p: Patch = { quotaUnread: false };
   if (merged !== m.s.quota) p.quota = merged;
-  return put(m, p, { counted: true, diskCount: onDisk });
+  return put(m, p, { counted: true });
 }
 
-/** The keychain could not be read. It matters only when the choices file holds no count: free decisions then pause
- *  (rule 40b) until a read works. Its mirror may still be written: the file's count is the truth. */
+/** The keychain could not be read. It matters only when the database holds no count: free decisions then pause
+ *  (rule 40b) until a read works. Its mirror may still be written: the database's count is the truth. */
 export function quotaFailed(m: Model): Step {
   const next = book(m, { keyTried: true });
   const unread = next.b.marksLoaded && !next.b.counted;
-  return { m: unread && !m.s.quotaUnread ? put(next, { quotaUnread: true }) : next, out: undefined, fx: ['mirror'] };
+  return same(unread && !m.s.quotaUnread ? put(next, { quotaUnread: true }) : next);
 }
-/** The keychain's mirror as read (round 4 of 2026-11-25). It only fills in a count the choices file does not hold (a
- *  reinstall removes the file, not the keychain); a file with a count is never changed by it. A record that is there
- *  but damaged counts as used up today (rule 43bn). */
+/** The keychain's mirror as read (round 4 of 2026-11-25). It only fills in a count the database does not hold (a
+ *  reinstall removes the database, not the keychain); a database with a count is never changed by it. A record that is
+ *  there but damaged counts as used up today (rule 43bn). */
 export function quotaRead(m: Model, raw: string | null, now: Date): Step {
   const parsed = quota.parse(raw);
   const damaged = raw !== null && !parsed;
   const key = damaged ? { day: quota.dayOf(now), used: quota.FREE_PER_DAY, floor: quota.dayOf(now) } : parsed;
   let next = book(m, { keyQuota: key, keyTried: true, mirror: parsed ? JSON.stringify(parsed) : null });
-  const fx: Effect[] = ['mirror'];
-  if (next.b.marksLoaded && !next.b.counted) {
-    next = settle(next, key, now, next.b.diskCount);
-    // The file is written with the count at once, so a later launch reads it there.
-    if (key) fx.unshift('save');
-  }
-  return { m: next, out: undefined, fx };
+  if (next.b.marksLoaded && !next.b.counted) next = settle(next, key, now);
+  return same(next);
 }
 
 // ---- access ----
@@ -813,10 +556,7 @@ export function libraryLoaded(m: Model, r: Loaded): Step<'ok' | 'again' | 'stale
     unshared = new Set([...unshared].filter(id => !ids.has(id)));
   }
   const p: Patch = { items: r.items, loadFailed: false };
-  if (hidden !== s.hidden) {
-    p.hidden = hidden;
-    fx.push('save');
-  }
+  if (hidden !== s.hidden) p.hidden = hidden;
   // No lookup ever removes a choice (the re-read 3 of 2026-11-25): a photo Photos does not list right now may be back
   // a moment later (restored from Recently Deleted, shared again under Limited), and its choice must still be there.
   // A choice for a photo that is really gone just never shows: every screen counts only the photos in view.
@@ -860,12 +600,6 @@ export function setHidden(m: Model, list: readonly Item[], listId: ListId, from:
   let next = m;
   const stillPulled = new Map([...m.b.pulled].filter(([id]) => held(id)));
   if (stillPulled.size !== m.b.pulled.size) next = book(next, { pulled: stillPulled });
-  // Only a scan begun and finished with full access lists every frame (the re-read of 2026-11-25: one begun under
-  // Limited and landing after full access came back is a partial list, never a cure for an unreadable index).
-  if (!m.b.hiddenRead && m.s.access === 'all' && from.access === 'all' && from.epoch === m.b.accessEpoch) {
-    next = dirtyHidden(book(next, { hiddenRead: true }));
-    if (next.s.hiddenLocked) next = put(next, { hiddenLocked: false });
-  }
   const hidden = new Map([...next.s.hidden, ...found]);
   // With full access, a frame held out of view stays out unless this scan found it (the re-read 4 of 2026-11-25: a
   // scan that left out a frame Photos no longer had showed it again, and Empty Bin sent it again).
@@ -881,51 +615,30 @@ export function setHidden(m: Model, list: readonly Item[], listId: ListId, from:
     x.size === y.size && [...x.keys()].every(id => y.has(id));
   // A frame found again takes its new entry even when nothing else changed: this scan is newer than any answer about
   // the old entry still on its way (a reload that heard it was gone just before it was restored).
-  if (!found.size && sameKeys(hidden, next.s.hidden) && sameKeys(hide, next.b.unshared)) return { m: next, out: undefined, fx: ['save'] };
+  if (!found.size && sameKeys(hidden, next.s.hidden) && sameKeys(hide, next.b.unshared)) return same(next);
   next = put(next, { hidden }, { unshared: hide });
   next = renameMarks(next, listId) ?? next;
-  const fx: Effect[] = ['save'];
+  const fx: Effect[] = [];
   if (next.s.access === 'limited' && hide.size) fx.push('reload');
   return { m: next, out: undefined, fx };
 }
 
 // ---- decisions ----
 const free = (s: State) => isLive(s.access);
-/** Today's free count is not known: the choices file, which holds it, could not be read (the re-read 3 of 2026-11-25:
+/** Today's free count is not known: the database, which holds it, could not be read (the re-read 3 of 2026-11-25:
  *  100 in the locked file and 99 in the keychain let a 101st free swipe through), or it holds none and the keychain's
  *  mirror could not be read either. Free decisions pause until it is known; Unlimited carries on. */
 export const countUnknown = (s: State) => s.quotaUnread || s.marksLocked;
 const notCounted = (m: Model) => !m.b.counted || countUnknown(m.s);
 /** A photo in a delete request still out with Photos: its choice is frozen until Photos answers. */
 const frozen = (m: Model, ids: readonly string[]) => ids.some(id => m.b.sending.has(id));
-/** A burst frame that gets a mark has its index written with the mark (C2). */
-const noteFrames = (m: Model, ids: readonly string[]) => (ids.some(id => m.s.hidden.has(id)) ? dirtyHidden(m) : m);
 export type Kind = 'keep' | 'toss';
 const stillMarked = (s: State, id: string, kind: Kind) => (kind === 'keep' ? s.kept : s.tossedSet).has(id);
-/** The saved choice under a photo's present one, if that present one is still the choice that covered it. */
-const savedUnder = (m: Model, id: string): Kind | null => {
-  const u = m.b.under.get(id);
-  return u && u.seq === m.b.seq.get(id) ? u.kind : null;
-};
-/** Undo of these photos' choices: each goes back to the saved choice it covered (made before a late file read), or
- *  to unmarked. */
+/** Undo of these photos' choices: each goes back to unmarked. */
 function takeBack(m: Model, ids: readonly string[]): Patch {
   const drop = new Set(ids);
-  const kept = new Set([...m.s.kept].filter(id => !drop.has(id)));
-  const tossed = m.s.tossed.filter(t => !drop.has(t));
-  for (const id of ids) {
-    const k = savedUnder(m, id);
-    if (k === 'keep') kept.add(id);
-    else if (k === 'toss') tossed.push(id);
-  }
-  return { kept, tossed };
+  return { kept: new Set([...m.s.kept].filter(id => !drop.has(id))), tossed: m.s.tossed.filter(t => !drop.has(t)) };
 }
-const underLess = (m: Model, ids: readonly string[]) => {
-  if (!ids.some(id => m.b.under.has(id))) return m.b.under;
-  const under = new Map(m.b.under);
-  for (const id of ids) under.delete(id);
-  return under;
-};
 
 /** A decision made: the day it was charged to (null: free), and the version of the mark it made, which its Undo must
  *  still find (null: nothing was marked, the photo already had a choice, so there is nothing to undo). */
@@ -945,7 +658,7 @@ export function decide(m: Model, id: string, kind: Kind, unlimited: boolean, now
     charged = p.quota.day;
   }
   const next = put(m, p, {}, [id]);
-  return { m: noteFrames(next, [id]), out: { charged, v: next.b.v }, fx: ['save'] };
+  return { m: next, out: { charged, v: next.b.v } };
 }
 
 /** Undo. Given the recorded choice, takes back only that choice: a newer one (a rescue from the bin) stays. Given the
@@ -965,10 +678,9 @@ export function unmark(
   if (v !== undefined && (v === null || m.b.seq.get(id) !== v)) return { m, out: false };
   if (frozen(m, [id])) return { m, out: 'deleting' };
   const p: Patch = takeBack(m, [id]);
-  const bp: Partial<Book> = { under: underLess(m, [id]) };
-  // The refund is written with the marks, in the one file; the keychain's mirror never goes down (round 4).
+  // The refund is saved with the marks, in the one transaction; the keychain's mirror never goes down (round 4).
   if (charged && charged === quota.dayOf(now)) p.quota = quota.refund(s.quota, now);
-  return { m: noteFrames(put(m, p, bp, [id]), [id]), out: true, fx: ['save'] };
+  return { m: put(m, p, {}, [id]), out: true };
 }
 
 export type SetEntry = { id: string; kind: Kind };
@@ -1010,7 +722,7 @@ export function decideMany(
   p.tossed = [...s.tossed, ...toss];
   const ids = fresh.map(e => e.id);
   const next = put(m, p, {}, ids);
-  return { m: noteFrames(next, ids), out: { charged, ids, toss, v: next.b.v }, fx: ['save'] };
+  return { m: next, out: { charged, ids, toss, v: next.b.v } };
 }
 
 /** Undo of a set: true when taken back (or nothing of it is left to take back), 'deleting' when refused whole because
@@ -1026,9 +738,8 @@ export function unmarkMany(m: Model, commit: SetCommit, now: Date): Step<true | 
   if (!ids.length) return { m, out: true };
   if (frozen(m, ids)) return { m, out: 'deleting' };
   const p: Patch = takeBack(m, ids);
-  const bp: Partial<Book> = { under: underLess(m, ids) };
   if (commit.charged && commit.charged === quota.dayOf(now)) p.quota = quota.refundN(s.quota, now, ids.length);
-  return { m: noteFrames(put(m, p, bp, ids), ids), out: true, fx: ['save'] };
+  return { m: put(m, p, {}, ids), out: true };
 }
 
 /** From the bin: keep it after all. Not while Photos is deleting it: the request cannot be taken back. */
@@ -1036,20 +747,16 @@ export function rescue(m: Model, id: string): Step<boolean | 'deleting'> {
   const s = m.s;
   if (!s.tossedSet.has(id)) return { m, out: false };
   if (frozen(m, [id])) return { m, out: 'deleting' };
-  const next = put(m, { tossed: s.tossed.filter(t => t !== id), kept: new Set(s.kept).add(id) }, {}, [id]);
-  return { m: noteFrames(next, [id]), out: true, fx: ['save'] };
+  return { m: put(m, { tossed: s.tossed.filter(t => t !== id), kept: new Set(s.kept).add(id) }, {}, [id]), out: true };
 }
 
-/** Forgets every keep/toss mark (and, by the 'forget' effect, the damaged copy kept aside). Deletes no photos. Refused
- *  ('deleting') while a delete request is out with Photos: its photos' choices are frozen until it answers. */
+/** Forgets every keep/toss mark and hold, and the damaged copy kept aside, in one transaction. Keeps the daily charges
+ *  and the lifetime deletion count. Deletes no photos. Refused ('deleting') while a delete request is out with Photos:
+ *  its photos' choices are frozen until it answers. */
 export function startOver(m: Model): Step<true | 'deleting'> {
   if (m.b.sending.size) return { m, out: 'deleting' };
-  const next = put(
-    m,
-    { kept: new Set(), tossed: [], marksNotice: null },
-    { resetPending: true, resets: m.b.resets + 1, seq: new Map(), under: new Map() },
-  );
-  return { m: next, out: true, fx: ['save', 'forget'] };
+  const next = put(m, { kept: new Set(), tossed: [], marksNotice: null }, { resets: m.b.resets + 1, seq: new Map(), aside: false });
+  return { m: next, out: true };
 }
 
 export const tick = (m: Model, today: string): Step => same(today === m.s.today ? m : put(m, { today }));
@@ -1061,15 +768,12 @@ export const dismissNotice = (m: Model): Step => same(put(m, { marksNotice: null
 export function binIds(s: State): string[] {
   return s.tossed.filter(id => s.byId.has(id));
 }
-/** The last gate on the one step that cannot be undone (round 5 of 2026-11-25): a photo goes to Photos only while its
- *  Toss is in the main choices file as this run last read or wrote it, it was not brought back from the backup copy or
- *  a repair (held), and the saved choices are read and not locked. Whatever went wrong before, a Keep or a rescue in
- *  memory or on disk is never sent. */
+/** The model's half of the last gate on the one step that cannot be undone: the database is read and not locked, and
+ *  the photo is a Toss here, not kept and not held. The database's half (db.ts) runs in the transaction that records
+ *  the pending delete: only a Toss committed there, not held and not already out with Photos, is sent. */
 export function sendable(m: Model, id: string): boolean {
   const { s, b } = m;
-  return (
-    b.marksLoaded && !s.marksLocked && s.tossedSet.has(id) && !s.kept.has(id) && !s.held.has(id) && b.diskTossed.has(id)
-  );
+  return b.marksLoaded && !s.marksLocked && s.tossedSet.has(id) && !s.kept.has(id) && !s.held.has(id);
 }
 /** "Toss them again" in the Bin: the person has looked at these held Tosses and confirms them. They become ordinary
  *  Tosses, saved as such, and may be deleted once the file holds them. Nothing held, or none of these: 0. */
@@ -1081,7 +785,7 @@ export function confirmHeld(m: Model, ids: readonly string[]): Step<number | 'de
   if (frozen(m, want)) return { m, out: 'deleting' };
   const drop = new Set(want);
   const held = new Set([...m.s.held].filter(id => !drop.has(id)));
-  return { m: put(m, { held }, {}, want), out: want.length, fx: ['save'] };
+  return { m: put(m, { held }, {}, want), out: want.length };
 }
 /** How many deleted frames a reload keeps looking for. */
 const BACK_MAX = 500;
@@ -1157,7 +861,6 @@ export function deleteDone(m: Model, ids: readonly string[], r: lib.DeleteResult
   const bp: Partial<Book> = {
     deletions: b.deletions + 1,
     sending: new Set(),
-    under: underLess(m, [...gone]),
     gone: gone.size ? new Set([...b.gone, ...gone]) : b.gone,
   };
   if (stuck.length) bp.unshared = new Set([...b.unshared, ...stuck]);
@@ -1172,5 +875,5 @@ export function deleteDone(m: Model, ids: readonly string[], r: lib.DeleteResult
   // Frames Photos deleted are looked for again by later reloads: one restored from Recently Deleted comes back.
   const back = [...gone].filter(id => s.hidden.has(id));
   if (back.length) bp.back = new Map([...b.back, ...back.map(id => [id, s.hidden.get(id) as Item] as const)].slice(-BACK_MAX));
-  return { m: put(m, p, bp, gone), out: gone.size, fx: ['save', 'reload'] };
+  return { m: put(m, p, bp, gone), out: gone.size, fx: ['reload'] };
 }
