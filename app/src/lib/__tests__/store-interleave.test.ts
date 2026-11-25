@@ -51,7 +51,17 @@ const mockExists = (id: string) => mockW.items.has(id) || mockW.frames.has(id);
 const mockVisible = (id: string) =>
   mockExists(id) && (mockW.access === 'all' || (mockW.access === 'limited' && mockW.shared.has(id)));
 /** The bytes are among the damaged copies kept aside (one per line, added to, never written over). */
-const mockAside = (raw: string) => (mockW.files['marks.unreadable.json'] ?? '').split('\n').includes(raw);
+/** The damaged copies kept aside: one copy as it is, or several in the store's JSON envelope. */
+const mockAside = (raw: string) => {
+  const t = mockW.files['marks.unreadable.json'];
+  if (t === undefined) return false;
+  let copies: unknown = [t];
+  try {
+    const o = JSON.parse(t) as { keepAndTossDamagedCopies?: unknown } | null;
+    if (o && Array.isArray(o.keepAndTossDamagedCopies)) copies = o.keepAndTossDamagedCopies;
+  } catch {}
+  return (copies as string[]).includes(raw);
+};
 const mockTick = () => new Promise<void>(r => setImmediate(r));
 /** One answer from outside: worked out now or when it lands, after 0-2 turns. An instance killed meanwhile (a
  *  restart) never hears back. */

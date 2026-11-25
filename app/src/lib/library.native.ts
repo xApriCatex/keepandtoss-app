@@ -104,9 +104,19 @@ export async function deleteItems(ids: string[]): Promise<DeleteResult> {
       return 'failed';
     }
   }
+  // Without Photos' own module, iOS deletes only the photos it finds and says nothing about the rest (the re-read 4 of
+  // 2026-11-25: reporting the whole list as deleted dropped the choice of a photo it skipped). Only what was listed
+  // before and is no longer listed after counts as deleted.
   try {
-    await Asset.delete(ids.map(id => new Asset(imageUri(id))));
-    return 'deleted';
+    const before = new Set((await loadItems()).map(i => i.id));
+    const present = ids.filter(id => before.has(id));
+    if (!present.length) return [];
+    await Asset.delete(present.map(id => new Asset(imageUri(id))));
+    const after = await loadItems().then(
+      l => new Set(l.map(i => i.id)),
+      () => null,
+    );
+    return after ? present.filter(id => !after.has(id)) : present;
   } catch (e) {
     // Saying "Don't Allow" comes back as PHPhotosErrorUserCancelled (PHPhotosErrorDomain 3072).
     const msg = String((e as { message?: string })?.message ?? e);

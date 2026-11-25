@@ -89,7 +89,12 @@ export function useSessions(): Session[] {
 let sideChain: Promise<unknown> = Promise.resolve();
 function side<T>(f: () => Promise<T>): Promise<T> {
   const p = sideChain.then(f, f);
-  sideChain = p.catch(() => {});
+  // A job that hangs holds the next one back for STALL_MS at most (the re-read 4 of 2026-11-25: Try again could never
+  // unlock behind an archive write that never answered). Writes to one file still run in turn (storage).
+  sideChain = within(
+    p.catch(() => {}),
+    undefined,
+  );
   return p;
 }
 /** Start over's removal of the damaged copy has not gone through: the save warning stays and Try again redoes it (the
@@ -233,6 +238,10 @@ function save() {
       }
       // Each file on its own (round 3): an index that could not be written never stops the ordinary choices.
       let marksOnDisk = p.marks === null;
+      // The refund could not be written: every other choice is still saved, with those Undos left out, so the count on
+      // disk matches (the re-read 4 of 2026-11-25: a refused refund held back an unrelated Keep, lost at a restart).
+      // The marks stay owed and the warning stays.
+      if (before === false && p.marksHeld !== null) await writeText(MARKS_FILE, p.marksHeld).catch(() => {});
       if (p.marks !== null && marksMayGo) {
         try {
           await writeText(MARKS_FILE, p.marks);
@@ -353,10 +362,21 @@ async function readHidden(): Promise<void> {
   dispatch(m => C.hiddenLoaded(m, list, listId));
 }
 
-/** Damaged copies kept aside are joined by a line break; the same bytes are never kept twice. */
-const SEP = '\n';
-const joinBytes = (have: string | null, raw: string) =>
-  have === null ? raw : have.split(SEP).includes(raw) ? have : `${have}${SEP}${raw}`;
+/** The damaged copies kept aside, each byte for byte. One copy is kept as it is; two or more go in one JSON envelope
+ *  (the re-read 4 of 2026-11-25: copies joined by a line break lost the bytes of a copy that held a line break). Text
+ *  that is not an envelope is one copy. The same bytes are never kept twice. */
+const ENVELOPE = 'keepAndTossDamagedCopies';
+export function asideCopies(text: string | null): string[] {
+  if (text === null) return [];
+  try {
+    const o = JSON.parse(text) as Record<string, unknown> | null;
+    const a = o && typeof o === 'object' && !Array.isArray(o) ? o[ENVELOPE] : undefined;
+    if (Array.isArray(a) && a.every(x => typeof x === 'string')) return a as string[];
+  } catch {}
+  return [text];
+}
+const asideText = (copies: readonly string[]) => (copies.length === 1 ? copies[0] : JSON.stringify({ [ENVELOPE]: copies }));
+const addCopy = (have: string[], raw: string) => (have.includes(raw) ? have : [...have, raw]);
 
 /** Reads the saved choices, checked whole before anything changes: the main file first, then the copy a save leaves
  *  aside on the phone. A file that is there but cannot be read is not "no saved choices": saving them stays off
@@ -374,7 +394,7 @@ async function readMarks(): Promise<boolean> {
   );
   await readHidden(); // its own lock never stops the ordinary choices from saving
   if (model.b.marksLoaded) return true;
-  let unreadable: string | null = null;
+  let unreadable: string[] = [];
   let notice: State['marksNotice'] = null;
   let found: ReturnType<typeof parseMarks> = null;
   // The main file is there but damaged, and the copy beside it is good (the re-read of 2026-11-25): its bytes are
@@ -400,35 +420,36 @@ async function readMarks(): Promise<boolean> {
     if (m) {
       found = m;
       if (m.dropped) {
-        unreadable = joinBytes(unreadable, raw);
+        unreadable = addCopy(unreadable, raw);
         notice = 'repaired';
-      } else if (unreadable !== null || mainBad) notice = 'repaired';
+      } else if (unreadable.length || mainBad) notice = 'repaired';
       break;
     }
     // Both files damaged: the bytes of each are kept (the re-read 2 of 2026-11-25), not only the first one's.
-    unreadable = joinBytes(unreadable, raw);
+    unreadable = addCopy(unreadable, raw);
     if (name === MARKS_FILE) mainBad = true;
     notice = 'unreadable';
   }
-  if (unreadable !== null || (mainBad && found)) {
+  if (unreadable.length || (mainBad && found)) {
     // Keep the damaged bytes before any save can overwrite them; if that copy cannot be written, saving stays off.
     const bytes = unreadable;
     // A copy that hangs is given up on for now: start-up goes on with saving off, and Try again reads again.
     const kept = await within(
       side(async () => {
         // Read before Start over (or before the marks were read another way): these bytes are forgotten, not kept.
-        if (model.b.marksLoaded || model.b.resets !== resetsAtStart) return true;
+        // Start over waiting for this read: the same (the re-read 4 of 2026-11-25).
+        if (model.b.marksLoaded || model.b.resetPending || model.b.resets !== resetsAtStart) return true;
         try {
-          if (bytes !== null) {
+          if (bytes.length) {
             // Added to the bytes already kept aside, never written over them (the re-read 3 of 2026-11-25: a save cut
             // off after the first copy moved the main file over the second, and the next launch's copy replaced the
             // only one that still held it). Not when Start over owes their removal: those bytes are to be forgotten.
             // A copy that is there but cannot be read: saving stays off, as for the choices themselves.
             const prev = forgetOwed ? null : await readText(UNREADABLE_FILE);
             // Compared whole, never as a part of another copy: a file cut off twice is a prefix of the first cut.
-            const have = prev === null ? [] : prev.split(SEP);
-            const add = bytes.split(SEP).filter(f => !have.includes(f));
-            if (add.length) await writeText(UNREADABLE_FILE, prev ? [prev, ...add].join(SEP) : add.join(SEP));
+            const have = asideCopies(prev);
+            const add = bytes.filter(f => !have.includes(f));
+            if (add.length) await writeText(UNREADABLE_FILE, asideText([...have, ...add]));
             // This newer copy replaced the one owed a removal: the note must not remove it at the next launch. A note
             // that cannot be removed keeps saving off, or the next launch would remove the only copy of these bytes.
             await removeText(FORGET_NOTE);
@@ -448,7 +469,7 @@ async function readMarks(): Promise<boolean> {
       return false;
     }
   }
-  const r = dispatch(m => C.marksRead(m, { found, notice, keptAside: unreadable !== null, resetsAtStart }, listId, new Date()));
+  const r = dispatch(m => C.marksRead(m, { found, notice, keptAside: unreadable.length > 0, resetsAtStart }, listId, new Date()));
   if (r.forget) await within(side(forgetDamagedCopy), undefined);
   return true;
 }
@@ -667,18 +688,9 @@ export async function emptyBin(shown?: readonly string[]): Promise<number | 'can
   if (!send.length) return 0;
   // A delete that throws instead of answering counts as failed: the bin must never stay stuck on "deleting".
   const r = await lib.deleteItems(send).catch(() => 'failed' as const);
-  // Burst frames iOS did not delete: Photos is asked about them again, then whether access is still full.
-  let proof: C.StuckProof = null;
-  if (Array.isArray(r) && !d.limited) {
-    const stuck = send.filter(id => !r.includes(id) && model.s.hidden.has(id));
-    if (stuck.length) {
-      const entries = new Map(stuck.map(id => [id, model.s.hidden.get(id)]));
-      const live = await check(stuck, false).catch(() => null);
-      const accessNow = await lib.checkAccess().catch(() => null);
-      proof = { live, accessNow, entries };
-    }
-  }
-  return dispatch(m => C.deleteDone(m, send, r, d, proof));
+  // Applied the moment Photos answers, with no other lookup first: one that never answered would keep these photos
+  // frozen (the re-read 4 of 2026-11-25). Frames iOS did not delete are settled by the reload that follows.
+  return dispatch(m => C.deleteDone(m, send, r));
 }
 
 /** The scanner's full list of burst frames the photo list leaves out (see model.setHidden). */
