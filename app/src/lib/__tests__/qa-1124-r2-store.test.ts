@@ -2,6 +2,8 @@
 // Codex QA re-read 2026-11-24, round 2: the store side of C1, C2, H2 and the new problems (truncated index, Start
 // over with only the index unreadable, a frame scanned during the lock, the cut-off upgrade, the Bin after a retry,
 // limited access with no checker or during recovery, overlapping quota reads). Each test failed before its fix.
+import { must, newPhone, relaunch } from './saved-db';
+
 const T0 = new Date(2026, 9, 5, 12).getTime();
 const mockFiles: Record<string, string> = {};
 const mockBroken = new Set<string>(); // a name (read), 'write:<name>', 'read:secret:<key>' or 'secret:<key>'
@@ -78,9 +80,12 @@ function fresh(): Store {
   });
   return s;
 }
-async function boot(files: Record<string, string>, broken: string[] = [], lib: Partial<typeof mockLib> = {}): Promise<Store> {
+/** A new phone with these files, or (keep) the same phone relaunched: its database stays. */
+async function boot(files: Record<string, string>, broken: string[] = [], lib: Partial<typeof mockLib> = {}, keep = false): Promise<Store> {
   for (const k of Object.keys(mockFiles)) delete mockFiles[k];
   mockBroken.clear();
+  if (keep) relaunch();
+  else newPhone();
   for (const b of broken) mockBroken.add(b);
   mockCount.secretReads = 0;
   Object.assign(mockLib, {
@@ -102,21 +107,22 @@ async function boot(files: Record<string, string>, broken: string[] = [], lib: P
 const settle = () => new Promise(r => setTimeout(r, 20));
 const marks = (tossed: string[], kept: string[] = []) => JSON.stringify({ v: 1, kept, tossed, deleted: 0 });
 const frameFile = (id = 'f1') => JSON.stringify([mockItem(id)]);
-const disk = () => JSON.parse(mockFiles['marks.json']) as { kept: string[]; tossed: string[] };
-const diskFrames = () => (JSON.parse(mockFiles['hidden.json'] ?? '[]') as { id: string }[]).map(i => i.id);
+const disk = () => must();
+const diskFrames = () => must().hidden;
 function gate(): [Promise<void>, () => void] {
   let open!: () => void;
   const p = new Promise<void>(r => (open = r));
   return [p, open];
 }
 
+// Since 2026-11-25 the choices and the frame index are one SQLite database: there is no index that can lock on its own,
+// so the round-2 cases that relied on one are rewritten (named "impossible by design"). The 1.1.0 index still matters
+// once, at the upgrade: unreadable, it holds the whole import back (Try again); damaged, it costs no choice.
 describe('C2 / 43bp: a cut-off or damaged frame index is never read as "no frames"', () => {
-  it('an index holding just "[" locks the index; the ordinary choices still save', async () => {
+  it('impossible by design: a locked index. A 1.1.0 index holding just "[" costs no choice at the upgrade, and is not written over', async () => {
     const s = await boot({ 'marks.json': marks(['f1', 'a']), 'hidden.json': '[' });
     await settle();
-    expect(s.getState().hiddenLocked).toBe(true);
     expect(s.getState().marksLocked).toBe(false);
-    expect(s.saveBlocked(s.getState())).toBe(true);
     await s.decide('b', 'keep', true);
     await settle();
     expect(disk().kept).toEqual(['b']);
@@ -124,51 +130,50 @@ describe('C2 / 43bp: a cut-off or damaged frame index is never read as "no frame
     expect(mockFiles['hidden.json']).toBe('['); // the damaged file is not written over with an empty list
   });
 
-  it('Start over with only the index unreadable still writes the emptied choices', async () => {
+  it('impossible by design: Start over with only the index unreadable. Start over waits with the whole import; after Try again the emptied choices stay empty', async () => {
     const s = await boot({ 'marks.json': marks(['a', 'b']) }, ['hidden.json']);
     await settle();
-    expect(s.getState().hiddenLocked).toBe(true);
-    await s.startOver();
-    await s.decide('a', 'keep', true);
-    await settle();
-    expect(disk()).toEqual(expect.objectContaining({ kept: ['a'], tossed: [] }));
+    expect(s.getState().marksLocked).toBe(true);
+    expect(await s.startOver()).toBe(false);
     mockBroken.delete('hidden.json');
     await s.retrySave();
     await settle();
-    expect(disk()).toEqual(expect.objectContaining({ kept: ['a'], tossed: [] })); // the old choices do not come back
+    expect(disk().tossed).toEqual(['a', 'b']);
+    expect(await s.startOver()).toBe(true);
+    await s.decide('a', 'keep', true);
+    await settle();
+    expect(disk()).toEqual(expect.objectContaining({ kept: ['a'], tossed: [] }));
+    const again = await boot({ ...mockFiles }, [], {}, true);
+    await settle();
+    expect(again.getState().tossed).toEqual([]); // the old choices do not come back
+    expect(disk()).toEqual(expect.objectContaining({ kept: ['a'], tossed: [] }));
   });
 
-  it('C1: rescuing a photo from the Bin while the index is unreadable is saved at once, and the warning shows until retry', async () => {
+  it('C1 (impossible by design: a rescue saved while the index alone is unreadable): the rescue is refused with the warning until Try again, then saved at once', async () => {
     const s = await boot({ 'marks.json': marks(['a', 'b']) }, ['hidden.json']);
     await settle();
-    await s.rescue('a');
-    await settle();
-    expect(disk()).toEqual(expect.objectContaining({ kept: ['a'], tossed: ['b'] }));
+    expect(await s.rescue('a')).toBe(false);
     expect(s.saveBlocked(s.getState())).toBe(true);
     mockBroken.delete('hidden.json');
     await s.retrySave();
     await settle();
     expect(s.saveBlocked(s.getState())).toBe(false);
+    expect(await s.rescue('a')).toBe(true);
     expect(s.binIds()).toEqual(['b']);
     expect(disk()).toEqual(expect.objectContaining({ kept: ['a'], tossed: ['b'] }));
   });
 
-  it('a frame first seen while the index was locked keeps its decision after a retry that finds no index', async () => {
-    const s = await boot({}, ['hidden.json'], { access: 'limited', shared: new Set(['a', 'f1']) });
+  it('impossible by design: a frame first seen while the index was locked. A frame a limited scan finds keeps its decision and its picture through a restart', async () => {
+    const s = await boot({}, [], { access: 'limited', shared: new Set(['a', 'f1']) });
     await settle();
-    expect(s.getState().hiddenLocked).toBe(true);
     await s.setHidden([mockItem('f1')]); // a limited scan finds the frame
     await settle(); // and Photos says it is shared: it shows (a photo not in view takes no choice, re-read 4)
     expect(await s.decide('f1', 'toss', true)).toBeTruthy();
     await settle();
     expect(disk().tossed).toEqual(['f1']);
-    mockBroken.delete('hidden.json'); // and there was no saved index after all
-    await s.retrySave();
-    await settle();
-    expect(s.getState().hiddenLocked).toBe(false);
     expect(diskFrames()).toEqual(['f1']);
     // A restart finds both the frame and its mark.
-    const again = await boot({ ...mockFiles }, [], { access: 'limited', shared: new Set(['a', 'f1']) });
+    const again = await boot({ ...mockFiles }, [], { access: 'limited', shared: new Set(['a', 'f1']) }, true);
     await settle();
     expect(again.binIds()).toEqual(['f1']);
   });
@@ -186,7 +191,7 @@ describe('C2 / 43bp: a cut-off or damaged frame index is never read as "no frame
   it('after a retry the Bin shows the frames read at once, without waiting for the library', async () => {
     const s = await boot({ 'marks.json': marks(['f1', 'a']) }, ['hidden.json']);
     await settle();
-    expect(s.binIds()).toEqual(['a']);
+    expect(s.getState().marksLocked).toBe(true);
     mockBroken.delete('hidden.json');
     mockFiles['hidden.json'] = frameFile();
     const [held, open] = gate();
@@ -222,7 +227,7 @@ describe('H2 / 43bo: with limited access a saved frame stays out of the Bin unti
     const [held, open] = gate();
     mockLib.checkGate = held;
     await s.retrySave();
-    expect(s.getState().hiddenLocked).toBe(false);
+    expect(s.getState().marksLocked).toBe(false);
     expect(s.binIds()).toEqual(['a']);
     open();
     await settle();
