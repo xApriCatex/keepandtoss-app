@@ -129,7 +129,7 @@ function apply(snap: Snapshot, from: store.ScanFrom, phone = false) {
   if (phone && snap.report?.limited !== false) from = NO_HEAL;
   const { scored, pairs } = phone ? fromPhone(snap) : { scored: parseScored(snap.scored), pairs: parsePairs(snap.pairs) };
   // Only the scanner sees every frame of a burst; hand the store the ones it does not have.
-  store.setHidden(hiddenItems(scored), from);
+  void store.setHidden(hiddenItems(scored), from); // queued and saved by the store, which shows the save warning
   set({ scored, pairs, report: snap.report ?? null });
 }
 

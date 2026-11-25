@@ -1449,14 +1449,6 @@ describe('re-read 5 2026-11-25, round 4 (each failed on 0b7ec3c)', () => {
     app('active');
     await settle();
   };
-  /** Moves the clock a second at a time until `p` is done (at most 12 s: held reads are not yet given up on). */
-  async function until<T>(p: Promise<T>, what: string): Promise<T> {
-    let done = false;
-    void p.finally(() => (done = true)).catch(() => {});
-    for (let i = 0; i < 12 && !done; i++) await advance(1000);
-    if (!done) throw new Error(`${what} never finished`);
-    return p;
-  }
   /** Starts the app without waiting for its start-up (a read that never answers would hold it); held kinds stay held. */
   async function bootLoose() {
     mockF.gen++;
