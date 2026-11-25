@@ -548,6 +548,7 @@ describe('re-read 2026-11-25', () => {
     await boot();
     await toss('A');
     const shown = s.binIds(); // what the screen counted on its button
+    console.log("DBG", shown, s.binIds(), [...st().tossed], st().items.map(i => i.id), st().ready);
     void toss('B'); // committed before the Empty Bin tap is worked through
     await s.emptyBin(shown);
     await settle();
