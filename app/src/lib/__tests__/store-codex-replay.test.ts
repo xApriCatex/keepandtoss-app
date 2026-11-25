@@ -546,9 +546,9 @@ describe('one writer', () => {
 describe('re-read 2026-11-25', () => {
   it('the Bin sends only the photos it showed, not a toss that landed after it was drawn (High)', async () => {
     await boot();
-    toss('A');
+    await toss('A');
     const shown = s.binIds(); // what the screen counted on its button
-    toss('B'); // lands before the next draw
+    void toss('B'); // committed before the Empty Bin tap is worked through
     await s.emptyBin(shown);
     await settle();
     expect(mockF.sent).toEqual([['A']]);
