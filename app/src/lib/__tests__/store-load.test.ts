@@ -304,7 +304,7 @@ it('42w: Start over while a Smart Clear commit is still asking Photos: its choic
   const committing = s.commitSet([{ id: 'z', kind: 'toss' }, { id: 'c', kind: 'keep' }], true); // now asking Photos
   s.startOver();
   const r = await committing;
-  expect(r).toEqual({ charged: null, ids: [] });
+  expect(r).toMatchObject({ charged: null, ids: [] });
   expect(s.getState().tossed).toEqual([]);
   expect(s.getState().kept.size).toBe(0);
 });

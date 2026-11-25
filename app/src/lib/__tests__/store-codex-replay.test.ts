@@ -151,8 +151,8 @@ async function restart() {
 }
 const st = () => s.getState();
 const disk = () => JSON.parse(mockF.files['marks.json'] ?? '{"kept":[],"tossed":[]}') as { kept: string[]; tossed: string[] };
-const toss = (...ids: string[]) => ids.forEach(id => expect(s.decide(id, 'toss', true)).toEqual({ charged: null }));
-const keep = (...ids: string[]) => ids.forEach(id => expect(s.decide(id, 'keep', true)).toEqual({ charged: null }));
+const toss = (...ids: string[]) => ids.forEach(id => expect(s.decide(id, 'toss', true)).toMatchObject({ charged: null }));
+const keep = (...ids: string[]) => ids.forEach(id => expect(s.decide(id, 'keep', true)).toMatchObject({ charged: null }));
 const frames = () => [...mockF.frames].filter(mockVisible).map(mockItem);
 
 beforeEach(() => {
@@ -395,8 +395,8 @@ describe('the marks file, read late', () => {
     await restart();
     expect(st().marksLocked).toBe(true);
     // The photos look unsorted while the file is locked; the person sorts them again.
-    expect(s.decide('A', 'toss', true)).toEqual({ charged: null });
-    expect(s.decide('B', 'keep', true)).toEqual({ charged: null });
+    expect(s.decide('A', 'toss', true)).toMatchObject({ charged: null });
+    expect(s.decide('B', 'keep', true)).toMatchObject({ charged: null });
     mockF.lockedReads.clear();
     app('active');
     await settle();

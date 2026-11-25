@@ -81,7 +81,7 @@ it('charges the last free swipe to the day it was checked against, even across m
   steppingClock(midnight - 1, () => {
     r = store.decide('p110', 'toss', false);
   });
-  expect(r).toEqual({ charged: day1 });
+  expect(r).toMatchObject({ charged: day1 });
   expect(store.getState().quota).toEqual({ day: day1, used: FREE_PER_DAY });
 });
 

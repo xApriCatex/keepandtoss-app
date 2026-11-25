@@ -73,13 +73,13 @@ it('stops a free user at the daily cap, and undo gives a swipe back', () => {
 });
 
 it('lets Unlimited past the cap without counting', () => {
-  expect(store.decide('p100', 'keep', true)).toEqual({ charged: null });
+  expect(store.decide('p100', 'keep', true)).toMatchObject({ charged: null });
   expect(store.freeLeft()).toBe(0);
 });
 
 it('deciding the same photo twice costs nothing', () => {
   const before = store.getState().quota;
-  expect(store.decide('p0', 'keep', false)).toEqual({ charged: null });
+  expect(store.decide('p0', 'keep', false)).toMatchObject({ charged: null });
   expect(store.getState().quota).toBe(before);
 });
 

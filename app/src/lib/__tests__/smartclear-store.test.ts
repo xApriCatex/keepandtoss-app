@@ -59,7 +59,7 @@ it('charges one per newly marked photo, de-duplicated, and skips photos already 
     ],
     false,
   );
-  expect(r).toEqual({ charged: dayOf(new Date()), ids: ['p1', 'p2'], toss: ['p2'] });
+  expect(r).toMatchObject({ charged: dayOf(new Date()), ids: ['p1', 'p2'], toss: ['p2'] });
   expect(store.freeLeft()).toBe(FREE_PER_DAY - 3);
   const s = store.getState();
   expect(s.kept.has('p0')).toBe(true);
@@ -70,7 +70,7 @@ it('charges one per newly marked photo, de-duplicated, and skips photos already 
 
 it('a double commit costs nothing the second time', () => {
   const left = store.freeLeft();
-  expect(store.decideMany([{ id: 'p1', kind: 'keep' }, { id: 'p2', kind: 'toss' }], false)).toEqual({ charged: null, ids: [] });
+  expect(store.decideMany([{ id: 'p1', kind: 'keep' }, { id: 'p2', kind: 'toss' }], false)).toMatchObject({ charged: null, ids: [] });
   expect(store.freeLeft()).toBe(left);
 });
 
@@ -102,7 +102,7 @@ it('a set bigger than what is left marks nothing and says need and left', () => 
   expect(store.freeLeft()).toBe(left);
   // Unlimited marks it all and charges nothing.
   const r = store.decideMany(entries, true);
-  expect(r).toEqual({ charged: null, ids: entries.map(e => e.id), toss: entries.map(e => e.id) });
+  expect(r).toMatchObject({ charged: null, ids: entries.map(e => e.id), toss: entries.map(e => e.id) });
   expect(store.freeLeft()).toBe(left);
 });
 

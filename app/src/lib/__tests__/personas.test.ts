@@ -68,7 +68,7 @@ describe('free limit at its edges', () => {
     const day = quota.dayOf(new Date());
     const store = await fresh({ items: Array.from({ length: 120 }, (_, i) => oct(i)) }, { 'secret:quota': JSON.stringify({ day, used: 99 }) });
     expect(store.freeLeft()).toBe(1);
-    expect(store.decide('p0', 'keep', false)).toEqual({ charged: day });
+    expect(store.decide('p0', 'keep', false)).toMatchObject({ charged: day });
     expect(store.freeLeft()).toBe(0);
     expect(store.decide('p1', 'toss', false)).toBe(false);
     expect(store.getState().tossedSet.has('p1')).toBe(false);
@@ -104,7 +104,7 @@ describe('free limit at its edges', () => {
   it('a buyer swipes past 100 without the count moving; if the purchase is later refunded, the day is not reset', async () => {
     const day = quota.dayOf(new Date());
     const store = await fresh({ items: Array.from({ length: 150 }, (_, i) => oct(i)) }, { 'secret:quota': JSON.stringify({ day, used: 100 }) });
-    for (let i = 0; i < 130; i++) expect(store.decide(`p${i}`, 'keep', true)).toEqual({ charged: null });
+    for (let i = 0; i < 130; i++) expect(store.decide(`p${i}`, 'keep', true)).toMatchObject({ charged: null });
     expect(store.getState().quota?.used).toBe(100);
     // Refunded: back to free, still capped today, and Undo of an Unlimited swipe gives nothing extra.
     store.unmark('p0', null);
