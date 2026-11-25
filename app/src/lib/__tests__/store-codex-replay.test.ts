@@ -551,6 +551,7 @@ describe('re-read 2026-11-25', () => {
     console.log("DBG", shown, s.binIds(), [...st().tossed], st().items.map(i => i.id), st().ready);
     void toss('B'); // committed before the Empty Bin tap is worked through
     await s.emptyBin(shown);
+    console.log("DBG2", JSON.stringify(mockF.sent), await Promise.resolve(0));
     await settle();
     expect(mockF.sent).toEqual([['A']]);
     expect(st().tossedSet.has('B')).toBe(true);
