@@ -30,7 +30,7 @@ import * as store from '../store';
 
 describe('countOf', () => {
   const byId = new Map(mockItems.map(i => [i.id, i]));
-  it('says photos, videos, or both', () => {
+  it('says photos, videos, or both', async () => {
     expect(countOf(['a'], byId)).toBe('1 photo');
     expect(countOf(['b'], byId)).toBe('1 video');
     expect(countOf(['a', 'b'], byId)).toBe('2 photos and videos');
@@ -39,7 +39,7 @@ describe('countOf', () => {
 });
 
 describe('dayDate', () => {
-  it('turns a stored day into that local day', () => {
+  it('turns a stored day into that local day', async () => {
     const d = store.dayDate('2026-11-03');
     expect([d.getFullYear(), d.getMonth(), d.getDate()]).toEqual([2026, 10, 3]);
   });

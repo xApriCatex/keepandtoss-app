@@ -109,7 +109,7 @@ describe('C2: a saved burst frame keeps its decision', () => {
     mockLib.access = 'limited';
     mockLib.shared = new Set(['a']);
     await s.requestAccess();
-    s.setHidden([]); // the limited scan sees no frames
+    await s.setHidden([]); // the limited scan sees no frames
     mockLib.access = 'all';
     mockLib.shared = null;
     await s.requestAccess();
@@ -165,7 +165,7 @@ it('H3: two taps on Try again while the saved file opens count the deletions onc
 
 it('M1 (round 4: a keychain refusal is no longer a failed save, the file holds the count): the mirror is written on the retry, and a restart does not give the swipe back', async () => {
   const s = await boot({}, ['secret:quota']);
-  expect(s.decide('a', 'keep', false)).toBeTruthy();
+  expect(await s.decide('a', 'keep', false)).toBeTruthy();
   await settle();
   expect(s.getState().saveFailed).toBe(false);
   expect(JSON.parse(mockFiles['marks.json']).quota.used).toBe(1);
@@ -198,8 +198,8 @@ it('40b/43bn: a keychain read that fails at start never resets the daily count; 
   const saved = JSON.stringify({ day, used: 60 });
   const s = await boot({ 'secret:quota': saved }, ['read:secret:quota']);
   expect(s.getState().quotaUnread).toBe(true);
-  expect(s.decide('a', 'keep', false)).toBe(false);
-  expect(s.decide('a', 'keep', true)).toBeTruthy(); // Unlimited is not counted
+  expect(await s.decide('a', 'keep', false)).toBe(false);
+  expect(await s.decide('a', 'keep', true)).toBeTruthy(); // Unlimited is not counted
   await settle();
   // The unread count is not written over the saved one.
   expect(mockFiles['secret:quota']).toBe(saved);
@@ -211,7 +211,7 @@ it('40b/43bn: a keychain read that fails at start never resets the daily count; 
   expect(JSON.parse(mockFiles['secret:quota']).used).toBe(60);
 });
 
-it('43bn: quota.addSpent adds what was spent while unread to the stored count, every day', () => {
+it('43bn: quota.addSpent adds what was spent while unread to the stored count, every day', async () => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const quota = require('../quota') as typeof import('../quota');
   const now = new Date(2026, 10, 24, 12);

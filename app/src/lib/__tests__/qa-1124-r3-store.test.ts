@@ -135,7 +135,7 @@ describe('C2 / 43bp, round 3: a damaged row or an older index never costs a deci
     const s = await boot({ 'marks.json': marks(['f1', 'a']), 'hidden.json': bad });
     await settle();
     expect(s.getState().hiddenLocked).toBe(true);
-    s.decide('b', 'keep', true);
+    await s.decide('b', 'keep', true);
     await settle();
     expect(disk().tossed).toEqual(['f1', 'a']);
     expect(mockFiles['hidden.json']).toBe(bad);
@@ -157,7 +157,7 @@ describe('C2 / 43bp, round 3: a damaged row or an older index never costs a deci
     });
     await settle();
     expect(s.binIds()).toEqual(['f1', 'f2']);
-    s.setHidden([mockItem('f1')]);
+    await s.setHidden([mockItem('f1')]);
     await settle();
     expect(s.getState().tossed).toEqual(['f1', 'f2']);
     expect(disk().tossed).toEqual(['f1', 'f2']);
@@ -168,8 +168,8 @@ describe('save loop, round 3: one moment per pass, each file on its own', () => 
   it('an index that cannot be written does not stop the ordinary choices from saving', async () => {
     const s = await boot({ 'hidden.json': frameFile() }, ['write:hidden.json']);
     await settle();
-    s.setHidden([mockItem('f1'), mockItem('f2')]);
-    s.decide('b', 'keep', true);
+    await s.setHidden([mockItem('f1'), mockItem('f2')]);
+    await s.decide('b', 'keep', true);
     await settle();
     expect(s.getState().saveFailed).toBe(true);
     expect(disk().kept).toEqual(['b']);
@@ -181,10 +181,10 @@ describe('save loop, round 3: one moment per pass, each file on its own', () => 
     mockCount.log = [];
     const [held, open] = gate();
     mockLib.writeGate = held;
-    s.setHidden([mockItem('f1'), mockItem('f2')]); // the pass starts writing the index (held)
+    await s.setHidden([mockItem('f1'), mockItem('f2')]); // the pass starts writing the index (held)
     await Promise.resolve();
-    s.setHidden([mockItem('f1'), mockItem('f2'), mockItem('f3')]);
-    expect(s.decide('f3', 'toss', true)).toBeTruthy();
+    await s.setHidden([mockItem('f1'), mockItem('f2'), mockItem('f3')]);
+    expect(await s.decide('f3', 'toss', true)).toBeTruthy();
     open();
     await settle();
     let index: string[] = ['f1'];
@@ -201,7 +201,7 @@ describe('H2 / 43bo, round 3: limited access fails closed everywhere', () => {
   it('a full-access scan delivered under limited access shows no frame until Photos says it is shared', async () => {
     const s = await boot({ 'marks.json': marks(['f1']) }, [], { access: 'limited', shared: new Set(['a']) });
     await settle();
-    s.setHidden([mockItem('f1')]);
+    await s.setHidden([mockItem('f1')]);
     expect(s.binIds()).toEqual([]);
     expect(s.getState().byId.has('f1')).toBe(false);
     await settle();
@@ -257,7 +257,7 @@ describe('late reads, round 3', () => {
       });
       await settle();
       expect(s.getState().marksLocked).toBe(true);
-      expect(s.decide('ph://f1', kind, true)).toBeTruthy();
+      expect(await s.decide('ph://f1', kind, true)).toBeTruthy();
       mockBroken.delete('marks.json');
       await s.retrySave();
       await settle();
@@ -275,7 +275,7 @@ describe('late reads, round 3', () => {
     const s = await boot({ 'secret:quota': '{"day":"20' });
     await settle();
     expect(quota.current(s.getState().quota, new Date()).used).toBe(quota.FREE_PER_DAY);
-    expect(s.decide('a', 'keep', false)).toBe(false);
+    expect(await s.decide('a', 'keep', false)).toBe(false);
     expect(JSON.parse(mockFiles['secret:quota']).used).toBe(quota.FREE_PER_DAY);
   });
 });

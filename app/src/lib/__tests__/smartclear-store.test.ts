@@ -47,9 +47,9 @@ beforeAll(async () => {
   await store.init();
 });
 
-it('charges one per newly marked photo, de-duplicated, and skips photos already marked', () => {
-  expect(store.decide('p0', 'keep', false)).toBeTruthy();
-  const r = store.decideMany(
+it('charges one per newly marked photo, de-duplicated, and skips photos already marked', async () => {
+  expect(await store.decide('p0', 'keep', false)).toBeTruthy();
+  const r = await store.decideMany(
     [
       { id: 'p0', kind: 'toss' },
       { id: 'p1', kind: 'keep' },
@@ -68,57 +68,57 @@ it('charges one per newly marked photo, de-duplicated, and skips photos already 
   expect(s.tossedSet.has('p2')).toBe(true);
 });
 
-it('a double commit costs nothing the second time', () => {
+it('a double commit costs nothing the second time', async () => {
   const left = store.freeLeft();
-  expect(store.decideMany([{ id: 'p1', kind: 'keep' }, { id: 'p2', kind: 'toss' }], false)).toMatchObject({ charged: null, ids: [] });
+  expect(await store.decideMany([{ id: 'p1', kind: 'keep' }, { id: 'p2', kind: 'toss' }], false)).toMatchObject({ charged: null, ids: [] });
   expect(store.freeLeft()).toBe(left);
 });
 
-it('undo of a set gives back exactly what it charged', () => {
+it('undo of a set gives back exactly what it charged', async () => {
   const left = store.freeLeft();
-  const r = store.decideMany([{ id: 'p3', kind: 'keep' }, { id: 'p4', kind: 'toss' }, { id: 'p5', kind: 'toss' }], false);
+  const r = await store.decideMany([{ id: 'p3', kind: 'keep' }, { id: 'p4', kind: 'toss' }, { id: 'p5', kind: 'toss' }], false);
   expect(r && 'ids' in r).toBe(true);
   expect(store.freeLeft()).toBe(left - 3);
-  if (r && 'ids' in r) store.unmarkMany(r);
+  if (r && 'ids' in r) await store.unmarkMany(r);
   expect(store.freeLeft()).toBe(left);
   const s = store.getState();
   for (const id of ['p3', 'p4', 'p5']) expect(s.kept.has(id) || s.tossedSet.has(id)).toBe(false);
 });
 
-it('an undo charged on another day refunds nothing', () => {
-  const r = store.decideMany([{ id: 'p6', kind: 'toss' }], false);
+it('an undo charged on another day refunds nothing', async () => {
+  const r = await store.decideMany([{ id: 'p6', kind: 'toss' }], false);
   const left = store.freeLeft();
-  if (r && 'ids' in r) store.unmarkMany({ ...r, charged: '2000-01-01' });
+  if (r && 'ids' in r) await store.unmarkMany({ ...r, charged: '2000-01-01' });
   expect(store.freeLeft()).toBe(left);
   expect(store.getState().tossedSet.has('p6')).toBe(false);
 });
 
-it('a set bigger than what is left marks nothing and says need and left', () => {
+it('a set bigger than what is left marks nothing and says need and left', async () => {
   const left = store.freeLeft();
   const entries = Array.from({ length: left + 2 }, (_, i) => ({ id: `p${10 + i}`, kind: 'toss' as const }));
-  expect(store.decideMany(entries, false)).toEqual({ need: left + 2, left });
+  expect(await store.decideMany(entries, false)).toEqual({ need: left + 2, left });
   const s = store.getState();
   expect(entries.some(e => s.tossedSet.has(e.id))).toBe(false);
   expect(store.freeLeft()).toBe(left);
   // Unlimited marks it all and charges nothing.
-  const r = store.decideMany(entries, true);
+  const r = await store.decideMany(entries, true);
   expect(r).toMatchObject({ charged: null, ids: entries.map(e => e.id), toss: entries.map(e => e.id) });
   expect(store.freeLeft()).toBe(left);
 });
 
 it('hidden burst frames can be marked, binned and deleted, never appear in sessions, and survive a reload', async () => {
   const frame = (id: string): Item => ({ id, time: mockItems[5].time, video: false, duration: null, screenshot: false });
-  store.setHidden([frame('b1'), frame('b2')]);
+  await store.setHidden([frame('b1'), frame('b2')]);
   expect(store.getState().byId.has('b1')).toBe(true);
   expect(store.getState().items.some(i => i.id === 'b1')).toBe(false);
-  expect(store.decideMany([{ id: 'b1', kind: 'toss' }, { id: 'b2', kind: 'keep' }], true)).toBeTruthy();
+  expect(await store.decideMany([{ id: 'b1', kind: 'toss' }, { id: 'b2', kind: 'keep' }], true)).toBeTruthy();
   await store.reload();
   expect(store.getState().tossedSet.has('b1')).toBe(true);
   expect(store.binIds()).toContain('b1');
   expect(JSON.parse(mockFiles['hidden.json']).map((i: Item) => i.id)).toEqual(['b1', 'b2']);
   // The scanner no longer reports b2: neither its frame nor its mark goes on the scan's word (rules 43bt, round 4);
   // this mock cannot ask Photos, so both stay.
-  store.setHidden([frame('b1')]);
+  await store.setHidden([frame('b1')]);
   await store.reload();
   expect(store.getState().kept.has('b2')).toBe(true);
   expect(store.getState().hidden.has('b2')).toBe(true);

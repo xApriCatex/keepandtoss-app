@@ -154,7 +154,7 @@ describe('round 4: a kept photo never reaches delete, and a newer frame list is 
     mockLib.checkGate = held;
     const r = s.reload(); // asks Photos about the Toss for f2 (held)
     await settle();
-    s.setHidden([mockItem('f2')]); // a newer scan lists f2
+    await s.setHidden([mockItem('f2')]); // a newer scan lists f2
     await settle();
     expect(diskFrames()).toEqual(['f2']);
     mockLib.checkGate = null;
@@ -170,7 +170,7 @@ describe('round 4: a kept photo never reaches delete, and a newer frame list is 
       frames: new Set(['f1', 'f2']),
     });
     await settle();
-    s.setHidden([mockItem('f1')]);
+    await s.setHidden([mockItem('f1')]);
     await settle();
     expect(s.binIds()).toEqual(['f1', 'f2']);
     expect(diskFrames()).toEqual(['f1', 'f2']);
@@ -246,12 +246,12 @@ describe('round 4 / 43bt: a choice is removed only on Photos’ own word, with a
       frames: new Set(['ph://f1']),
     });
     await settle();
-    expect(s.decide('ph://f1', 'toss', true)).toBeTruthy();
-    s.setHidden([]); // a scan cut short lists no frame
+    expect(await s.decide('ph://f1', 'toss', true)).toBeTruthy();
+    await s.setHidden([]); // a scan cut short lists no frame
     mockBroken.delete('marks.json');
     await s.retrySave();
     await settle();
-    s.setHidden([mockItem('ph://f1')]); // the next scan finds it again
+    await s.setHidden([mockItem('ph://f1')]); // the next scan finds it again
     await settle();
     expect(s.getState().kept.has('ph://f1')).toBe(false);
     expect(s.getState().kept.has('f1')).toBe(false);
@@ -311,7 +311,7 @@ describe('round 4 / 43bn: every kind of damaged daily count counts the day as us
       const s = await boot({ 'secret:quota': raw });
       await settle();
       expect(quota.current(s.getState().quota, new Date()).used).toBe(quota.FREE_PER_DAY);
-      expect(s.decide('a', 'keep', false)).toBe(false);
+      expect(await s.decide('a', 'keep', false)).toBe(false);
     });
   }
 
@@ -320,7 +320,7 @@ describe('round 4 / 43bn: every kind of damaged daily count counts the day as us
     await settle();
     expect(s.getState().marksLocked).toBe(true);
     expect(mockFiles['secret:quota']).toBe('{"day":"20'); // nothing written before the file
-    expect(s.decide('a', 'keep', false)).toBe(false);
+    expect(await s.decide('a', 'keep', false)).toBe(false);
     mockBroken.delete('marks.json');
     await s.retrySave();
     await settle();
@@ -342,7 +342,7 @@ describe('re-read 4: the marks and the Bin are taken as they are after the last 
     mockLib.accessGate = held;
     const r = s.reload();
     await settle();
-    s.rescue('a');
+    await s.rescue('a');
     mockLib.accessGate = null;
     open();
     await r;
@@ -361,8 +361,8 @@ describe('re-read 4: the marks and the Bin are taken as they are after the last 
     mockLib.accessGate = held;
     const r = s.reload();
     await settle();
-    s.setHidden([mockItem('f1'), mockItem('f2')]);
-    expect(s.decide('f2', 'toss', true)).toBeTruthy();
+    await s.setHidden([mockItem('f1'), mockItem('f2')]);
+    expect(await s.decide('f2', 'toss', true)).toBeTruthy();
     mockLib.accessGate = null;
     open();
     await r;
@@ -374,7 +374,7 @@ describe('re-read 4: the marks and the Bin are taken as they are after the last 
 describe('re-read 4 / 43bn: a day or count this app would never write is damaged', () => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const quota = require('../quota') as typeof import('../quota');
-  it('an impossible day or a fractional count', () => {
+  it('an impossible day or a fractional count', async () => {
     expect(quota.parse('{"day":"2026-02-30","used":99}')).toBeNull();
     expect(quota.parse(`{"day":"${quota.dayOf(new Date())}","used":2.5}`)).toBeNull();
     expect(quota.parse('{"day":"2026-02-28","used":99}')).toEqual({ day: '2026-02-28', used: 99 });
@@ -391,7 +391,7 @@ it('a photo restored in Photos and rescued while the reload waits keeps its new 
   const r = s.reload();
   await settle();
   mockLib.items = ['a', 'b', 'c']; // restored from Recently Deleted
-  s.rescue('a');
+  await s.rescue('a');
   mockLib.accessGate = null;
   open();
   await r;

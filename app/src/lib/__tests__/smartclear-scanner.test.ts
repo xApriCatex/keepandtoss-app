@@ -94,7 +94,7 @@ beforeAll(async () => {
   await store.init();
 });
 
-it('drops malformed rows and pairs instead of crashing', () => {
+it('drops malformed rows and pairs instead of crashing', async () => {
   const s = scanner.parseScored([
     null,
     { id: 3 },

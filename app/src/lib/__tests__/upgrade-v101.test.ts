@@ -64,7 +64,7 @@ it('choices, the bin, the deleted count, the daily count and the view saved by 1
 
   // The first save in the new version keeps everything the old one wrote.
   const id = st.items.find(i => !st.kept.has(i.id) && !st.tossedSet.has(i.id))!.id;
-  store.decide(id, 'keep', false);
+  await store.decide(id, 'keep', false);
   await new Promise(r => setTimeout(r, 50));
   const after = JSON.parse(mockFiles['marks.json']);
   expect(after.kept).toEqual(expect.arrayContaining(['ph://ID0-AAAA/L0/001', 'ph://ID1-AAAA/L0/001', 'ph://ID5-AAAA/L0/001', id]));

@@ -126,8 +126,8 @@ describe('photo access', () => {
 
   it('limited access keeps marks for photos it cannot see; full access drops marks for photos that are gone', async () => {
     const s = await fresh({ access: 'limited', items: many(3) });
-    s.decide('p0', 'toss', true);
-    s.decide('p1', 'keep', true);
+    await s.decide('p0', 'toss', true);
+    await s.decide('p1', 'keep', true);
     mockLib.items = [photo('p2')];
     await s.reload();
     expect(s.getState().tossed).toEqual(['p0']);
@@ -166,8 +166,8 @@ describe('the library changing underneath', () => {
 
   it('a tossed photo deleted in the Photos app leaves the bin, and Delete never sends it', async () => {
     const s = await fresh({ items: many(3) });
-    s.decide('p0', 'toss', true);
-    s.decide('p1', 'toss', true);
+    await s.decide('p0', 'toss', true);
+    await s.decide('p1', 'toss', true);
     mockLib.items = mockLib.items.filter(i => i.id !== 'p0');
     await s.reload();
     expect(s.binIds()).toEqual(['p1']);
@@ -184,7 +184,7 @@ describe('the bin', () => {
 
   it('a double tap on Delete asks iOS once', async () => {
     const s = await fresh({ items: many(3) });
-    s.decide('p0', 'toss', true);
+    await s.decide('p0', 'toss', true);
     const [a, b] = await Promise.all([s.emptyBin(), s.emptyBin()]);
     expect([a, b].sort()).toEqual([0, 1]);
     expect(mockLib.deleteCalls).toBe(1);
@@ -192,7 +192,7 @@ describe('the bin', () => {
 
   it('when iOS fails to delete, everything stays in the bin and Delete can be tried again', async () => {
     const s = await fresh({ items: many(3), deleteResult: 'failed' });
-    s.decide('p0', 'toss', true);
+    await s.decide('p0', 'toss', true);
     expect(await s.emptyBin()).toBe('failed');
     expect(s.binIds()).toEqual(['p0']);
     expect(s.getState().deleting).toBe(false);
@@ -203,7 +203,7 @@ describe('the bin', () => {
 
   it('5,000 photos in the bin go in one request', async () => {
     const s = await fresh({ items: many(5000) });
-    for (let i = 0; i < 5000; i++) s.decide(`p${i}`, 'toss', true);
+    for (let i = 0; i < 5000; i++) await s.decide(`p${i}`, 'toss', true);
     expect(await s.emptyBin()).toBe(5000);
     expect(mockLib.deleteCalls).toBe(1);
     expect(s.getState().items).toHaveLength(0);
@@ -212,8 +212,8 @@ describe('the bin', () => {
   it('rescuing something not in the bin, or undoing something never sorted, changes nothing', async () => {
     const s = await fresh({ items: many(3) });
     const before = s.getState();
-    s.rescue('p0');
-    s.unmark('p1', quota.dayOf(new Date()));
+    await s.rescue('p0');
+    await s.unmark('p1', quota.dayOf(new Date()));
     expect(s.getState()).toBe(before);
     expect(s.freeLeft()).toBe(quota.FREE_PER_DAY);
   });
@@ -227,21 +227,21 @@ describe('the clock', () => {
   it('a swipe at 23:59 undone at 00:01 gives nothing back on the new day, and the new day is full', async () => {
     jest.useFakeTimers({ now: new Date(2026, 10, 3, 23, 59), doNotFake: ['setImmediate', 'nextTick'] });
     const s = await fresh({ items: many(3) });
-    const r = s.decide('p0', 'toss', false);
+    const r = await s.decide('p0', 'toss', false);
     expect(r && r.charged).toBe('2026-11-03');
     jest.setSystemTime(new Date(2026, 10, 4, 0, 1));
     expect(s.freeLeft()).toBe(quota.FREE_PER_DAY);
-    s.unmark('p0', r ? r.charged : null);
+    await s.unmark('p0', r ? r.charged : null);
     expect(s.freeLeft()).toBe(quota.FREE_PER_DAY);
     expect(s.getState().tossed).toEqual([]);
   });
 
-  it('a day never seen before starts a fresh count', () => {
+  it('a day never seen before starts a fresh count', async () => {
     const q = { day: '2026-11-05', used: 100 };
     expect(quota.left(q, new Date(2026, 10, 4, 12))).toBe(quota.FREE_PER_DAY);
   });
 
-  it('moving the date forward and back gives nothing extra for a day already used up', () => {
+  it('moving the date forward and back gives nothing extra for a day already used up', async () => {
     const today = new Date(2026, 10, 4, 12);
     const tomorrow = new Date(2026, 10, 5, 12);
     let q: quota.Quota | null = null;
@@ -255,13 +255,13 @@ describe('the clock', () => {
     expect(quota.left(back, today)).toBe(0);
   });
 
-  it('only the last 14 other days are remembered', () => {
+  it('only the last 14 other days are remembered', async () => {
     let q: quota.Quota | null = null;
     for (let d = 1; d <= 30; d++) q = quota.spend(q, new Date(2026, 9, d, 12));
     expect(Object.keys(q!.past ?? {}).length).toBe(14);
   });
 
-  it('the count never goes below zero or above the cap', () => {
+  it('the count never goes below zero or above the cap', async () => {
     let q: quota.Quota | null = null;
     const now = new Date(2026, 10, 4, 12);
     for (let i = 0; i < 150; i++) q = quota.spend(q, now);
@@ -275,7 +275,7 @@ describe('saving', () => {
   it('a burst of 500 swipes is all saved, without 500 overlapping writes', async () => {
     const s = await fresh({ items: many(500) });
     mockWrites = 0;
-    for (let i = 0; i < 500; i++) s.decide(`p${i}`, i % 2 ? 'keep' : 'toss', true);
+    for (let i = 0; i < 500; i++) await s.decide(`p${i}`, i % 2 ? 'keep' : 'toss', true);
     await s.retrySave();
     const saved = JSON.parse(mockFiles['marks.json']);
     expect(saved.kept.length + saved.tossed.length).toBe(500);
@@ -284,8 +284,8 @@ describe('saving', () => {
 
   it('what was saved comes back after a restart', async () => {
     const s = await fresh({ items: many(4) });
-    s.decide('p0', 'keep', true);
-    s.decide('p1', 'toss', true);
+    await s.decide('p0', 'keep', true);
+    await s.decide('p1', 'toss', true);
     // Wait for the save itself, not a fixed time: Windows timers are ~15 ms, so two writes can outlast 30 ms.
     await s.retrySave();
     const files = { ...mockFiles };
@@ -296,7 +296,7 @@ describe('saving', () => {
 });
 
 describe('odd photos and big libraries', () => {
-  it('no date, before 1970, and future dates each land in a sensible month', () => {
+  it('no date, before 1970, and future dates each land in a sensible month', async () => {
     const items = [photo('nodate', 0), photo('old', new Date(1965, 2, 1).getTime()), photo('future', new Date(2031, 0, 1).getTime())];
     const keys = buildSessions(items).map(s => s.key);
     expect(keys).toEqual(['2031-01', '1965-03', 'undated']);
@@ -304,7 +304,7 @@ describe('odd photos and big libraries', () => {
     expect(formatDate(0)).toBe('No date');
   });
 
-  it('video lengths: none, broken, very long', () => {
+  it('video lengths: none, broken, very long', async () => {
     expect(formatDuration(null)).toBe('0:00');
     expect(formatDuration(NaN)).toBe('0:00');
     expect(formatDuration(-3)).toBe('0:00');
@@ -312,7 +312,7 @@ describe('odd photos and big libraries', () => {
     expect(formatDuration(10 * 3600 + 5)).toBe('10:00:05');
   });
 
-  it('100,000 items sort into sessions quickly, every item exactly once per month', () => {
+  it('100,000 items sort into sessions quickly, every item exactly once per month', async () => {
     const items: Item[] = Array.from({ length: 100_000 }, (_, i) =>
       photo(`x${i}`, new Date(2010 + (i % 16), i % 12, 1 + (i % 28)).getTime(), {
         video: i % 7 === 0,

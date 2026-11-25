@@ -50,26 +50,26 @@ beforeAll(async () => {
   await store.init();
 });
 
-it('undoing a toss after the photo was rescued from the bin keeps the rescue and refunds nothing', () => {
-  const r = store.decide('p1', 'toss', false);
+it('undoing a toss after the photo was rescued from the bin keeps the rescue and refunds nothing', async () => {
+  const r = await store.decide('p1', 'toss', false);
   expect(r && r.charged).toBeTruthy();
-  store.rescue('p1');
+  await store.rescue('p1');
   const left = store.freeLeft();
-  store.unmark('p1', r ? r.charged : null, 'toss');
+  await store.unmark('p1', r ? r.charged : null, 'toss');
   expect(store.getState().kept.has('p1')).toBe(true);
   expect(store.freeLeft()).toBe(left);
 });
 
-it('undoing a toss still in the bin takes it back and refunds it', () => {
-  const r = store.decide('p2', 'toss', false);
+it('undoing a toss still in the bin takes it back and refunds it', async () => {
+  const r = await store.decide('p2', 'toss', false);
   const left = store.freeLeft();
-  store.unmark('p2', r ? r.charged : null, 'toss');
+  await store.unmark('p2', r ? r.charged : null, 'toss');
   expect(store.getState().tossedSet.has('p2')).toBe(false);
   expect(store.freeLeft()).toBe(left + 1);
 });
 
-it('undoing a Smart Clear set leaves a photo rescued since, and refunds only what it took back', () => {
-  const c = store.decideMany(
+it('undoing a Smart Clear set leaves a photo rescued since, and refunds only what it took back', async () => {
+  const c = await store.decideMany(
     [
       { id: 'p3', kind: 'toss' },
       { id: 'p4', kind: 'toss' },
@@ -78,9 +78,9 @@ it('undoing a Smart Clear set leaves a photo rescued since, and refunds only wha
     false,
   );
   if (!c || !('ids' in c)) throw new Error('not committed');
-  store.rescue('p3');
+  await store.rescue('p3');
   const left = store.freeLeft();
-  store.unmarkMany(c);
+  await store.unmarkMany(c);
   const s = store.getState();
   expect(s.kept.has('p3')).toBe(true);
   expect(s.tossedSet.has('p4')).toBe(false);

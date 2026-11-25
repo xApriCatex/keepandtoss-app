@@ -68,14 +68,14 @@ describe('free limit at its edges', () => {
     const day = quota.dayOf(new Date());
     const store = await fresh({ items: Array.from({ length: 120 }, (_, i) => oct(i)) }, { 'secret:quota': JSON.stringify({ day, used: 99 }) });
     expect(store.freeLeft()).toBe(1);
-    expect(store.decide('p0', 'keep', false)).toMatchObject({ charged: day });
+    expect(await store.decide('p0', 'keep', false)).toMatchObject({ charged: day });
     expect(store.freeLeft()).toBe(0);
-    expect(store.decide('p1', 'toss', false)).toBe(false);
+    expect(await store.decide('p1', 'toss', false)).toBe(false);
     expect(store.getState().tossedSet.has('p1')).toBe(false);
     expect(store.freeLeft()).toBe(0);
   });
 
-  it('a saved count above the cap still shows 0 left, never negative', () => {
+  it('a saved count above the cap still shows 0 left, never negative', async () => {
     const now = new Date(2026, 10, 7, 9);
     expect(quota.left({ day: quota.dayOf(now), used: 250 }, now)).toBe(0);
   });
@@ -91,7 +91,7 @@ describe('free limit at its edges', () => {
     expect(quota.left(q, after)).toBe(quota.FREE_PER_DAY);
   });
 
-  it('setting the clock back to a used-up day gives nothing extra; forward again keeps the new day', () => {
+  it('setting the clock back to a used-up day gives nothing extra; forward again keeps the new day', async () => {
     const d1 = new Date(2026, 10, 7, 12);
     const d2 = new Date(2026, 10, 8, 12);
     let q = quota.spendN(null, d1, quota.FREE_PER_DAY);
@@ -104,12 +104,12 @@ describe('free limit at its edges', () => {
   it('a buyer swipes past 100 without the count moving; if the purchase is later refunded, the day is not reset', async () => {
     const day = quota.dayOf(new Date());
     const store = await fresh({ items: Array.from({ length: 150 }, (_, i) => oct(i)) }, { 'secret:quota': JSON.stringify({ day, used: 100 }) });
-    for (let i = 0; i < 130; i++) expect(store.decide(`p${i}`, 'keep', true)).toMatchObject({ charged: null });
+    for (let i = 0; i < 130; i++) expect(await store.decide(`p${i}`, 'keep', true)).toMatchObject({ charged: null });
     expect(store.getState().quota?.used).toBe(100);
     // Refunded: back to free, still capped today, and Undo of an Unlimited swipe gives nothing extra.
-    store.unmark('p0', null);
+    await store.unmark('p0', null);
     expect(store.freeLeft()).toBe(0);
-    expect(store.decide('p140', 'keep', false)).toBe(false);
+    expect(await store.decide('p140', 'keep', false)).toBe(false);
   });
 });
 
@@ -125,7 +125,7 @@ describe('Home: year groups and the Sorted fold', () => {
   const sessions = buildSessions(items);
   const marks = (kept: string[], tossed: string[] = []) => ({ kept: new Set(kept), tossed: new Set(tossed) });
 
-  it('nothing sorted: quick sorts, then years newest first, undated last, nothing folded', () => {
+  it('nothing sorted: quick sorts, then years newest first, undated last, nothing folded', async () => {
     const { groups, sorted } = homeSections(sessions, marks([]));
     expect(groups.map(g => g.title)).toEqual(['Quick sorts', '2026', '2025', 'No date']);
     expect(groups[1].tiles.map(t => t.name)).toEqual(['October', 'September']);
@@ -134,27 +134,27 @@ describe('Home: year groups and the Sorted fold', () => {
     expect(sorted).toEqual([]);
   });
 
-  it('one short of done stays up; the last one folds it, with its year in the name', () => {
+  it('one short of done stays up; the last one folds it, with its year in the name', async () => {
     expect(homeSections(sessions, marks(['a'])).sorted).toEqual([]);
     const { groups, sorted } = homeSections(sessions, marks(['a'], ['b']));
     expect(sorted.map(t => t.name)).toEqual(['October 2026']);
     expect(groups.find(g => g.title === '2026')!.tiles.map(t => t.name)).toEqual(['September']);
   });
 
-  it('a year with every month sorted loses its heading; a finished quick sort folds under its own name', () => {
+  it('a year with every month sorted loses its heading; a finished quick sort folds under its own name', async () => {
     const { groups, sorted } = homeSections(sessions, marks(['d', 'v']));
     expect(groups.map(g => g.title)).toEqual(['2026', 'No date']);
     expect(sorted.map(t => t.name)).toEqual(['Screenshots', 'Longest videos', 'December 2025', 'January 2025']);
   });
 
-  it('a sorted month that gains a new photo comes back up', () => {
+  it('a sorted month that gains a new photo comes back up', async () => {
     const more = buildSessions([...items, photo('new', new Date(2026, 9, 20).getTime())]);
     const { groups, sorted } = homeSections(more, marks(['a', 'b']));
     expect(sorted.map(t => t.s.key)).not.toContain('2026-10');
     expect(groups.find(g => g.title === '2026')!.tiles[0]).toMatchObject({ name: 'October', done: 2 });
   });
 
-  it('everything sorted: no groups at all, every set folded', () => {
+  it('everything sorted: no groups at all, every set folded', async () => {
     const { groups, sorted } = homeSections(sessions, marks(['a', 'b', 'c', 'd', 'e', 'v']));
     expect(groups).toEqual([]);
     expect(sorted).toHaveLength(sessions.length);
@@ -164,14 +164,14 @@ describe('Home: year groups and the Sorted fold', () => {
 describe('the bin and the delete confirmation', () => {
   it('nothing but Delete ever asks iOS to delete: sorting, undo, rescue, start over and reloads never do', async () => {
     const store = await fresh({ items: Array.from({ length: 10 }, (_, i) => oct(i)) });
-    for (let i = 0; i < 10; i++) store.decide(`p${i}`, 'toss', true);
-    store.unmark('p0', null);
-    store.rescue('p1');
+    for (let i = 0; i < 10; i++) await store.decide(`p${i}`, 'toss', true);
+    await store.unmark('p0', null);
+    await store.rescue('p1');
     await store.reload();
-    store.setHidden([]);
+    await store.setHidden([]);
     expect(mockLib.deleteCalls).toBe(0);
     expect(store.binIds()).toEqual(['p2', 'p3', 'p4', 'p5', 'p6', 'p7', 'p8', 'p9']);
-    store.startOver();
+    await store.startOver();
     expect(store.binIds()).toEqual([]);
     expect(mockLib.deleteCalls).toBe(0);
     expect(mockLib.items).toHaveLength(10);
@@ -179,10 +179,10 @@ describe('the bin and the delete confirmation', () => {
 
   it('kept photos never go to iOS; only the bin does, in one request', async () => {
     const store = await fresh({ items: Array.from({ length: 6 }, (_, i) => oct(i)) });
-    store.decide('p0', 'keep', true);
-    store.decide('p1', 'toss', true);
-    store.decide('p2', 'keep', true);
-    store.decide('p3', 'toss', true);
+    await store.decide('p0', 'keep', true);
+    await store.decide('p1', 'toss', true);
+    await store.decide('p2', 'keep', true);
+    await store.decide('p3', 'toss', true);
     expect(await store.emptyBin()).toBe(2);
     expect(mockLib.deleteCalls).toBe(1);
     expect(mockLib.items.map(i => i.id)).toEqual(['p0', 'p2', 'p4', 'p5']);
@@ -191,7 +191,7 @@ describe('the bin and the delete confirmation', () => {
 
   it('a delete that throws instead of answering leaves the bin as it was and Delete usable again', async () => {
     const store = await fresh({ items: [oct(0), oct(1)], deleteResult: 'throw' });
-    store.decide('p0', 'toss', true);
+    await store.decide('p0', 'toss', true);
     expect(await store.emptyBin()).toBe('failed');
     expect(store.getState().deleting).toBe(false);
     expect(store.binIds()).toEqual(['p0']);
@@ -201,7 +201,7 @@ describe('the bin and the delete confirmation', () => {
 
   it('"Don\'t Allow" keeps the bin and the counter as they were', async () => {
     const store = await fresh({ items: [oct(0)], deleteResult: 'cancelled' });
-    store.decide('p0', 'toss', true);
+    await store.decide('p0', 'toss', true);
     expect(await store.emptyBin()).toBe('cancelled');
     expect(store.binIds()).toEqual(['p0']);
     expect(store.getState().deleted).toBe(0);
@@ -213,12 +213,12 @@ describe('undo', () => {
     const store = await fresh({ items: Array.from({ length: 60 }, (_, i) => oct(i)) });
     const charges: (string | null)[] = [];
     for (let i = 0; i < 50; i++) {
-      const r = store.decide(`p${i}`, i % 3 ? 'keep' : 'toss', false);
+      const r = await store.decide(`p${i}`, i % 3 ? 'keep' : 'toss', false);
       if (!r) throw new Error('refused');
       charges.push(r.charged);
     }
     expect(store.freeLeft()).toBe(50);
-    for (let i = 49; i >= 0; i--) store.unmark(`p${i}`, charges[i]);
+    for (let i = 49; i >= 0; i--) await store.unmark(`p${i}`, charges[i]);
     expect(store.freeLeft()).toBe(quota.FREE_PER_DAY);
     expect(store.getState().kept.size).toBe(0);
     expect(store.getState().tossed).toEqual([]);
@@ -226,9 +226,9 @@ describe('undo', () => {
 
   it('undo of a photo already deleted from the phone does nothing and refunds nothing', async () => {
     const store = await fresh({ items: [oct(0), oct(1)] });
-    const r = store.decide('p0', 'toss', false);
+    const r = await store.decide('p0', 'toss', false);
     await store.emptyBin();
-    store.unmark('p0', r ? r.charged : null);
+    await store.unmark('p0', r ? r.charged : null);
     expect(store.freeLeft()).toBe(quota.FREE_PER_DAY - 1);
   });
 });
@@ -237,7 +237,7 @@ describe('interrupted and coming back', () => {
   it('killed mid-month: the marks, the bin and the day\'s count come back after a cold start', async () => {
     const items = Array.from({ length: 30 }, (_, i) => oct(i));
     let store = await fresh({ items });
-    for (let i = 0; i < 12; i++) store.decide(`p${i}`, i < 4 ? 'toss' : 'keep', false);
+    for (let i = 0; i < 12; i++) await store.decide(`p${i}`, i < 4 ? 'toss' : 'keep', false);
     await settle();
     store = await fresh({ items }, {}, true);
     expect(store.getState().kept.size).toBe(8);
@@ -254,7 +254,7 @@ describe('interrupted and coming back', () => {
 });
 
 describe('links to piles that do not exist', () => {
-  it('only real pile names count, never built-in object names', () => {
+  it('only real pile names count, never built-in object names', async () => {
     expect(kindOf('smart-blurry')).toBe('blurry');
     expect(kindOf('smart-constructor')).toBeNull();
     expect(kindOf('smart-toString')).toBeNull();

@@ -117,7 +117,7 @@ describe('C2 / 43bp: a cut-off or damaged frame index is never read as "no frame
     expect(s.getState().hiddenLocked).toBe(true);
     expect(s.getState().marksLocked).toBe(false);
     expect(s.saveBlocked(s.getState())).toBe(true);
-    s.decide('b', 'keep', true);
+    await s.decide('b', 'keep', true);
     await settle();
     expect(disk().kept).toEqual(['b']);
     expect(disk().tossed).toEqual(['f1', 'a']); // the frame's mark is not dropped as a gone photo
@@ -128,8 +128,8 @@ describe('C2 / 43bp: a cut-off or damaged frame index is never read as "no frame
     const s = await boot({ 'marks.json': marks(['a', 'b']) }, ['hidden.json']);
     await settle();
     expect(s.getState().hiddenLocked).toBe(true);
-    s.startOver();
-    s.decide('a', 'keep', true);
+    await s.startOver();
+    await s.decide('a', 'keep', true);
     await settle();
     expect(disk()).toEqual(expect.objectContaining({ kept: ['a'], tossed: [] }));
     mockBroken.delete('hidden.json');
@@ -141,7 +141,7 @@ describe('C2 / 43bp: a cut-off or damaged frame index is never read as "no frame
   it('C1: rescuing a photo from the Bin while the index is unreadable is saved at once, and the warning shows until retry', async () => {
     const s = await boot({ 'marks.json': marks(['a', 'b']) }, ['hidden.json']);
     await settle();
-    s.rescue('a');
+    await s.rescue('a');
     await settle();
     expect(disk()).toEqual(expect.objectContaining({ kept: ['a'], tossed: ['b'] }));
     expect(s.saveBlocked(s.getState())).toBe(true);
@@ -157,9 +157,9 @@ describe('C2 / 43bp: a cut-off or damaged frame index is never read as "no frame
     const s = await boot({}, ['hidden.json'], { access: 'limited', shared: new Set(['a', 'f1']) });
     await settle();
     expect(s.getState().hiddenLocked).toBe(true);
-    s.setHidden([mockItem('f1')]); // a limited scan finds the frame
+    await s.setHidden([mockItem('f1')]); // a limited scan finds the frame
     await settle(); // and Photos says it is shared: it shows (a photo not in view takes no choice, re-read 4)
-    expect(s.decide('f1', 'toss', true)).toBeTruthy();
+    expect(await s.decide('f1', 'toss', true)).toBeTruthy();
     await settle();
     expect(disk().tossed).toEqual(['f1']);
     mockBroken.delete('hidden.json'); // and there was no saved index after all
@@ -262,7 +262,7 @@ describe('43bn: overlapping reads of the daily count', () => {
     await settle();
     expect(mockCount.secretReads - before).toBe(1);
     expect(quota.current(s.getState().quota, new Date()).used).toBe(60);
-    expect(s.decide('a', 'keep', false)).toBeTruthy();
+    expect(await s.decide('a', 'keep', false)).toBeTruthy();
     await settle();
     expect(JSON.parse(mockFiles['secret:quota']).used).toBe(61);
   });

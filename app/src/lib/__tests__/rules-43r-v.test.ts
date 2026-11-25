@@ -72,20 +72,20 @@ beforeAll(async () => {
   await store.init();
 });
 
-it('charges the last free swipe to the day it was checked against, even across midnight (43t)', () => {
+it('charges the last free swipe to the day it was checked against, even across midnight (43t)', async () => {
   const day1 = dayOf(new Date());
-  for (let i = 0; i < FREE_PER_DAY - 1; i++) expect(store.decide(`p${i}`, 'keep', false)).toBeTruthy();
+  for (let i = 0; i < FREE_PER_DAY - 1; i++) expect(await store.decide(`p${i}`, 'keep', false)).toBeTruthy();
   const now = new Date();
   const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime();
-  let r: ReturnType<typeof store.decide> = false;
+  let r: Awaited<ReturnType<typeof store.decide>> = false;
   steppingClock(midnight - 1, () => {
-    r = store.decide('p110', 'toss', false);
+    r = await store.decide('p110', 'toss', false);
   });
   expect(r).toMatchObject({ charged: day1 });
   expect(store.getState().quota).toEqual({ day: day1, used: FREE_PER_DAY });
 });
 
-it('names only what Photos really deleted (43s)', () => {
+it('names only what Photos really deleted (43s)', async () => {
   const { deletedLabel } = jest.requireActual('../sessions') as typeof import('../sessions');
   expect(deletedLabel(5, 5, '5 photos')).toBe('5 photos');
   expect(deletedLabel(3, 5, '5 photos')).toBe('3 of 5 items');
