@@ -691,9 +691,9 @@ describe('re-read 2026-11-25', () => {
     await settle();
     expect(s.asideCopies(disk().meta.aside ?? null)).toEqual([damaged]);
     expect(disk().kept).toEqual(['C']);
-    await restart(); // the note's removal fails: the files stay, the import stays 'done', tried again next launch
+    await restart(); // the note's removal fails: the files stay, the import stays 'removing', tried again next launch
     expect(mockF.files['marks.forget-owed']).toBe('1');
-    expect(disk().import).toBe('done');
+    expect(disk().import).toBe('removing');
     mockF.failWrites.clear();
     await restart();
     expect(disk().import).toBe('clean');
@@ -1975,7 +1975,7 @@ describe('SQLite read 1 2026-11-25', () => {
     expect(mockF.sent.flat()).toEqual(['A']);
   });
 
-  it.each(['[]', '[""]', '[1]', '["A", ""]'])('a hold note %s is damaged: every Toss is held (High 2, the read-9 inputs)', async note => {
+  it.each(['[]', '[""]', '[1]', '["A", ""]', '["ph://"]', '[" "]'])('a hold note %s is damaged: every Toss is held (High 2, the read-9 inputs)', async note => {
     mockF.files['marks.json'] = JSON.stringify({ v: 1, kept: [], tossed: ['A', 'B'], deleted: 0 });
     mockF.files['marks.hold.json'] = note;
     await boot();

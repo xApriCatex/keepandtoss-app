@@ -334,7 +334,7 @@ describe('42w: the damaged copy 1.1.0 owed a removal', () => {
     mockBroken.add('remove:marks.unreadable.json');
     const s = await boot({ ...mockFiles }, ['remove:marks.unreadable.json'], true);
     expect(mockFiles['marks.unreadable.json']).toBe(damaged);
-    expect(must().import).toBe('done');
+    expect(must().import).toBe('removing'); // marked before the first removal: never read again
     expect(await s.startOver()).toBe(true);
     // The leftover copy is never read back in, even though Start over has emptied the database.
     const t = await boot({ ...mockFiles }, [], true);
