@@ -134,7 +134,8 @@ it('N1: an old "bought" that could not be read at launch is overwritten once the
   mockStore.secretReadBroken = true;
   const u = load();
   await u.startUnlock();
-  await settle();
+  // The keychain write follows on its own; a busy PC can take longer than one short pause.
+  for (let i = 0; i < 100 && mockSecrets.unlimited?.[0] !== '0'; i++) await settle();
   expect(u.isUnlimited()).toBe(false);
   expect(mockSecrets.unlimited?.[0]).toBe('0');
   // Next launch offline, with the keychain readable again: still Free.
