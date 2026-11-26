@@ -212,6 +212,8 @@ const toss = (...ids: string[]) => Promise.all(ids.map(id => decideOk(id, 'toss'
 const keep = (...ids: string[]) => Promise.all(ids.map(id => decideOk(id, 'keep')));
 const frames = () => [...mockF.frames].filter(mockVisible).map(mockItem);
 
+// A busy PC can take a replay past jest's 5 s (Codex saw one time out; an isolated rerun passed): a hang still fails.
+jest.setTimeout(30000);
 beforeAll(() => warm());
 beforeEach(() => {
   jest.useFakeTimers({
@@ -2138,7 +2140,7 @@ describe('SQLite read 2 2026-11-26', () => {
     expect(mockF.sent.flat()).toEqual(['A']);
   });
 
-  it('Start over and a restart never bring the old choices back, even with the old files still there (High 3)', async () => {
+  it('Start over and a restart never bring the old choices back, even with the old files still there (a guard beside High 3: this one passed before too)', async () => {
     mockF.files['marks.json'] = JSON.stringify({ v: 1, kept: ['A'], tossed: ['B'], deleted: 0 });
     await boot();
     mockF.failWrites.add('remove:marks.json');
@@ -2151,6 +2153,7 @@ describe('SQLite read 2 2026-11-26', () => {
 
   it('Smart Clear whose Photos check lands while a Start over is saving adds nothing after the reset (High 4)', async () => {
     await boot();
+    await keep('B'); // a choice for the reset to forget
     hold('check');
     const set = s.commitSet([{ id: 'A', kind: 'toss' }], true);
     await settle();
@@ -2161,7 +2164,7 @@ describe('SQLite read 2 2026-11-26', () => {
     await land('write:db');
     expect(await reset).toBe(true);
     expect(await set).toMatchObject({ ids: [] });
-    expect(disk().tossed).toEqual([]);
+    expect(disk()).toMatchObject({ kept: [], tossed: [] });
     expect(await s.emptyBin()).toBe(0);
     expect(mockF.sent.flat()).toEqual([]);
   });

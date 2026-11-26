@@ -265,6 +265,36 @@ design" in their names. `upgrade-v110.test.ts` imports the real 1.1.0 sample and
 - *Tests:* the SQLite mock's `failAfter` runs a statement (a COMMIT commits) and then reports failure;
   `store-crash.test.ts` runs it at every statement of every command beside kill-before, kill-after and fail-before.
 
+**Outside read 2 (reports/kt-sqlite-read2-2026-11-25.md, 4 High, 4 Medium) and what changed.** Read 1's fixes were
+confirmed for the sequences reported. The new findings were all about the import running a second time, and Start over.
+- *The import has a third state, `removing`* (`null` → `done` → `removing` → `clean`). A launch that finds the files
+  unchanged, and every Start over (in its own commit), set it before the first removal. From then on the files are only
+  removed, never read or imported again, so a removal that stopped part way (or a side file's older copy left standing
+  in for a removed one) can never replay old choices over newer ones. A re-import checks, inside its transaction, that
+  the state is still `done`, so a slow one from an abandoned launch lands as nothing.
+- *A re-import applies the hold note to every Toss the database holds* (all of them if the note is damaged); a note
+  entry that is blank or a bare `ph://` counts as damaged.
+- *A hold is only ever inserted against a Toss* (`INSERT … SELECT … WHERE kind = 'toss'`), so a note naming a photo
+  rescued since the import is a no-op, never a trigger abort that locks the app every launch.
+- *Deletes an earlier run left unanswered are settled first*, in the launch's first transaction, so a re-import never
+  skips a Keep because of a stale pending row. A Keep still skipped because Photos is deleting that photo now means
+  the files' fingerprint is not recorded: the import is tried again next launch.
+- *Start over clears the import's notice in its own commit*, and *a Smart Clear set worked out before a Start over is
+  dropped in the queue* (the reset counter is checked inside the command, and a read-back that finds choices gone
+  counts as a reset), so a reset that landed in any way never has an old set saved after it.
+- *Tests:* `store-codex-replay.test.ts`, "SQLite read 2"; seven of its eight cases fail on 789c06e (the eighth is
+  named a guard).
+
+Impossible by design, or out of reach (read 2):
+- *Changing a 1.1.0 file between its read and the import's commit, or just before its removal* (read 2 High 1). Nothing
+  writes those files once this version is installed: 1.1.0's code is gone, and the App Store cannot install an older
+  version over a newer one. Only a TestFlight downgrade could, and after `clean` a Keep made in that older build would
+  be lost (its Tosses would be too). Nobody outside the owner has TestFlight builds.
+- *A database from the read-1 review build without the `run` column* (read 2 Medium 3): that build was never installed
+  on any phone, so schema 1 is what ships.
+- *Photos confirmed a delete, the save of its answer failed and the app was killed* (read 1 and 2 Medium 5): the photo
+  is held and never sent again, but the lifetime deletion count misses it (a count, never a photo).
+
 **Known limits.** Photos confirmed a delete, then the transaction saving its answer failed and the app was killed
 before the next write: the photo is held (never sent again) but the lifetime deletion count misses it. Two live
 stores at once are impossible by design (one JavaScript runtime, one store module). A database statement that truly never returns (not seen on iOS: SQLite runs on a native thread)

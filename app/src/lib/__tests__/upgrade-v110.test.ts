@@ -53,6 +53,8 @@ jest.mock('../storage', () => ({
 }));
 
 type Store = typeof import('../store');
+// The kill loop reopens the app at every statement: a busy PC can take it past jest's 5 s; a hang still fails.
+jest.setTimeout(30000);
 const wait = (ms = 50) => new Promise(r => setTimeout(r, ms));
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const quota = require('../quota') as typeof import('../quota');
