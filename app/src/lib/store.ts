@@ -550,8 +550,18 @@ export function unmark(id: string, charged: string | null, kind?: SetEntry['kind
 /** Smart Clear: marks a whole set in one step. Only photos not yet marked are marked and charged (one each);
  *  ids are de-duplicated (first entry wins). Not enough free decisions left: nothing is marked, and the reply says
  *  how many are needed and how many are left. False: not allowed now, or not saved. */
-export function decideMany(entries: readonly SetEntry[], unlimited: boolean) {
-  return decided(m => C.decideMany(m, entries, unlimited, new Date()), false as const, 'smart');
+export function decideMany(entries: readonly SetEntry[], unlimited: boolean, resetsAtStart?: number) {
+  return decided(
+    m =>
+      // Rule 42w, checked in the queue, after anything queued before it (a Start over tapped while Photos was being
+      // asked, or one found committed by a read-back): the set worked out before it is dropped, not saved after
+      // (Codex SQLite read 2, High 4).
+      resetsAtStart !== undefined && m.b.resets !== resetsAtStart
+        ? { m, out: { charged: null, ids: [] } }
+        : C.decideMany(m, entries, unlimited, new Date()),
+    false as const,
+    'smart',
+  );
 }
 
 /** Of these photos, the ones Smart Clear must not offer for the bin as Photos has them right now: made a favourite,
@@ -596,6 +606,7 @@ export async function commitSet(
       .filter(e => !missing.has(e.id))
       .map(e => (e.kind === 'toss' && !ok.has(e.id) ? { id: e.id, kind: 'keep' as const } : e)),
     typeof unlimited === 'function' ? unlimited() : unlimited,
+    resetsAtStart,
   );
 }
 

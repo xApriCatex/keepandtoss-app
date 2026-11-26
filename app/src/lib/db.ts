@@ -353,7 +353,12 @@ export type Imported = {
   notice: Notice;
   /** Which file the choices came from. */
   from: 'main' | 'backup' | 'repaired' | 'none';
+  /** The hold note's photos ('all': it is damaged; null: there is none). Read again on a later import, against the
+   *  Tosses the database holds by then (Codex SQLite read 2, High 2). */
+  note: string[] | 'all' | null;
 };
+/** A photo id in a hold note: a string that names a photo, never empty or blank, nor "ph://" with nothing after it. */
+const noteId = (x: unknown) => typeof x === 'string' && x.replace(/^ph:\/\//, '').trim().length > 0;
 
 /** 1.1.0's files as one import, by the rules its own read followed (rule 43ev, round 5 of 2026-11-25): the main file
  *  when it is whole; a main file repaired around damaged entries, or the ".old" copy when the main file is missing,
@@ -365,7 +370,17 @@ export type Imported = {
  *  under either kept; Codex SQLite read 1, High 2). The ".old" copy is read beside a good main file too: a Toss of a
  *  photo it keeps is held, and beside a repaired main file its Keeps the main file lost come back (read 1, High 3). */
 export function importOld(f: OldFiles, now: Date, name: (id: string) => string = id => id): Imported {
-  const out: Imported = { kept: [], tossed: [], held: new Set(), deleted: 0, quota: null, frames: [], aside: null, notice: null, from: 'none' };
+  const out: Imported = { kept: [], tossed: [], held: new Set(), deleted: 0, quota: null, frames: [], aside: null, notice: null, from: 'none', note: null };
+  // The note a failed save left: these Tosses may have been rescued since, in a save that never landed. 1.1.0 wrote
+  // it only with Tosses in it, so an empty one, or one with an entry that is not a photo id, is damaged: all held.
+  const noteText = f['marks.hold.json'] ?? null;
+  if (noteText !== null) {
+    out.note = 'all';
+    try {
+      const v = JSON.parse(noteText) as unknown;
+      if (Array.isArray(v) && v.length && v.every(noteId)) out.note = [...new Set((v as string[]).map(name))];
+    } catch {}
+  }
   const today = quota.dayOf(now);
   const usedUp: quota.Quota = { day: today, used: quota.FREE_PER_DAY, floor: today };
   const bad: string[] = [];
@@ -411,15 +426,8 @@ export function importOld(f: OldFiles, now: Date, name: (id: string) => string =
     const all = out.from === 'backup' || out.from === 'repaired';
     if (all) for (const id of tossed) held.add(id);
     for (const id of found.held ?? []) held.add(name(id));
-    // The note a failed save left: these Tosses may have been rescued since, in a save that never landed. 1.1.0 wrote
-    // it only with Tosses in it, so an empty one, or one with an entry that is not a photo id, is damaged: all held.
-    const note = f['marks.hold.json'] ?? null;
-    if (note !== null) {
-      let ids: Set<string> | null = null;
-      try {
-        const v = JSON.parse(note) as unknown;
-        if (Array.isArray(v) && v.length && v.every(x => typeof x === 'string' && x.length > 0)) ids = new Set((v as string[]).map(name));
-      } catch {}
+    if (out.note !== null) {
+      const ids = out.note === 'all' ? null : new Set(out.note);
       for (const id of tossed) if (!ids || ids.has(id)) held.add(id);
     }
     // The older copy beside a main file that was read: a photo it keeps is never sent on the main file's word alone.

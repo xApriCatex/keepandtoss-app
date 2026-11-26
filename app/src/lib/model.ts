@@ -404,7 +404,10 @@ export function adopt(m: Model, snap: Snap): Model {
   if (m.b.counted && snap.quota) p.quota = snap.quota;
   const h = m.s.hidden;
   if (snap.frames.size !== h.size || [...snap.frames].some(([id, i]) => h.get(id) !== i)) p.hidden = new Map(snap.frames);
-  return put(m, p, { aside: snap.aside }, touched);
+  // Choices the database no longer holds at all: a Start over that committed while reported as failed. It counts as a
+  // reset, so a Smart Clear set worked out before it is dropped, as after any Start over (Codex SQLite read 2, High 4).
+  const forgot = [...m.s.kept, ...m.s.tossed].some(id => !snap.kept.has(id) && !tset.has(id));
+  return put(m, p, { aside: snap.aside, ...(forgot ? { resets: m.b.resets + 1 } : {}) }, touched);
 }
 
 /** The database could not be opened or read. One that lands after it was read is old. */
