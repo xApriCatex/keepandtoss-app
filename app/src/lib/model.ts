@@ -66,6 +66,8 @@ export type Book = {
   outside: number;
   /** Start overs so far: a Photos lookup that began before one is old. */
   resets: number;
+  /** Start overs the database has committed, as far as the model knows (db.Snap.starts). */
+  starts: number;
   /** The database has been read. Until then nothing that would change it is made. */
   marksLoaded: boolean;
   /** Burst frames saved under the scanner's bare names, and their photo-list names. */
@@ -134,6 +136,7 @@ export function initial(today: string): Model {
       deletions: 0,
       outside: 0,
       resets: 0,
+      starts: 0,
       marksLoaded: false,
       renamed: new Map(),
       counted: false,
@@ -202,6 +205,7 @@ export function persisted(m: Model): Snap {
     frames: s.hidden,
     pending: b.sending,
     aside: b.aside,
+    starts: b.starts,
   };
 }
 export const setSaveFailed = (m: Model, f: boolean): Step => same(m.s.saveFailed === f ? m : put(m, { saveFailed: f }));
@@ -258,7 +262,7 @@ export function parseMarks(raw: string): ParsedMarks | null {
   if (!Array.isArray(o.kept) || !Array.isArray(o.tossed)) return null;
   let dropped = 0;
   const ids = (a: unknown[]) => {
-    const good = [...new Set(a.filter((x): x is string => typeof x === 'string' && x.length > 0))];
+    const good = [...new Set(a.filter(validId))];
     dropped += a.length - good.length;
     return good;
   };
@@ -317,7 +321,19 @@ export function parseMarks(raw: string): ParsedMarks | null {
 
 export function validItem(i: unknown): i is Item {
   const o = i as Item;
-  return !!o && typeof o.id === 'string' && typeof o.time === 'number' && typeof o.video === 'boolean';
+  return !!o && validId(o.id) && typeof o.time === 'number' && typeof o.video === 'boolean';
+}
+/** A saved photo id that could name a photo: no control character (SQLite on iOS cuts text at a NUL, so
+ *  "ph://A<NUL>x" would be saved as "ph://A", another photo's name), no space at either end, and something after
+ *  "ph://". Anything else in a saved file is damage: the entry is dropped and the file counts as repaired, so its
+ *  older copy's Keeps come back and its Tosses are held (Codex SQLite read 3, Highs 2 and 3). */
+export function validId(x: unknown): x is string {
+  if (typeof x !== 'string' || x !== x.trim() || x.replace(/^ph:\/\//, '').length === 0) return false;
+  for (let i = 0; i < x.length; i++) {
+    const c = x.charCodeAt(i);
+    if (c < 0x20 || c === 0x7f) return false;
+  }
+  return true;
 }
 /** A saved date outside what a Date can hold (a damaged row, 1e20) becomes "no date" instead of crashing a screen (C4). */
 const MAX_TIME = 8.64e15;
@@ -375,7 +391,7 @@ export function loaded(m: Model, snap: Snap, notice: State['marksNotice'], listI
   let next = put(
     m,
     { kept: new Set(snap.kept), tossed, held: new Set(snap.held), deleted: snap.deleted, hidden },
-    { renamed, unshared, marksLoaded: true, aside: snap.aside },
+    { renamed, unshared, marksLoaded: true, aside: snap.aside, starts: snap.starts },
     [...snap.kept, ...tossed],
   );
   // Today's charges are the database's. One with no count (a fresh install, a reinstall) takes the keychain's mirror,
@@ -404,10 +420,12 @@ export function adopt(m: Model, snap: Snap): Model {
   if (m.b.counted && snap.quota) p.quota = snap.quota;
   const h = m.s.hidden;
   if (snap.frames.size !== h.size || [...snap.frames].some(([id, i]) => h.get(id) !== i)) p.hidden = new Map(snap.frames);
-  // Choices the database no longer holds at all: a Start over that committed while reported as failed. It counts as a
-  // reset, so a Smart Clear set worked out before it is dropped, as after any Start over (Codex SQLite read 2, High 4).
-  const forgot = [...m.s.kept, ...m.s.tossed].some(id => !snap.kept.has(id) && !tset.has(id));
-  return put(m, p, { aside: snap.aside, ...(forgot ? { resets: m.b.resets + 1 } : {}) }, touched);
+  // A Start over the model did not know of (one that committed while reported as failed) counts as a reset, so a Smart
+  // Clear set worked out before it is dropped, as after any Start over (Codex SQLite read 2, High 4). It is known by the
+  // database's own count of Start overs, never guessed from choices that went (read 3: a Start over that cleared no
+  // choice was missed, and an Undo that did clear some was taken for one).
+  const reset = snap.starts !== m.b.starts;
+  return put(m, p, { aside: snap.aside, starts: snap.starts, ...(reset ? { resets: m.b.resets + 1 } : {}) }, touched);
 }
 
 /** The database could not be opened or read. One that lands after it was read is old. */
@@ -782,7 +800,13 @@ export function rescue(m: Model, id: string): Step<boolean | 'deleting'> {
  *  its photos' choices are frozen until it answers. */
 export function startOver(m: Model): Step<true | 'deleting'> {
   if (m.b.sending.size) return { m, out: 'deleting' };
-  const next = put(m, { kept: new Set(), tossed: [], marksNotice: null }, { resets: m.b.resets + 1, seq: new Map(), aside: false });
+  // Counted in the database too (`starts`), so the write always happens (it clears the import's notice even when there
+  // is no choice to forget: Codex SQLite read 3, Medium 2) and a read-back recognises it.
+  const next = put(
+    m,
+    { kept: new Set(), tossed: [], marksNotice: null },
+    { resets: m.b.resets + 1, starts: m.b.starts + 1, seq: new Map(), aside: false },
+  );
   return { m: next, out: true };
 }
 

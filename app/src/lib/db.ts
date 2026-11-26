@@ -1,7 +1,7 @@
 // The saved state's one home (docs/save-layer-playbook.md, "SQLite layer"): one SQLite database on the phone. Every
 // change is one transaction, so it lands whole or not at all; there are no copies, no renames and no notes to fall out
 // of step. The browser preview keeps the same state in localStorage instead (no SQLite there).
-import { parseMarks } from './model';
+import { parseMarks, validId, validItem } from './model';
 import * as quota from './quota';
 import type { Item } from './sessions';
 import type { Param, Sql, SqlDb } from './sql';
@@ -111,6 +111,7 @@ export function same(a: Snap, b: Snap): boolean {
   return (
     a.deleted === b.deleted &&
     a.aside === b.aside &&
+    a.starts === b.starts &&
     sameSet(a.kept, b.kept) &&
     sameSet(a.held, b.held) &&
     sameSet(a.pending, b.pending) &&
@@ -237,6 +238,8 @@ export async function apply(t: Sql, from: Snap, to: Snap, now: number, src: stri
   }
 
   if (from.aside && !to.aside) await t.run("DELETE FROM meta WHERE k = 'aside'");
+  if (from.starts !== to.starts)
+    await t.run("INSERT INTO meta (k, v) VALUES ('starts', ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v", [String(to.starts)]);
 }
 
 async function writeQuota(t: Sql, q: quota.Quota | null) {
@@ -279,8 +282,13 @@ async function read(t: Sql): Promise<Snap> {
     frames,
     pending,
     aside: meta.has('aside'),
+    starts: count(meta.get('starts')),
   };
 }
+const count = (v: string | null | undefined) => {
+  const n = Number(v ?? 0);
+  return Number.isSafeInteger(n) && n > 0 ? n : 0;
+};
 
 function readQuota(meta: Map<string, string>, charges: { day: string; used: number }[]): quota.Quota | null {
   const day = meta.get('quota.day');
@@ -345,6 +353,11 @@ export function asideCopies(text: string | null): string[] {
   return [text];
 }
 export const asideText = (copies: readonly string[]) => (copies.length === 1 ? copies[0] : JSON.stringify({ [ENVELOPE]: copies }));
+/** Damaged bytes may hold a NUL character, which SQLite on iOS would cut the text at (expo-sqlite binds text up to the
+ *  first NUL; rule 43db), and the adapter refuses (sqlite.native.ts). Such text is kept as one JSON string, which
+ *  writes a NUL as "\u0000": every byte survives. Text with no NUL is kept as it is. */
+export const NUL_SAFE = 'keepAndTossNulSafe';
+export const nulSafe = (text: string) => (text.includes(String.fromCharCode(0)) ? JSON.stringify({ [NUL_SAFE]: text }) : text);
 
 export type OldFiles = Partial<Record<string, string | null>>;
 export type Imported = {
@@ -362,8 +375,8 @@ export type Imported = {
    *  Tosses the database holds by then (Codex SQLite read 2, High 2). */
   note: string[] | 'all' | null;
 };
-/** A photo id in a hold note: a string that names a photo, never empty or blank, nor "ph://" with nothing after it. */
-const noteId = (x: unknown) => typeof x === 'string' && x.replace(/^ph:\/\//, '').trim().length > 0;
+/** A photo id in a hold note: one that could name a photo (model.validId; Codex SQLite read 3, High 3). */
+const noteId = validId;
 
 /** 1.1.0's files as one import, by the rules its own read followed (rule 43ev, round 5 of 2026-11-25): the main file
  *  when it is whole; a main file repaired around damaged entries, or the ".old" copy when the main file is missing,
@@ -469,7 +482,7 @@ export function importOld(f: OldFiles, now: Date, name: (id: string) => string =
       let damaged = false;
       for (const i of v) {
         const o = i as Item;
-        if (!(o && typeof o.id === 'string' && typeof o.time === 'number' && typeof o.video === 'boolean')) damaged = true;
+        if (!validItem(o)) damaged = true;
         else if (!have.has(o.id)) {
           out.frames.push(o);
           have.add(o.id);
@@ -562,7 +575,7 @@ async function writeImport(t: Sql, r: Imported, now: number, again = false): Pro
   if (again) return whole;
   if (r.deleted) await t.run("INSERT INTO tally (name, n) VALUES ('deleted', ?) ON CONFLICT (name) DO UPDATE SET n = excluded.n", [r.deleted]);
   if (r.quota) await writeQuota(t, r.quota);
-  if (r.aside !== null) await t.run("INSERT INTO meta (k, v) VALUES ('aside', ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v", [r.aside]);
+  if (r.aside !== null) await t.run("INSERT INTO meta (k, v) VALUES ('aside', ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v", [nulSafe(r.aside)]);
   if (r.notice) await t.run("INSERT INTO meta (k, v) VALUES ('import.notice', ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v", [r.notice]);
   return true;
 }
@@ -721,8 +734,16 @@ function webText(s: Snap): string {
     ...(s.frames.size ? { frames: [...s.frames.values()] } : {}),
     ...(s.quota ? { quota: s.quota } : {}),
     ...(s.pending.size ? { pending: [...s.pending] } : {}),
+    ...(s.starts ? { starts: s.starts } : {}),
   });
 }
+const webStarts = (raw: string) => {
+  try {
+    return count(String((JSON.parse(raw) as { starts?: unknown }).starts ?? 0));
+  } catch {
+    return 0;
+  }
+};
 function webRepo(): Repo {
   return {
     async load(now) {
@@ -750,6 +771,7 @@ function webRepo(): Repo {
           frames: new Map(r.frames.map(i => [i.id, i])),
           pending: new Set(),
           aside: r.aside !== null,
+          starts: webStarts(raw),
         };
         if (r.aside !== null) await disk.writeText(WEB_ASIDE, r.aside);
         if (notice || pending.length) await disk.writeText(WEB_FILE, webText(snap));
@@ -775,6 +797,7 @@ function webRepo(): Repo {
         frames: new Map(r.frames.map(i => [i.id, i])),
         pending: new Set(pending),
         aside: (await disk.readText(WEB_ASIDE)) !== null,
+        starts: webStarts(raw),
       };
     },
     async save(base, to) {
