@@ -7,9 +7,17 @@ import type { Param, Sql, SqlDb } from './sql';
 export const DB_NAME = 'keepandtoss.db';
 
 type Conn = Pick<SQLite.SQLiteDatabase, 'runAsync' | 'getAllAsync' | 'execAsync'>;
+/** expo-sqlite on iOS binds text only up to its first NUL character, so "ph://A<NUL>x" would be saved, and looked up,
+ *  as "ph://A": another photo (Codex SQLite read 3, High 2). Such text is refused here, loudly, never cut silently; the
+ *  layer above keeps NUL out of everything it writes (model.validId, db.nulSafe). */
+const NUL = String.fromCharCode(0);
+function bound(params: readonly Param[]): Param[] {
+  for (const p of params) if (typeof p === 'string' && p.includes(NUL)) throw new Error('text with a NUL character cannot be saved');
+  return params as Param[];
+}
 const wrap = (c: Conn): Sql => ({
-  run: async (sql, params = []) => (await c.runAsync(sql, params as Param[])).changes,
-  all: <T>(sql: string, params: readonly Param[] = []) => c.getAllAsync<T>(sql, params as Param[]),
+  run: async (sql, params = []) => (await c.runAsync(sql, bound(params))).changes,
+  all: async <T>(sql: string, params: readonly Param[] = []) => c.getAllAsync<T>(sql, bound(params)),
   exec: sql => c.execAsync(sql),
 });
 
