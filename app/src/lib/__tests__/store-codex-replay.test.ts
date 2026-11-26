@@ -2366,4 +2366,18 @@ describe('SQLite read 3 2026-11-26', () => {
     expect(st().marksNotice).toBe(null);
     expect(disk().meta['import.notice']).toBeUndefined();
   });
+
+  it('a damaged 1.1.0 file whose bytes hold a NUL character is still set aside and imported, not a stuck save (High 2)', async () => {
+    mockF.files['marks.json'] = `{"v":1,"kept":["A"],"tossed":["B${NUL}`;
+    mockF.files['marks.json.old'] = JSON.stringify({ v: 1, kept: ['A'], tossed: ['B'], deleted: 0 });
+    await boot();
+    expect(s.saveBlocked(st())).toBe(false);
+    expect(st().kept.has('A')).toBe(true);
+    expect(st().held.has('B')).toBe(true);
+    expect(disk().aside).toBe(true);
+    await restart();
+    expect(st().kept.has('A')).toBe(true);
+    await s.emptyBin();
+    expect(mockF.sent.flat()).toEqual([]);
+  });
 });
