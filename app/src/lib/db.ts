@@ -19,6 +19,9 @@ export type Snap = {
   frames: ReadonlyMap<string, Item>;
   pending: ReadonlySet<string>;
   aside: boolean;
+  /** Start overs committed so far. A read that finds it higher than the model knew has found a Start over (even one
+   *  that cleared no choice), so a Smart Clear set worked out before it is dropped (Codex SQLite read 3, High 1). */
+  starts: number;
 };
 export const EMPTY: Snap = {
   kept: new Set(),
@@ -29,6 +32,7 @@ export const EMPTY: Snap = {
   frames: new Map(),
   pending: new Set(),
   aside: false,
+  starts: 0,
 };
 export type Notice = 'unreadable' | 'repaired' | null;
 export type Loaded = { snap: Snap; notice: Notice };
@@ -97,6 +101,7 @@ export function merge(base: Snap, to: Snap, cur: Snap, now: Date): Snap {
     frames,
     pending,
     aside: to.aside !== base.aside ? to.aside : cur.aside,
+    starts: Math.max(to.starts, cur.starts),
   };
 }
 
