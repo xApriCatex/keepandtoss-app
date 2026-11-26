@@ -514,31 +514,52 @@ function fileCall<T>(f: () => Promise<T>): Promise<T> {
 }
 const anyOld = (f: OldFiles) => Object.values(f).some(v => v !== null && v !== undefined);
 
-/** Writes an import. `again`: the files changed after they were imported (nothing in this app writes them, so this is
- *  a guard): what they keep is kept, unless Photos is deleting it now, and a Toss new to the database comes in held. */
-async function writeImport(t: Sql, r: Imported, now: number, again = false) {
+/** Holds `id` if the database holds it as a Toss (a hold of anything else would be refused by the schema and roll the
+ *  whole import back, every launch: Codex SQLite read 2, Medium 1). */
+const holdToss = (t: Sql, id: string, why: string, now: number) =>
+  t.run("INSERT INTO hold (id, why, at) SELECT id, ?, ? FROM decision WHERE id = ? AND kind = 'toss' ON CONFLICT (id) DO NOTHING", [why, now, id]);
+
+/** Writes an import. `again`: the files changed after they were imported (nothing writes them once this version is
+ *  installed, so this is a guard): what they keep is kept, unless Photos is deleting it now, a Toss new to the
+ *  database comes in held, and the hold note holds the Tosses it names that the database holds now (all of them if it
+ *  is damaged). False when a Keep had to wait for Photos: the import is not counted as done with these files. */
+async function writeImport(t: Sql, r: Imported, now: number, again = false): Promise<boolean> {
   const [{ top }] = await t.all<{ top: number | null }>('SELECT MAX(ord) AS top FROM decision');
   let ord = (top ?? 0) + 1;
   const src = `import:${r.from}`;
   const kept = new Set(r.kept);
-  for (const id of r.kept)
-    await t.run(
+  let whole = true;
+  for (const id of r.kept) {
+    const n = await t.run(
       `INSERT INTO decision (id, kind, at, src, ord) VALUES (?, 'keep', ?, ?, ?) ON CONFLICT (id) DO UPDATE SET kind = 'keep', at = excluded.at, src = excluded.src
        WHERE decision.kind = 'toss' AND NOT EXISTS (SELECT 1 FROM pending p WHERE p.id = excluded.id)`,
       [id, now, src, ord++],
     );
+    if (n === 0 && again) {
+      const [d] = await t.all<{ kind: string }>('SELECT kind FROM decision WHERE id = ?', [id]);
+      if (d?.kind === 'toss') whole = false; // out with Photos now: tried again at a later launch
+    }
+  }
   for (const id of r.tossed) {
     if (kept.has(id)) continue;
     const n = await t.run("INSERT INTO decision (id, kind, at, src, ord) VALUES (?, 'toss', ?, ?, ?) ON CONFLICT (id) DO NOTHING", [id, now, src, ord++]);
-    if (r.held.has(id) || (again && n > 0)) await t.run('INSERT INTO hold (id, why, at) VALUES (?, ?, ?) ON CONFLICT (id) DO NOTHING', [id, src, now]);
+    if (r.held.has(id) || (again && n > 0)) await holdToss(t, id, src, now);
+  }
+  if (again && r.note !== null) {
+    const ids =
+      r.note === 'all'
+        ? (await t.all<{ id: string }>("SELECT id FROM decision WHERE kind = 'toss'")).map(x => x.id)
+        : r.note;
+    for (const id of ids) await holdToss(t, id, src, now);
   }
   for (const i of r.frames)
     await t.run('INSERT INTO frame (id, item) VALUES (?, ?) ON CONFLICT (id) DO NOTHING', [i.id, JSON.stringify(i)]);
-  if (again) return;
+  if (again) return whole;
   if (r.deleted) await t.run("INSERT INTO tally (name, n) VALUES ('deleted', ?) ON CONFLICT (name) DO UPDATE SET n = excluded.n", [r.deleted]);
   if (r.quota) await writeQuota(t, r.quota);
   if (r.aside !== null) await t.run("INSERT INTO meta (k, v) VALUES ('aside', ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v", [r.aside]);
   if (r.notice) await t.run("INSERT INTO meta (k, v) VALUES ('import.notice', ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v", [r.notice]);
+  return true;
 }
 
 /** Removes the 1.1.0 files once a later launch has found the import committed. Best effort: what fails is tried at
@@ -556,6 +577,8 @@ async function removeOld(): Promise<boolean> {
 }
 
 // ---- the phone: SQLite ----
+/** The `src` of a Start over's write (store.startOver). */
+export const START_OVER = 'start over';
 const metaOf = async (t: Sql, k: string) => (await t.all<{ v: string }>('SELECT v FROM meta WHERE k = ?', [k]))[0]?.v ?? null;
 
 function sqlRepo(open: () => Promise<SqlDb>, name: (id: string) => string): Repo {
@@ -565,6 +588,13 @@ function sqlRepo(open: () => Promise<SqlDb>, name: (id: string) => string): Repo
   // turn into holds at start-up: never one this run is deleting now, even if an abandoned read commits late (Codex
   // SQLite read 1).
   const run = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+  const settleUnanswered = async (t: Sql, now: number) => {
+    await t.run(
+      "INSERT INTO hold (id, why, at) SELECT p.id, 'unanswered delete', ? FROM pending p JOIN decision d ON d.id = p.id AND d.kind = 'toss' WHERE p.run <> ? ON CONFLICT (id) DO NOTHING",
+      [now, run],
+    );
+    await t.run('DELETE FROM pending WHERE run <> ?', [run]);
+  };
   return {
     async load(now) {
       try {
@@ -572,22 +602,33 @@ function sqlRepo(open: () => Promise<SqlDb>, name: (id: string) => string): Repo
         // Import state, read before the files so a launch after the import never reads them again.
         const [state, sum] = await d.tx(async t => {
           await migrate(t);
+          // Deletes a kill left unanswered (an earlier run's) are settled first, so an import below never has to wait
+          // on one (Codex SQLite read 2, Medium 2): Photos may or may not have deleted them. Each is held (never sent
+          // again until tossed again in the Bin) and unfrozen.
+          await settleUnanswered(t, now);
           return [await metaOf(t, 'import'), await metaOf(t, 'import.sum')] as const;
         });
         if (state === 'done') {
           // A later launch: the files go once they are the ones imported. Files that differ are imported again on top
-          // (their Keeps kept, their new Tosses held) and stay until a launch finds them unchanged.
+          // (their Keeps kept, their new Tosses held) and stay until a launch finds them unchanged. A fingerprint that
+          // is missing counts as a change.
           const fresh = await readOld().catch(() => null); // unreadable now: tried again at the next launch
           if (!fresh) {
             // nothing to do yet
           } else if (!anyOld(fresh)) await d.tx(t => t.run("UPDATE meta SET v = 'clean' WHERE k = 'import' AND v = 'done'"));
-          else if (sum !== null && oldChanged(fresh, sum))
+          else if (sum === null || oldChanged(fresh, sum))
             await d.tx(async t => {
-              if ((await metaOf(t, 'import')) !== 'done') return;
-              await writeImport(t, importOld(fresh, new Date(now), name), now, true);
-              await t.run("UPDATE meta SET v = ? WHERE k = 'import.sum'", [oldSum(fresh)]);
+              if ((await metaOf(t, 'import')) !== 'done') return; // a Start over or a cleanup landed since: never on top
+              if (await writeImport(t, importOld(fresh, new Date(now), name), now, true))
+                await t.run("INSERT INTO meta (k, v) VALUES ('import.sum', ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v", [oldSum(fresh)]);
             });
-          else if (await removeOld()) await d.tx(t => t.run("UPDATE meta SET v = 'clean' WHERE k = 'import' AND v = 'done'"));
+          // Unchanged: marked as being removed before the first removal, so files a removal left part way (or a
+          // side file's older copy standing in for one removed) are never read, nor imported, again (read 2, High 3).
+          else await d.tx(t => t.run("UPDATE meta SET v = 'removing' WHERE k = 'import' AND v = 'done'"));
+        }
+        if (state === 'done' || state === 'removing') {
+          const now_ = await d.tx(t => metaOf(t, 'import'));
+          if (now_ === 'removing' && (await removeOld())) await d.tx(t => t.run("UPDATE meta SET v = 'clean' WHERE k = 'import' AND v = 'removing'"));
         }
         // The files are read first, outside the transaction (a read may wait on iOS); the transaction checks again that
         // no import has landed, so two launches, or a kill and a relaunch, never import twice.
@@ -601,13 +642,7 @@ function sqlRepo(open: () => Promise<SqlDb>, name: (id: string) => string): Repo
             await t.run("INSERT INTO meta (k, v) VALUES ('import', ?)", [anyOld(old) ? 'done' : 'clean']);
             if (anyOld(old)) await t.run("INSERT INTO meta (k, v) VALUES ('import.sum', ?)", [oldSum(old)]);
           }
-          // Deletes a kill left unanswered (an earlier run's): Photos may or may not have deleted them. Each is held
-          // (never sent again until tossed again in the Bin) and unfrozen.
-          await t.run(
-            "INSERT INTO hold (id, why, at) SELECT p.id, 'unanswered delete', ? FROM pending p JOIN decision d ON d.id = p.id AND d.kind = 'toss' WHERE p.run <> ? ON CONFLICT (id) DO NOTHING",
-            [now, run],
-          );
-          await t.run('DELETE FROM pending WHERE run <> ?', [run]);
+          await settleUnanswered(t, now);
           // The import's notice stays until it is seen (a kill before it showed must not hide it).
           const notice = (await metaOf(t, 'import.notice')) as Notice;
           return { snap: await read(t), notice: notice === 'unreadable' || notice === 'repaired' ? notice : null };
@@ -627,6 +662,12 @@ function sqlRepo(open: () => Promise<SqlDb>, name: (id: string) => string): Repo
     async save(base, to, now, src, check) {
       const d = await conn();
       return d.tx(async t => {
+        if (src === START_OVER) {
+          // In the same commit: the 1.1.0 files are only removed from now on, never imported on top of the fresh start,
+          // and the import's notice goes with the choices (Codex SQLite read 2, High 3 and Medium 4).
+          await t.run("UPDATE meta SET v = 'removing' WHERE k = 'import' AND v = 'done'");
+          await t.run("DELETE FROM meta WHERE k = 'import.notice'");
+        }
         if (!check) {
           await apply(t, base, to, now, src);
           return to;

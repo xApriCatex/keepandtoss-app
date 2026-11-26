@@ -709,7 +709,7 @@ export function scanStart(): ScanFrom {
 /** Forgets every keep/toss mark, including the copy of a damaged save kept aside: "start over" must not leave old
  *  choices on the phone (blind-spot pilot, 2026-11-16). Deletes no photos. False: not saved, so nothing was forgotten. */
 export function startOver(): Promise<true | 'deleting' | false> {
-  return decided<true | 'deleting' | false>(C.startOver, false, 'start over').then(r => {
+  return decided<true | 'deleting' | false>(C.startOver, false, db.START_OVER).then(r => {
     if (r === true) void enqueue(() => repo.seen()).catch(() => {});
     return r;
   });
