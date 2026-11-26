@@ -22,7 +22,7 @@ export type Saved = {
   hidden: string[];
   quota: { day: string; used: number; past?: Record<string, number>; floor?: string } | null;
   aside: boolean;
-  /** The 1.1.0 import: null (none yet), 'done' (committed, old files kept), 'clean' (old files removed). */
+  /** The 1.1.0 import: null (none yet), 'done' (committed, old files kept), 'removing' (unchanged or reset: only removed from now on), 'clean' (old files removed). */
   import: string | null;
   meta: Record<string, string>;
 };

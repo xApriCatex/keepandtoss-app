@@ -2070,3 +2070,158 @@ describe('SQLite read 1 2026-11-25', () => {
     expect(mockF.sent.flat()).toEqual(['A']);
   });
 });
+
+describe('SQLite read 2 2026-11-26', () => {
+  /** The next COMMIT lands, then reports failure, and the read after it fails too. */
+  function commitThenFailRead() {
+    const c = sq();
+    const gate = c.gate;
+    const fail = c.failWhen;
+    let armed = true;
+    let readArmed = false;
+    c.gate = (n, sql) => {
+      if (armed && /^\s*COMMIT/i.test(sql)) {
+        armed = false;
+        c.failAfter = n;
+        readArmed = true;
+      }
+      return gate?.(n, sql);
+    };
+    c.failWhen = (n, sql) => {
+      if (readArmed && READ.test(sql)) {
+        readArmed = false;
+        return true;
+      }
+      return !!fail?.(n, sql);
+    };
+  }
+
+  it('a changed main beside a hold note naming a Toss already in the database holds it; so does the note alone (High 2)', async () => {
+    mockF.files['marks.json'] = JSON.stringify({ v: 1, kept: [], tossed: ['A', 'B'], deleted: 0 });
+    await boot();
+    mockF.files['marks.json'] = JSON.stringify({ v: 1, kept: [], tossed: ['B'], deleted: 0 });
+    mockF.files['marks.hold.json'] = '["A"]';
+    await restart();
+    expect(st().held.has('A')).toBe(true);
+    expect(await s.emptyBin()).toBe(1);
+    expect(mockF.sent.flat()).toEqual(['B']);
+
+    fresh = true;
+    mockF.sent = [];
+    mockF.files = { 'marks.json': JSON.stringify({ v: 1, kept: [], tossed: ['A', 'B'], deleted: 0 }) };
+    await boot();
+    delete mockF.files['marks.json'];
+    mockF.files['marks.hold.json'] = '["A"]';
+    await restart();
+    expect(st().held.has('A')).toBe(true);
+    await s.emptyBin();
+    expect(mockF.sent.flat()).not.toContain('A');
+  });
+
+  it('a cleanup left part way after Start over never imports the old files again, nor an older note in place of a removed one (High 3)', async () => {
+    mockF.files['marks.json'] = JSON.stringify({ v: 1, kept: ['A'], tossed: ['B', 'C'], deleted: 0 });
+    mockF.files['marks.hold.json'] = '["B"]';
+    mockF.files['marks.hold.json.old'] = '["C"]';
+    await boot();
+    expect(await s.startOver()).toBe(true);
+    expect(disk().import).toBe('removing');
+    await toss('A');
+    mockF.failWrites.add('remove:marks.json'); // the main file stays; the current note goes, its older copy stays
+    await restart();
+    expect(mockF.files['marks.json']).toBeDefined();
+    await restart();
+    expect(disk()).toMatchObject({ kept: [], tossed: ['A'], import: 'removing' });
+    mockF.failWrites.clear();
+    await restart();
+    expect(disk()).toMatchObject({ kept: [], tossed: ['A'], import: 'clean' });
+    expect(await s.emptyBin()).toBe(1);
+    expect(mockF.sent.flat()).toEqual(['A']);
+  });
+
+  it('Start over and a restart never bring the old choices back, even with the old files still there (High 3)', async () => {
+    mockF.files['marks.json'] = JSON.stringify({ v: 1, kept: ['A'], tossed: ['B'], deleted: 0 });
+    await boot();
+    mockF.failWrites.add('remove:marks.json');
+    expect(await s.startOver()).toBe(true);
+    await restart();
+    await restart();
+    expect(disk()).toMatchObject({ kept: [], tossed: [] });
+    expect(st().kept.has('A') || st().tossed.has('B') || s.binIds().length > 0).toBe(false);
+  });
+
+  it('Smart Clear whose Photos check lands while a Start over is saving adds nothing after the reset (High 4)', async () => {
+    await boot();
+    hold('check');
+    const set = s.commitSet([{ id: 'A', kind: 'toss' }], true);
+    await settle();
+    hold('write:db');
+    const reset = s.startOver();
+    await settle();
+    await land('check');
+    await land('write:db');
+    expect(await reset).toBe(true);
+    expect(await set).toMatchObject({ ids: [] });
+    expect(disk().tossed).toEqual([]);
+    expect(await s.emptyBin()).toBe(0);
+    expect(mockF.sent.flat()).toEqual([]);
+  });
+
+  it('the same with the reset committed but its answer and read back failing, then Try again (High 4)', async () => {
+    await boot();
+    await keep('B');
+    hold('check');
+    const set = s.commitSet([{ id: 'A', kind: 'toss' }], true);
+    await settle();
+    commitThenFailRead();
+    expect(await s.startOver()).toBe(false);
+    await s.retrySave();
+    await settle();
+    await land('check');
+    await set;
+    expect(disk()).toMatchObject({ kept: [], tossed: [] });
+    expect(await s.emptyBin()).toBe(0);
+    expect(mockF.sent.flat()).toEqual([]);
+  });
+
+  it('a hold note naming a photo rescued since the import does not lock the app; the rescue stands (Medium 1)', async () => {
+    mockF.files['marks.json'] = JSON.stringify({ v: 1, kept: [], tossed: ['A'], deleted: 0 });
+    await boot();
+    expect(await s.rescue('A')).toBe(true);
+    mockF.files['marks.hold.json'] = '["A"]';
+    await restart();
+    expect(s.saveBlocked(st())).toBe(false);
+    expect(st().kept.has('A')).toBe(true);
+    expect(await s.decide('B', 'toss', true)).toBeTruthy();
+    await restart();
+    expect(st().kept.has('A')).toBe(true);
+  });
+
+  it("a delete an earlier run left unanswered does not cost a Keep the changed files hold (Medium 2)", async () => {
+    mockF.files['marks.json'] = JSON.stringify({ v: 1, kept: [], tossed: ['A'], deleted: 0 });
+    await boot();
+    hold('deleteItems');
+    void s.emptyBin();
+    await settle();
+    expect(disk().pending).toEqual(['A']);
+    mockF.files['marks.json'] = JSON.stringify({ v: 1, kept: ['A'], tossed: [], deleted: 0 });
+    await restart();
+    expect(st().kept.has('A')).toBe(true);
+    await restart();
+    await restart();
+    expect(mockF.files['marks.json']).toBeUndefined();
+    expect(st().kept.has('A')).toBe(true);
+    expect(disk().kept).toEqual(['A']);
+  });
+
+  it("a Start over's notice clearing goes in its own commit: the import's warning never comes back after it (Medium 4)", async () => {
+    mockF.files['marks.json'] = '{"v":1,"kept":';
+    await boot();
+    expect(st().marksNotice).toBe('unreadable');
+    expect(await s.startOver()).toBe(true);
+    mockF.failWrites.add('db'); // a separate clearing write after it would fail now
+    await settle();
+    mockF.failWrites.clear();
+    await restart();
+    expect(st().marksNotice).toBe(null);
+  });
+});
