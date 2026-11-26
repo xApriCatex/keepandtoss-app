@@ -39,3 +39,19 @@ test('a claim returns only its own rows; a late load of this run never holds its
   expect([...next.snap.held].sort()).toEqual(['b', 'c']);
   expect([...next.snap.pending]).toEqual([]);
 });
+
+// Codex SQLite read 3, High 2: expo-sqlite on iOS binds text up to its first NUL, so "A<NUL>x" would be saved as "A"
+// (another photo). sql.js keeps the whole text, so the adapter's own refusal is what is tested here.
+test('the adapter refuses text with a NUL character instead of letting iOS cut it', async () => {
+  const g = globalThis as any;
+  g.__sqlite.restart();
+  g.__sqlite.wipe();
+  const d = await openDb!();
+  await d.exec('CREATE TABLE t (v TEXT)');
+  const nul = String.fromCharCode(0);
+  await expect(d.run('INSERT INTO t (v) VALUES (?)', [`A${nul}x`])).rejects.toThrow(/NUL/);
+  await expect(d.all('SELECT v FROM t WHERE v = ?', [`A${nul}x`])).rejects.toThrow(/NUL/);
+  await d.run('INSERT INTO t (v) VALUES (?)', ['A']);
+  expect(await d.all('SELECT v FROM t')).toEqual([{ v: 'A' }]);
+  await d.close();
+});
