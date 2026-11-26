@@ -2146,7 +2146,7 @@ describe('SQLite read 2 2026-11-26', () => {
     await restart();
     await restart();
     expect(disk()).toMatchObject({ kept: [], tossed: [] });
-    expect(st().kept.has('A') || st().tossed.has('B') || s.binIds().length > 0).toBe(false);
+    expect(st().kept.has('A') || st().tossedSet.has('B') || s.binIds().length > 0).toBe(false);
   });
 
   it('Smart Clear whose Photos check lands while a Start over is saving adds nothing after the reset (High 4)', async () => {
