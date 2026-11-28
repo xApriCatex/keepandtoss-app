@@ -17,7 +17,9 @@ from make_photos import save, scene
 def main():
     out = Path(sys.argv[1])
     out.mkdir(parents=True, exist_ok=True)
-    for i, (shift, where) in enumerate([(0, 500), (10, 560), (20, 620)]):
+    # The subject moves well across the frame, as in a real burst: frames a few pixels apart hash alike, so 1.1.0's
+    # Smart Clear filed them as likely copies (checked before bursts) and showed no Bursts pile (run 46108857868).
+    for i, (shift, where) in enumerate([(0, 300), (40, 540), (80, 780)]):
         im = scene(51, shift=shift, hue=0.08)
         d = ImageDraw.Draw(im)
         d.ellipse([where - 170, 400, where + 170, 1080], fill=(20, 20, 26), outline=(250, 250, 250), width=8)
