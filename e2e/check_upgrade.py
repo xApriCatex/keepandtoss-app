@@ -215,11 +215,11 @@ def selftest():
         after_case('good', True, {T, B1, B2, 'EEEE-5', 'FFFF-6'})
         after_case('a keep deleted', False, {K, T, B1, B2, 'EEEE-5', 'FFFF-6'})
         after_case('a toss not deleted', False, {T, B1, 'EEEE-5', 'FFFF-6'})
-        after_case('an extra photo deleted', False, {T, B1, B2, 'EEEE-5'} | {'FFFF-6'} - {'FFFF-6'})
+        after_case('Recently Deleted count off', False, {T, B1, B2, 'EEEE-5'})
     if fails:
         print('check_upgrade self-test FAILED:\n  ' + '\n  '.join(fails))
         return 1
-    print('check_upgrade self-test passed (14 cases)')
+    print('check_upgrade self-test passed (13 cases)')
     return 0
 
 
