@@ -59,6 +59,11 @@ python3 "$HERE/test_check_trash.py" || { echo "ROBOT RUN FAILED: check_trash.py 
 python3 "$HERE/check_same.py" --selftest || { echo "ROBOT RUN FAILED: check_same.py misjudges its samples"; exit 1; }
 python3 "$HERE/make_photos.py" "$OUT/photos" || exit 1
 xcrun simctl addmedia "$UDID" "$OUT"/photos/*.jpg || exit 1
+# Restart the phone once its photos are in, as the upgrade run does: twice the system Photos service on a phone that
+# took 20 photos while running stopped answering the app (run 46115542434: Smart Clear held at "Checked 0 of 20").
+xcrun simctl shutdown "$UDID" || true
+xcrun simctl boot "$UDID" 2>/dev/null || true
+xcrun simctl bootstatus "$UDID" -b | tail -1
 xcrun simctl install "$UDID" "$APP" || exit 1
 NAME="$(basename "$APP" .app)"
 
