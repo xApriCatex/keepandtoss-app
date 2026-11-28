@@ -12,7 +12,7 @@ on:
 jobs:
   robot:
     runs-on: xcode-27
-    timeout-minutes: 35  # paid Mac minutes: measured runs 5-21 min; a hung run stops here
+    timeout-minutes: 60  # build ~15 min + robot 18-28 min (measured 2026-11-28: 35 cut a passing Cratebox run off); a hung run stops here
     env:
       CI: "1"
     steps:
