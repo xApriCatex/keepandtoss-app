@@ -15,7 +15,7 @@ name: "Upgrade 1: make a 1.1.0 saved state"
     commands:
       - tapOn: "Show my photos"
 - extendedWaitUntil:
-    visible: "Smart Clear\..*"
+    visible: "Smart Clear\\..*"
     timeout: 120000
 - takeScreenshot: u1-01-home
 
@@ -73,7 +73,7 @@ name: "Upgrade 1: make a 1.1.0 saved state"
 # April: Keep one, Toss one, leave two.
 - launchApp
 - extendedWaitUntil:
-    visible: "Smart Clear\..*"
+    visible: "Smart Clear\\..*"
     timeout: 120000
 - scrollUntilVisible:
     element: "April 2025.*"
@@ -106,11 +106,11 @@ name: "Upgrade 1: make a 1.1.0 saved state"
 # The burst: Smart Clear's Bursts pile, its spare frames to the bin.
 - launchApp
 - extendedWaitUntil:
-    visible: "Smart Clear\..*"
+    visible: "Smart Clear\\..*"
     timeout: 120000
-- tapOn: "Smart Clear\..*"
+- tapOn: "Smart Clear\\..*"
 - extendedWaitUntil:
-    visible: "\d+ to look at"
+    visible: "\\d+ to look at"
     timeout: 300000
 - takeScreenshot: u1-03-piles
 - scrollUntilVisible:
@@ -154,6 +154,6 @@ name: "Upgrade 1: make a 1.1.0 saved state"
     timeout: 45000
 - assertVisible: "3 of 4"
 - copyTextFrom:
-    text: "\d+ of 100 free swipes left today"
+    text: "\\d+ of 100 free swipes left today"
 - evalScript: ${console.log('KT_FREE=' + maestro.copiedText.split(' ')[0])}
 - takeScreenshot: u1-06-april-before-upgrade
