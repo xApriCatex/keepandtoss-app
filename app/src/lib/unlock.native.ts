@@ -103,9 +103,12 @@ function remember(v: '1' | '0'): Promise<boolean> {
       // A backup that says the opposite must not outlive this answer; one that already says the same is kept (C3
       // round 3: a recheck confirming "bought" whose rewrite failed deleted the only good copy).
       // A copy that cannot be read is left alone (round 4): removing it could delete the only paid copy.
+      // The same goes for the ".old" copy a stopped swap left in its place, which the launch reads when the main file
+      // is not there (Medium 7 of the 1.1.1 read); removeText removes both.
       try {
+        const stale = (c: Saved | null) => !!c && c.v !== v && c.n <= stamp;
         const there = parseSaved(await readText(BACKUP));
-        if (there && there.v !== v && there.n <= stamp) await removeText(BACKUP);
+        if (stale(there) || (!there && stale(parseSaved(await readText(`${BACKUP}.old`))))) await removeText(BACKUP);
       } catch {}
       return false;
     }
@@ -169,26 +172,63 @@ function waiting() {
   if (state.status !== 'owned') set({ busy: false, error: WAITING });
 }
 
-/** Asks StoreKit whether this Apple account owns Unlimited. True/false, or null when StoreKit could not answer. */
+// Rule 43fc (copied from Cratebox's pro.native.ts): an App Store question that never answers counts as "no answer"
+// after this long, so Unlimited is never left on "checking" or a button on "busy"; its late answer is dropped (the next
+// check asks again). The purchase sheet and Restore's Apple ID sign-in have no limit: the person is answering Apple
+// there (a Restore that stays stuck is dropped by its own timer, RESTORE_MS).
+export const STORE_MS = 15_000;
+function soon<T, F>(p: Promise<T>, fallback: F, ms = STORE_MS): Promise<T | F> {
+  return new Promise<T | F>(res => {
+    const t = setTimeout(() => res(fallback), ms);
+    (t as { unref?: () => void }).unref?.();
+    p.then(
+      v => {
+        clearTimeout(t);
+        res(v);
+      },
+      () => {
+        clearTimeout(t);
+        res(fallback);
+      },
+    );
+  });
+}
+
+/** Asks StoreKit whether this Apple account owns Unlimited. True/false, or null when StoreKit could not answer (or not
+ *  in time, 43fc). */
 async function owns(): Promise<boolean | null> {
   if (!iap) return null;
   try {
-    const owned = await iap.getAvailablePurchases({ onlyIncludeActiveItemsIOS: true });
+    const owned = await soon(iap.getAvailablePurchases({ onlyIncludeActiveItemsIOS: true }), null);
+    if (!owned) return null;
     return owned.some(p => p.productId === SKU && p.purchaseState !== 'pending' && live(p));
   } catch {
     return null;
   }
 }
 
+// Rule 40z (as Cratebox): a check that got no answer (no signal, or none in time) is asked again in a minute while the
+// app stays open, so a buyer whose first check timed out is not left waiting for the next return to the app.
+let retryTimer: ReturnType<typeof setTimeout> | null = null;
+function retrySoon() {
+  if (retryTimer) return;
+  retryTimer = setTimeout(() => {
+    retryTimer = null;
+    void refresh();
+  }, 60_000);
+  (retryTimer as { unref?: () => void }).unref?.();
+}
 
 export async function refresh() {
   const n = ++checks;
   const seen = changes;
   if (!(await connect())) {
     if (state.status === 'checking') set({ status: 'free' });
+    if (iap) retrySoon();
     return;
   }
   const yes = await owns();
+  if (yes === null) retrySoon();
   // A purchase or restore since this check began, or a newer check that has already answered: this one is stale.
   if (seen !== changes || n < answered) return;
   if (yes !== null) answered = n;
@@ -243,6 +283,7 @@ function listen(kit: typeof IAP): boolean {
     void refresh();
     // H4: the price shown is the store's current one, refreshed on every return (also after a failed fetch).
     if (priceAsked) void loadPrice();
+    restoreBackOnScreen();
   });
   return true;
 }
@@ -254,7 +295,8 @@ function connect(): Promise<boolean> {
     const attempt = (async () => {
       try {
         // A store that refuses its listeners counts as no store (never a connection that stays broken for good).
-        return listen(kit) && (await kit.initConnection()) !== false;
+        // Rule 43fc: a connection that never answers counts as failed (and is tried again by the next tap or check).
+        return listen(kit) && (await soon(kit.initConnection(), false)) !== false;
       } catch {
         return false;
       }
@@ -273,7 +315,11 @@ let startedOnce = false;
 export async function startUnlock() {
   if (startedOnce) return;
   startedOnce = true;
-  const [key, file] = await Promise.all([readSaved(() => readSecret(CACHE_KEY)), readSaved(() => readText(BACKUP))]);
+  const [key, main] = await Promise.all([readSaved(() => readSecret(CACHE_KEY)), readSaved(() => readText(BACKUP))]);
+  // A backup save stopped part way (the app killed after the old copy was moved aside, before the new one took its
+  // place) leaves only "unlimited.txt.old": it is the backup then (Codex 1.1.1 read, Medium 7). Read only when the main
+  // file is not there, so an older copy never outranks the one that replaced it.
+  const file = main === null ? await readSaved(() => readText(`${BACKUP}.old`)) : main;
   // The newer copy counts (rule 43bq); StoreKit then confirms or takes it back.
   const k = parseSaved(key ?? null);
   const f = parseSaved(file ?? null);
@@ -307,7 +353,8 @@ async function fetchPrice(gen: number) {
   refetching = true;
   try {
     if (!(await connect()) || !iap) return failed();
-    const found = ((await iap.fetchProducts({ skus: [SKU], type: 'in-app' })) ?? []) as { id: string; displayPrice: string }[];
+    // Rule 43fc: a price lookup that never answers ends as failed (the retry), never "getting the price" for good.
+    const found = ((await soon(iap.fetchProducts({ skus: [SKU], type: 'in-app' }), null)) ?? []) as { id: string; displayPrice: string }[];
     const p = found.find(f => f.id === SKU);
     if (!p) return failed();
     if (mine()) set({ price: p.displayPrice, product: 'ready' });
@@ -350,13 +397,64 @@ export async function buy() {
 
 /** Restore: asks Apple to sync this account's purchases, then checks again. */
 let restoring: Promise<RestoreResult> | null = null;
-export function restore(): Promise<RestoreResult> {
-  // A second tap while the first is still asking Apple gets the same answer, never a false "none found".
-  if (!restoring) restoring = doRestore().finally(() => (restoring = null));
-  return restoring;
+// Copied from Cratebox's pro.native.ts (rules 43fc/43fd; Codex 1.1.1 read, Medium 3). Apple's sign-in sheet inside a
+// Restore has no time limit (the person is answering it). But a Restore still running this long with the app on screen
+// (counted from the tap, or from the app coming back to the front after the sheet) is stuck: the sync or the lookup
+// after the sign-in never answered. It is dropped at once, the buttons work again, and a new tap makes a fresh call.
+// Anything the dropped one answers later is ignored.
+export const RESTORE_MS = 60_000;
+let restoreRun = 0;
+let restoreClock = 0;
+let restoreTimer: ReturnType<typeof setTimeout> | null = null;
+let dropRestore: (() => void) | null = null;
+function armRestoreTimer() {
+  if (restoreTimer) clearTimeout(restoreTimer);
+  restoreClock = Date.now();
+  restoreTimer = setTimeout(giveUpStuckRestore, RESTORE_MS);
+  (restoreTimer as { unref?: () => void }).unref?.();
+}
+function restoreBackOnScreen() {
+  if (restoring) armRestoreTimer();
+}
+function giveUpStuckRestore() {
+  restoreTimer = null;
+  // Off screen (Apple's sheet is up, or the app is in the background): the next return to the front starts the clock again.
+  if (!restoring || AppState.currentState !== 'active' || Date.now() - restoreClock < RESTORE_MS) return;
+  restoreRun++;
+  restoring = null;
+  dropRestore?.();
+  dropRestore = null;
+  set({ busy: false });
+  retrySoon(); // the purchase is still asked about, so a paid user is not left locked
 }
 
-async function doRestore(): Promise<RestoreResult> {
+export function restore(): Promise<RestoreResult> {
+  // A second tap while the first is still asking Apple gets the same answer, never a false "none found".
+  if (restoring) return restoring;
+  const run = ++restoreRun;
+  const was = isUnlimited();
+  const dropped = new Promise<RestoreResult>(res => {
+    dropRestore = () => res(found(was));
+  });
+  const p = Promise.race([doRestore(() => run !== restoreRun, was), dropped]).finally(() => {
+    if (restoreRun !== run) return;
+    if (restoreTimer) clearTimeout(restoreTimer);
+    restoreTimer = null;
+    restoring = null;
+    dropRestore = null;
+  });
+  restoring = p;
+  armRestoreTimer();
+  return p;
+}
+
+/** No answer from Apple: "restored" only if Unlimited came on during this Restore (a purchase landed meanwhile).
+ *  Unlimited that was already on proves nothing about this Apple account, so it is "couldn't check". */
+function found(was: boolean): RestoreResult {
+  return isUnlimited() && !was ? 'restored' : 'failed';
+}
+
+async function doRestore(dropped: () => boolean, was: boolean): Promise<RestoreResult> {
   set({ busy: true, error: null });
   try {
     if (!(await connect()) || !iap) return 'failed';
@@ -366,15 +464,40 @@ async function doRestore(): Promise<RestoreResult> {
     } catch {
       synced = false;
     }
-    const yes = await owns();
+    if (dropped()) return 'failed'; // given up on while it waited: a newer Restore or check decides
+    // Rule 41b/43fd (Codex 1.1.1 read, Medium 4): the lookup is numbered like a check, so only the newest answer changes
+    // or saves access. One overtaken while it waited (a purchase, or a newer check that answered, such as a refund's
+    // "not owned") is asked again; only an answer nothing has overtaken counts.
+    let n = ++checks;
+    let seen = changes;
+    const stale = () => seen !== changes || n < answered;
+    let yes = await owns();
+    if (dropped()) return 'failed';
+    for (let i = 0; i < 2 && stale(); i++) {
+      n = ++checks;
+      seen = changes;
+      yes = await owns();
+      if (dropped()) return 'failed';
+    }
+    if (yes === null) retrySoon(); // no answer in time: asked again in a minute, so a paid user is not left locked
+    if (stale()) return found(was);
+    if (yes !== null) answered = n;
     if (yes) {
       void grant();
       return 'restored';
     }
-    // Only say "none found" when Apple actually answered.
-    return yes === false && synced ? 'none' : 'failed';
+    // Only say "none found" when Apple actually answered. The message and the access agree, as after a check: a
+    // refund's "not owned" locks again.
+    if (yes === false && synced) {
+      if (state.status === 'owned') {
+        set({ status: 'free' });
+        void remember('0');
+      }
+      return 'none';
+    }
+    return found(was);
   } finally {
-    set({ busy: false });
+    if (!dropped()) set({ busy: false });
   }
 }
 
