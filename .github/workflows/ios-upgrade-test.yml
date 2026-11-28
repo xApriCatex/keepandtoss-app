@@ -1,0 +1,133 @@
+# Upgrade run: the real Keep & Toss 1.1.0 (build 18, commit a944e03) makes Keeps, Tosses, a real deletion and burst
+# frames in the bin on a simulated iPhone, then the current code is installed over it with its data kept (as an App
+# Store update does) and must carry every choice, the deleted count and today's free count across, and delete
+# exactly the Tosses and no Keep (e2e/upgrade.sh). Run before any release that changes how the app saves.
+#   gh workflow run ios-upgrade-test.yml
+# Not a job of ios-testflight.yml: it compiles two apps, so on a cold cache it would push that gate past its time
+# limit. Both built apps are cached (the old one by its commit, the new one under the same key as the robot run).
+name: iOS upgrade run from 1.1.0 on a simulator
+
+on:
+  workflow_dispatch:
+
+env:
+  OLD_COMMIT: a944e03b256d68e7edfc556c7d391f5b4746b3e6  # 1.1.0 build 18, as live on the App Store
+
+jobs:
+  old-app:
+    runs-on: xcode-27
+    timeout-minutes: 40  # a simulator compile measured 10-20 min; a hung one stops here
+    env:
+      CI: "1"
+    outputs:
+      key: ${{ steps.built.outputs.cache-primary-key }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.OLD_COMMIT }}
+      - name: Which Xcode
+        id: xc
+        run: echo "v=$(xcodebuild -version | tr -c 'A-Za-z0-9.' '-')" >> "$GITHUB_OUTPUT"
+      - name: Built 1.1.0 from an earlier run
+        id: built
+        uses: actions/cache/restore@v4
+        with:
+          path: sim-app
+          key: simapp-old-${{ env.OLD_COMMIT }}-${{ steps.xc.outputs.v }}
+      - uses: actions/setup-node@v4
+        if: steps.built.outputs.cache-hit != 'true'
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - name: Build 1.1.0 for the simulator
+        if: steps.built.outputs.cache-hit != 'true'
+        run: bash ci/build-sim.sh
+      - name: Keep the built 1.1.0
+        if: steps.built.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: sim-app
+          key: ${{ steps.built.outputs.cache-primary-key }}
+
+  new-app:
+    runs-on: xcode-27
+    timeout-minutes: 40
+    env:
+      CI: "1"
+    outputs:
+      key: ${{ steps.built.outputs.cache-primary-key }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Which Xcode
+        id: xc
+        run: echo "v=$(xcodebuild -version | tr -c 'A-Za-z0-9.' '-')" >> "$GITHUB_OUTPUT"
+      # The same key as ios-simulator-test.yml: whichever runs first compiles, the other reuses it.
+      - name: Built app from an earlier run
+        id: built
+        uses: actions/cache/restore@v4
+        with:
+          path: sim-app
+          key: simapp-v2-${{ hashFiles('app/**', 'ci/build-sim.sh') }}-${{ steps.xc.outputs.v }}
+      - uses: actions/setup-node@v4
+        if: steps.built.outputs.cache-hit != 'true'
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - name: Build the app for the simulator
+        if: steps.built.outputs.cache-hit != 'true'
+        run: bash ci/build-sim.sh
+      - name: Keep the built app for later runs
+        if: steps.built.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: sim-app
+          key: ${{ steps.built.outputs.cache-primary-key }}
+
+  upgrade:
+    needs: [old-app, new-app]
+    runs-on: xcode-27
+    timeout-minutes: 35  # robot runs measured 5-21 min; a hung one stops here
+    steps:
+      - uses: actions/checkout@v4
+      - name: The built 1.1.0
+        uses: actions/cache/restore@v4
+        with:
+          path: sim-app
+          key: ${{ needs.old-app.outputs.key }}
+          fail-on-cache-miss: true
+      - run: mv sim-app sim-old
+      - name: The built new app
+        uses: actions/cache/restore@v4
+        with:
+          path: sim-app
+          key: ${{ needs.new-app.outputs.key }}
+          fail-on-cache-miss: true
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Robot and picture tools
+        run: |
+          set -euo pipefail
+          export MAESTRO_VERSION=2.12.1
+          curl -fsSL "https://get.maestro.mobile.dev" | bash > /dev/null
+          echo "$HOME/.maestro/bin" >> "$GITHUB_PATH"
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet pillow
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+      - name: Upgrade run
+        run: |
+          maestro --version
+          bash e2e/upgrade.sh "$(ls -d sim-old/*.app | head -1)" "$(ls -d sim-app/*.app | head -1)" e2e-up-out
+      - name: Keep the screenshots and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: upgrade-run
+          retention-days: 7
+          if-no-files-found: ignore
+          path: |
+            e2e-up-out
+            !e2e-up-out/photos
