@@ -1,15 +1,15 @@
-# Upgrade run, part 3, on the new build: the bin carried over from 1.1.0 (an April Toss and two burst frames) is
-# emptied for real. upgrade.sh then reads iOS's own photo database: exactly those three went, nothing kept did.
+# Upgrade run, part 3, on the new build: the bin carried over from 1.1.0 (an April Toss, and two burst frames when
+# part 1 made them: BIN in all) is emptied for real. upgrade.sh then reads iOS's own photo database: exactly those went, nothing kept did.
 appId: app.keepandtoss
-name: "Upgrade 3: empty the carried-over bin"
+name: "Upgrade 3 - empty the carried-over bin"
 ---
 - launchApp:
     permissions:
       photos: allow
 - extendedWaitUntil:
-    visible: "Bin, 3.*"
+    visible: "Bin, ${BIN}.*"
     timeout: 120000
-- tapOn: "Bin, 3.*"
+- tapOn: "Bin, ${BIN}.*"
 - extendedWaitUntil:
     visible:
       id: "photo-ok"
@@ -21,13 +21,13 @@ name: "Upgrade 3: empty the carried-over bin"
 - assertNotVisible:
     id: "photo-failed"
 - takeScreenshot: u3-01-bin-after-upgrade
-- tapOn: "Delete 3.*"
+- tapOn: "Delete ${BIN}.*"
 - extendedWaitUntil:
     visible: "Delete"
     timeout: 60000
 - tapOn: "Delete"
 - extendedWaitUntil:
-    visible: "3 photos moved to Recently Deleted"
+    visible: "${BIN} (photo|photos) moved to Recently Deleted"
     timeout: 30000
 - takeScreenshot: u3-02-deleted
 - tapOn: "Done"
@@ -41,6 +41,6 @@ name: "Upgrade 3: empty the carried-over bin"
     commands:
       - tapOn: "Not Now"
 - extendedWaitUntil:
-    visible: "5 items moved to Recently Deleted so far"
+    visible: "${TOTAL} items moved to Recently Deleted so far"
     timeout: 30000
 - takeScreenshot: u3-03-home

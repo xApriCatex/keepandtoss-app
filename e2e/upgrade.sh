@@ -129,14 +129,36 @@ crashes() {
 
 # ---- 1.1.0 makes its saved state ----
 xcrun simctl install "$UDID" "$OLD_APP" || fail "could not install 1.1.0"
-if ! flow u1-old-110; then
-  # What the old app and Photos held when it stopped: the burst rows now, and the app's own files (its scan notes).
+# What 1.1.0 and Photos hold: the burst rows, the app's own files, and what its Smart Clear scan saw of the burst.
+old_files() {
   echo "Burst rows now:"; q "$BURST_Q" | sed 's/^/  /'
+  local C
   C="$(xcrun simctl get_app_container "$UDID" "$BUNDLE" data 2>/dev/null)"
   [ -n "$C" ] && mkdir -p "$OUT/old-container" && cp -R "$C/Documents" "$C/Library" "$OUT/old-container/" 2>/dev/null
-  grep -rl -a "burst" "$OUT/old-container" 2>/dev/null | head -5
+  python3 - "$OUT/old-container" <<'PY' || true
+import json, os, sys
+for root, _, files in os.walk(sys.argv[1]):
+    for f in files:
+        if f != 'cache.json':
+            continue
+        try:
+            c = json.load(open(os.path.join(root, f)))
+        except Exception as e:
+            print('  scan cache unreadable: %s' % e); continue
+        rows = c.get('metas') or c.get('items') or c.get('meta') or []
+        if isinstance(rows, dict):
+            rows = list(rows.values())
+        b = [r for r in rows if isinstance(r, dict) and r.get('burst')]
+        print('  1.1.0 scan cache: %d photos, %d with a burst id: %s' % (len(rows), len(b), [(r.get('burst'), r.get('burstPick'), r.get('hidden')) for r in b][:6]))
+        if not rows:
+            print('  scan cache keys: %s' % list(c)[:12])
+PY
+}
+if ! flow u1-old-110; then
+  old_files
   fail "the 1.1.0 flow did not finish"
 fi
+old_files
 wait_trashed 2 "after 1.1.0 emptied March's bin" || fail "1.1.0's deletion"
 FREE="$(grep -rhoa 'KT_FREE=[0-9]*' "$OUT/u1-old-110" "$OUT/u1-old-110.console.txt" 2>/dev/null | tail -1 | cut -d= -f2)"
 [ -n "$FREE" ] || fail "could not read 1.1.0's free count off its screen (no KT_FREE= in the flow's log)"
@@ -148,12 +170,21 @@ cp -R "$(docs)/." "$OUT/old-docs/" || fail "could not copy 1.1.0's saved files"
 echo "1.1.0's saved files:"; ls -la "$OUT/old-docs" | sed 's/^/  /'
 for f in marks.json hidden.json; do echo "  $f: $(cat "$OUT/old-docs/$f" 2>/dev/null)"; done
 python3 "$HERE/check_same.py" dump "$DB" "$OUT/before-upgrade.json" --query "$SAME_Q" || fail "photo snapshot"
+# 3 in the bin with the burst's two frames, 1 when the simulator gave Smart Clear no Bursts pile.
+BIN="$(python3 -c "import json,sys; print(len(json.load(open(sys.argv[1]))['tossed']))" "$OUT/old-docs/marks.json")" || fail "marks.json"
+case "$BIN" in
+  3) export KT_BURST=1 ;;
+  1) export KT_BURST=0
+     echo "BURST PART NOT COVERED: 1.1.0's Smart Clear showed no Bursts pile on this simulator, so no burst frame was binned."
+     echo "  The rest of the upgrade is still checked; burst frames carry across only by the unit test (upgrade-v110)." ;;
+  *) fail "1.1.0 saved $BIN tosses; the old flow makes 3 (or 1 without a burst)" ;;
+esac
 
 # ---- the update: the new build over 1.1.0, its data kept ----
 xcrun simctl install "$UDID" "$NEW_APP" || fail "could not install the new build over 1.1.0"
 [ -f "$(docs)/marks.json" ] || fail "installing the new build removed 1.1.0's files: not an update-like install"
 FAILED=0
-flow u2-new-check -e FREE="$FREE" || FAILED=1
+flow u2-new-check -e FREE="$FREE" -e BIN="$BIN" || FAILED=1
 xcrun simctl terminate "$UDID" "$BUNDLE" 2>/dev/null || true
 sleep 2
 mkdir -p "$OUT/new-db"
@@ -168,7 +199,7 @@ fi
 [ $FAILED -eq 0 ] || fail "the new build did not carry 1.1.0's state across"
 
 # ---- the new build empties the carried-over bin ----
-flow u3-new-empty-bin || FAILED=1
+flow u3-new-empty-bin -e BIN="$BIN" -e TOTAL="$((2 + BIN))" || FAILED=1
 TOSSED_N="$(grep -c '^TOSSED ' "$OUT/tossed.txt")"
 wait_trashed $((2 + TOSSED_N)) "after the new build emptied the carried-over bin" || FAILED=1
 DROP=()

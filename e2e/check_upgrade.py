@@ -23,6 +23,8 @@ from pathlib import Path
 FREE_PER_DAY = 100
 # What upgrade/u1-old-110.yaml does: March emptied (2 deleted); April Toss 1; the burst's 2 spare frames binned.
 EXPECT_TOSSED = 3
+# upgrade.sh sets KT_BURST=0 when the simulator gave 1.1.0 no Bursts pile: then 1 Toss and no frames are expected.
+BURST = os.environ.get('KT_BURST', '1') != '0'
 EXPECT_DELETED = 2
 
 
@@ -91,14 +93,15 @@ def check_db(docs, kdb, pdb, free):
         bad.append("today's free count changed: 1.1.0 showed %s left (%s used), new has %s used on %s"
                    % (free, FREE_PER_DAY - int(free), charge[day], day))
     # The run really made what it claims to test, or a quiet flow could pass on an empty state.
-    if len(marks['tossed']) != EXPECT_TOSSED:
-        bad.append('1.1.0 saved %d tosses, the old flow makes %d' % (len(marks['tossed']), EXPECT_TOSSED))
+    want = EXPECT_TOSSED if BURST else 1
+    if len(marks['tossed']) != want:
+        bad.append('1.1.0 saved %d tosses, the old flow makes %d' % (len(marks['tossed']), want))
     if marks.get('deleted') != EXPECT_DELETED:
         bad.append('1.1.0 saved %s deleted, the old flow makes %d' % (marks.get('deleted'), EXPECT_DELETED))
     if not marks['kept']:
         bad.append('1.1.0 saved no keeps')
     spares = [i for i in marks['tossed'] if i in set(hidden)]
-    if len(spares) < 2:
+    if BURST and len(spares) < 2:
         bad.append('fewer than 2 binned photos are burst frames (%s): the burst part did not happen' % spares)
     for i in hidden:
         p = lib.get(uuid_of(i))
