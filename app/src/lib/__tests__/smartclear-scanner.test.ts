@@ -94,6 +94,16 @@ beforeAll(async () => {
   await store.init();
 });
 
+// Rule 43fj: a one-off fake a test queued but never used (a test that failed half-way) is dropped, so it can never
+// answer in the next test. The file's own default fakes stay.
+afterEach(() => {
+  for (const fn of [mockNative.scan, mockNative.load] as jest.Mock[]) {
+    const usual = fn.getMockImplementation();
+    fn.mockReset();
+    if (usual) fn.mockImplementation(usual);
+  }
+});
+
 it('drops malformed rows and pairs instead of crashing', async () => {
   const s = scanner.parseScored([
     null,

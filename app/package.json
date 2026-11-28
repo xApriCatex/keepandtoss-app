@@ -52,6 +52,7 @@
   "private": true,
   "jest": {
     "preset": "jest-expo",
+    "restoreMocks": true,
     "testPathIgnorePatterns": ["/node_modules/", "/__tests__/oracle/", "/__tests__/scan-jsx.ts$", "/__tests__/saved-db.ts$"],
     "modulePathIgnorePatterns": ["<rootDir>/.stryker-tmp/"]
   }

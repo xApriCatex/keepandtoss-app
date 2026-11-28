@@ -17,3 +17,17 @@ it('no test loads a screen lazily', () => {
   }
   expect(hits).toEqual([]);
 });
+
+// Rule 43fj: every replaced function goes back after each test, so one test's fake never makes another pass. Spies
+// are put back by Jest itself (restoreMocks in package.json); a file that queues one-off fakes on its own mocks drops
+// any left unused (an afterEach, or a beforeEach that resets those mocks).
+it('spies are restored after every test, and leftover one-off fakes are dropped', () => {
+  const pkg = JSON.parse(readFileSync(join(__dirname, '../../../package.json'), 'utf8'));
+  expect(pkg.jest.restoreMocks).toBe(true);
+  const hits: string[] = [];
+  for (const n of readdirSync(__dirname).filter(f => /\.test\.tsx?$/.test(f))) {
+    const src = readFileSync(join(__dirname, n), 'utf8');
+    if (/\.mock(Implementation|ReturnValue|ResolvedValue|RejectedValue)Once\(/.test(src) && !/afterEach\(|\.mockReset\(\)/.test(src)) hits.push(n);
+  }
+  expect(hits).toEqual([]);
+});

@@ -109,10 +109,11 @@ for F in $FLOWS; do
   if [ $CODE -ne 0 ]; then
     FAILED=1
     echo "FAILED: $F (exit $CODE)."
-    # The simulated phone shutting itself down mid-flow is the Mac's fault, not the app's (APP-CHECKLIST 43fl):
+    # The simulated phone (or the robot's driver on it) dying mid-flow is the Mac's fault, not the app's (APP-CHECKLIST 43fl):
     # exit 75 so the workflow may start once more from a wiped phone. Every other failure stays a failure.
-    if ! xcrun simctl list devices | grep "$UDID" | grep -q "(Booted)"; then
-      echo "SIMULATOR DIED during $F: the phone shut down under the robot, so this run proves nothing either way."
+    if ! xcrun simctl list devices | grep "$UDID" | grep -q "(Booted)" ||
+       grep -qs -e "DeviceUnreachableException" -e "Device became unreachable" "$OUT/$F/debug/maestro.log"; then
+      echo "SIMULATOR DIED during $F: the phone or the robot's driver on it stopped answering, so this run proves nothing either way."
       exit 75
     fi
     xcrun simctl io "$UDID" screenshot "$OUT/$F-at-failure.png" >/dev/null 2>&1 || true
