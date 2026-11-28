@@ -490,7 +490,7 @@ async function doRestore(dropped: () => boolean, was: boolean): Promise<RestoreR
     // refund's "not owned" locks again. It is also saved when a copy that could not be read may still say "bought"
     // (the re-read of the 1.1.1 fixes): showing Free is not enough, or that old copy brings Unlimited back offline.
     if (yes === false && synced) {
-      if (state.status === 'owned' || !savedFree) {
+      if (state.status === 'owned') {
         set({ status: 'free' });
         void remember('0').then(ok => {
           if (ok && n === answered) savedFree = true;
