@@ -153,6 +153,10 @@ final class SmartScanner {
 
   private let queue = DispatchQueue(label: "app.keepandtoss.smartclear", qos: .utility)
   private let lock = NSLock()
+  // Photos pictures in a row that got no answer in time; only the scan queue touches it. Three in a row means the
+  // Photos service has stopped answering, and the scan ends as "Couldn't finish" instead of waiting on every photo.
+  private var silent = 0
+  private let SILENT_LIMIT = 3
   // Guarded by lock.
   private var running = false
   private var cancelled = false
@@ -231,6 +235,7 @@ final class SmartScanner {
     let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
     guard status == .authorized || status == .limited else { return "noaccess" }
     if ProcessInfo.processInfo.thermalState == .critical { return "hot" }
+    silent = 0
 
     var report: [String: Any] = [
       "revision": REV,
@@ -270,6 +275,7 @@ final class SmartScanner {
         cached += 1
       } else {
         let obs = autoreleasepool { measure(m) }
+        if silent >= SILENT_LIMIT { saveCache(); return "failed" }
         if let o = obs, parity.count < 20 {
           if let p = parityPrev, let manual = manualDistance(p, o) {
             var vn: Float = 0
@@ -324,6 +330,7 @@ final class SmartScanner {
             e.faceDone = true
           }
         }
+        if silent >= SILENT_LIMIT { saveCache(); return "failed" }
         entries[m.id] = e
       }
       if Date().timeIntervalSince(lastSave) > SAVE_SECONDS {
@@ -472,7 +479,8 @@ final class SmartScanner {
   }
 
   private func thumbnail(_ a: PHAsset) -> (image: CGImage?, inCloud: Bool) {
-    let (out, inCloud) = photosPicture(a, side: THUMB, network: false, resize: .exact, limit: 15)
+    let (out, inCloud, late) = photosPicture(a, side: THUMB, network: false, resize: .exact, limit: 15)
+    silent = late ? silent + 1 : 0
     guard let img = out else { return (nil, inCloud) }
     // Upright, at most 360 px on the long side, at scale 1, so every photo is measured on the same grid.
     let pw = img.size.width * img.scale
@@ -1067,7 +1075,7 @@ private enum Library {
 /// asks without blocking Photos, waits on its own clock, and cancels the request when the time is up.
 /// Called only from background queues; the answer may come on any thread.
 private func photosPicture(_ a: PHAsset, side: CGFloat, network: Bool, resize: PHImageRequestOptionsResizeMode,
-                           limit: Double) -> (UIImage?, Bool) {
+                           limit: Double) -> (image: UIImage?, inCloud: Bool, late: Bool) {
   let o = PHImageRequestOptions()
   o.isSynchronous = false
   o.deliveryMode = .highQualityFormat
@@ -1095,12 +1103,13 @@ private func photosPicture(_ a: PHAsset, side: CGFloat, network: Bool, resize: P
     PHImageManager.default().cancelImageRequest(req)
     lock.lock()
     finished = true
+    let cloud = inCloud
     lock.unlock()
-    return (nil, false)
+    return (nil, cloud, true)
   }
   lock.lock()
   defer { lock.unlock() }
-  return (out, inCloud)
+  return (out, inCloud, false)
 }
 
 /// The app's picture loader cannot find a burst's other frames, so they are drawn here instead, into small files in
@@ -1159,7 +1168,7 @@ private final class FrameStore {
         return
       }
       // iCloud may need to send the photo first, so this one waits longer (a stuck one says "Try again").
-      let (out, _) = photosPicture(asset, side: CGFloat(side), network: true, resize: .fast, limit: 60)
+      let (out, _, _) = photosPicture(asset, side: CGFloat(side), network: true, resize: .fast, limit: 60)
       guard let img = out, let data = img.jpegData(compressionQuality: 0.85) else {
         done(nil)
         return
