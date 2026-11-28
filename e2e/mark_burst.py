@@ -15,9 +15,16 @@ NAMES = "select a.Z_PK from ZASSET a join ZADDITIONALASSETATTRIBUTES x on x.ZASS
 
 
 def update(con, burst):
-    con.execute("update ZASSET set ZAVALANCHEUUID = ? where Z_PK in (%s in ('kt-b1.jpg', 'kt-b2.jpg', 'kt-b3.jpg'))" % NAMES, (burst,))
+    asset = {r[1] for r in con.execute('pragma table_info(ZASSET)')}
+    extra = {r[1] for r in con.execute('pragma table_info(ZADDITIONALASSETATTRIBUTES)')}
+    # Avalanche kind 1 marks a burst member on recent iOS (community reports); without it PhotoKit saw no burst.
+    kind = ', ZAVALANCHEKIND = 1' if 'ZAVALANCHEKIND' in asset else ''
+    con.execute("update ZASSET set ZAVALANCHEUUID = ?%s where Z_PK in (%s in ('kt-b1.jpg', 'kt-b2.jpg', 'kt-b3.jpg'))" % (kind, NAMES), (burst,))
     con.execute("update ZASSET set ZAVALANCHEPICKTYPE = 52, ZVISIBILITYSTATE = 0 where Z_PK in (%s = 'kt-b1.jpg')" % NAMES)
     con.execute("update ZASSET set ZAVALANCHEPICKTYPE = 2, ZVISIBILITYSTATE = 2 where Z_PK in (%s in ('kt-b2.jpg', 'kt-b3.jpg'))" % NAMES)
+    if 'ZCLOUDAVALANCHEPICKTYPE' in extra:
+        for name, pick in (('kt-b1.jpg', 52), ('kt-b2.jpg', 2), ('kt-b3.jpg', 2)):
+            con.execute("update ZADDITIONALASSETATTRIBUTES set ZCLOUDAVALANCHEPICKTYPE = ? where lower(ZORIGINALFILENAME) = ?", (pick, name))
 
 
 def main():
@@ -39,12 +46,12 @@ def main():
             con.execute(sql)
         print('  %d triggers set aside and put back: %s' % (len(trig), ', '.join(n for n, _ in trig)))
     con.execute('commit')
-    rows = con.execute("select lower(x.ZORIGINALFILENAME), a.ZAVALANCHEUUID, a.ZAVALANCHEPICKTYPE, a.ZVISIBILITYSTATE "
+    rows = con.execute("select lower(x.ZORIGINALFILENAME), a.ZAVALANCHEUUID, a.ZAVALANCHEPICKTYPE, a.ZVISIBILITYSTATE, a.ZAVALANCHEKIND "
                        "from ZASSET a join ZADDITIONALASSETATTRIBUTES x on x.ZASSET = a.Z_PK "
                        "where lower(x.ZORIGINALFILENAME) like 'kt-b%' order by 1").fetchall()
     con.close()
     for r in rows:
-        print('  %s %s pick %s visibility %s' % r)
+        print('  %s %s pick %s visibility %s kind %s' % r)
     if len(rows) != 3 or any(r[1] != burst for r in rows):
         sys.exit('the three frames are not one burst')
 

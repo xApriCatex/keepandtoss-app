@@ -87,7 +87,7 @@ BURST_ID="$(uuidgen)"
 python3 "$HERE/mark_burst.py" "$DB" "$BURST_ID" || fail "could not mark the burst in the photo database"
 boot
 sleep 5
-BURST_Q="select lower(x.ZORIGINALFILENAME), a.ZAVALANCHEUUID, a.ZAVALANCHEPICKTYPE, a.ZVISIBILITYSTATE from ZASSET a join ZADDITIONALASSETATTRIBUTES x on x.ZASSET = a.Z_PK where lower(x.ZORIGINALFILENAME) like 'kt-b%' order by 1"
+BURST_Q="select lower(x.ZORIGINALFILENAME), a.ZAVALANCHEUUID, a.ZAVALANCHEPICKTYPE, a.ZVISIBILITYSTATE, a.ZAVALANCHEKIND from ZASSET a join ZADDITIONALASSETATTRIBUTES x on x.ZASSET = a.Z_PK where lower(x.ZORIGINALFILENAME) like 'kt-b%' order by 1"
 echo "Burst after the phone started again:"; q "$BURST_Q" | sed 's/^/  /'
 [ "$(q "select count(*) from ZASSET where ZAVALANCHEUUID = '$BURST_ID'")" = 3 ] || fail "iOS undid the burst on start-up"
 
@@ -129,7 +129,14 @@ crashes() {
 
 # ---- 1.1.0 makes its saved state ----
 xcrun simctl install "$UDID" "$OLD_APP" || fail "could not install 1.1.0"
-flow u1-old-110 || fail "the 1.1.0 flow did not finish"
+if ! flow u1-old-110; then
+  # What the old app and Photos held when it stopped: the burst rows now, and the app's own files (its scan notes).
+  echo "Burst rows now:"; q "$BURST_Q" | sed 's/^/  /'
+  C="$(xcrun simctl get_app_container "$UDID" "$BUNDLE" data 2>/dev/null)"
+  [ -n "$C" ] && mkdir -p "$OUT/old-container" && cp -R "$C/Documents" "$C/Library" "$OUT/old-container/" 2>/dev/null
+  grep -rl -a "burst" "$OUT/old-container" 2>/dev/null | head -5
+  fail "the 1.1.0 flow did not finish"
+fi
 wait_trashed 2 "after 1.1.0 emptied March's bin" || fail "1.1.0's deletion"
 FREE="$(grep -rhoa 'KT_FREE=[0-9]*' "$OUT/u1-old-110" "$OUT/u1-old-110.console.txt" 2>/dev/null | tail -1 | cut -d= -f2)"
 [ -n "$FREE" ] || fail "could not read 1.1.0's free count off its screen (no KT_FREE= in the flow's log)"
