@@ -472,21 +472,7 @@ final class SmartScanner {
   }
 
   private func thumbnail(_ a: PHAsset) -> (image: CGImage?, inCloud: Bool) {
-    let o = PHImageRequestOptions()
-    o.isSynchronous = true
-    o.deliveryMode = .highQualityFormat
-    o.isNetworkAccessAllowed = false
-    o.resizeMode = .exact
-    o.version = .current
-    var out: UIImage?
-    var inCloud = false
-    PHImageManager.default().requestImage(
-      for: a, targetSize: CGSize(width: THUMB, height: THUMB), contentMode: .aspectFit, options: o
-    ) { img, info in
-      if (info?[PHImageResultIsInCloudKey] as? Bool) == true { inCloud = true }
-      if let degraded = info?[PHImageResultIsDegradedKey] as? Bool, degraded { return }
-      out = img
-    }
+    let (out, inCloud) = photosPicture(a, side: THUMB, network: false, resize: .exact, limit: 15)
     guard let img = out else { return (nil, inCloud) }
     // Upright, at most 360 px on the long side, at scale 1, so every photo is measured on the same grid.
     let pw = img.size.width * img.scale
@@ -1076,6 +1062,47 @@ private enum Library {
 
 // ---- pictures of burst frames ----
 
+/// One picture from Photos, given up on after `limit` seconds. Photos' own synchronous request waits for ever when
+/// the Photos service stops answering, and the whole scan stood still on one photo (robot run 46123250037): this
+/// asks without blocking Photos, waits on its own clock, and cancels the request when the time is up.
+/// Called only from background queues; the answer may come on any thread.
+private func photosPicture(_ a: PHAsset, side: CGFloat, network: Bool, resize: PHImageRequestOptionsResizeMode,
+                           limit: Double) -> (UIImage?, Bool) {
+  let o = PHImageRequestOptions()
+  o.isSynchronous = false
+  o.deliveryMode = .highQualityFormat
+  o.isNetworkAccessAllowed = network
+  o.resizeMode = resize
+  o.version = .current
+  let lock = NSLock()
+  var out: UIImage?
+  var inCloud = false
+  var finished = false
+  let sem = DispatchSemaphore(value: 0)
+  let req = PHImageManager.default().requestImage(
+    for: a, targetSize: CGSize(width: side, height: side), contentMode: .aspectFit, options: o
+  ) { img, info in
+    lock.lock()
+    defer { lock.unlock() }
+    if finished { return }
+    if (info?[PHImageResultIsInCloudKey] as? Bool) == true { inCloud = true }
+    if let degraded = info?[PHImageResultIsDegradedKey] as? Bool, degraded { return }
+    out = img
+    finished = true
+    sem.signal()
+  }
+  if sem.wait(timeout: .now() + limit) == .timedOut {
+    PHImageManager.default().cancelImageRequest(req)
+    lock.lock()
+    finished = true
+    lock.unlock()
+    return (nil, false)
+  }
+  lock.lock()
+  defer { lock.unlock() }
+  return (out, inCloud)
+}
+
 /// The app's picture loader cannot find a burst's other frames, so they are drawn here instead, into small files in
 /// the cache folder (iOS may clear it; they are remade).
 private final class FrameStore {
@@ -1131,19 +1158,8 @@ private final class FrameStore {
         done(file.absoluteString)
         return
       }
-      let o = PHImageRequestOptions()
-      o.isSynchronous = true
-      o.deliveryMode = .highQualityFormat
-      o.isNetworkAccessAllowed = true
-      o.resizeMode = .fast
-      o.version = .current
-      var out: UIImage?
-      PHImageManager.default().requestImage(
-        for: asset, targetSize: CGSize(width: side, height: side), contentMode: .aspectFit, options: o
-      ) { img, info in
-        if let degraded = info?[PHImageResultIsDegradedKey] as? Bool, degraded { return }
-        out = img
-      }
+      // iCloud may need to send the photo first, so this one waits longer (a stuck one says "Try again").
+      let (out, _) = photosPicture(asset, side: CGFloat(side), network: true, resize: .fast, limit: 60)
       guard let img = out, let data = img.jpegData(compressionQuality: 0.85) else {
         done(nil)
         return
