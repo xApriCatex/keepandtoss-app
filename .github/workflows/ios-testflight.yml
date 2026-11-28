@@ -23,7 +23,7 @@ jobs:
     needs: robot
     # Same Xcode (27.1) as Expo's own image for SDK 58.
     runs-on: xcode-27
-    timeout-minutes: 75
+    timeout-minutes: 40  # paid Mac minutes: measured builds 9-15 min; a hung run stops here
     defaults:
       run:
         working-directory: app
