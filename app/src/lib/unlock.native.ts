@@ -487,11 +487,14 @@ async function doRestore(dropped: () => boolean, was: boolean): Promise<RestoreR
       return 'restored';
     }
     // Only say "none found" when Apple actually answered. The message and the access agree, as after a check: a
-    // refund's "not owned" locks again.
+    // refund's "not owned" locks again. It is also saved when a copy that could not be read may still say "bought"
+    // (the re-read of the 1.1.1 fixes): showing Free is not enough, or that old copy brings Unlimited back offline.
     if (yes === false && synced) {
-      if (state.status === 'owned') {
+      if (state.status === 'owned' || !savedFree) {
         set({ status: 'free' });
-        void remember('0');
+        void remember('0').then(ok => {
+          if (ok && n === answered) savedFree = true;
+        });
       }
       return 'none';
     }

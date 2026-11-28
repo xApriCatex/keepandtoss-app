@@ -196,3 +196,24 @@ it('M7: the .old copy never outranks a main backup that is there', async () => {
   await u.startUnlock();
   expect(u.isUnlimited()).toBe(false);
 });
+
+it('Re-read: a Restore that finds no purchase also saves "not owned" over a paid copy the keychain could not read at launch', async () => {
+  mockSecrets.unlimited = `1@${Date.now() - 1000}`; // the old paid record of a refunded purchase
+  mockStore.secretReadBroken = true;
+  mockKit.owned = 'throw'; // offline
+  const u = load();
+  await u.startUnlock();
+  expect(u.isUnlimited()).toBe(false);
+  // Back online; Restore before the minute's retry: Apple says none.
+  mockKit.owned = false;
+  const r = watch(u.restore());
+  await after(1);
+  expect(r).toMatchObject({ done: true, v: 'none' });
+  expect(mockSecrets.unlimited[0]).toBe('0');
+  // Opened again offline with the keychain readable: still free.
+  mockStore.secretReadBroken = false;
+  mockKit.owned = 'throw';
+  const again = load();
+  await again.startUnlock();
+  expect(again.isUnlimited()).toBe(false);
+});
