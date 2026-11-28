@@ -44,6 +44,8 @@ echo "Simulator: $UDID"
 # The robot's keyboard types exactly what it is told: spell check and autocorrect acted on made-up words typed into
 # text already there (Replay, runs 16-19). Set before the phone starts (APP-CHECKLIST 43au).
 xcrun simctl shutdown "$UDID" 2>/dev/null || true
+# A second try after the simulator itself died starts from a wiped phone, so flow 01 again meets a first run.
+if [ "${E2E_ERASE:-0}" = 1 ]; then xcrun simctl erase "$UDID" && echo "Simulator wiped for the second try"; fi
 PREFS="$HOME/Library/Developer/CoreSimulator/Devices/$UDID/data/Library/Preferences/com.apple.Preferences"
 for K in KeyboardAutocorrection KeyboardCheckSpelling KeyboardPrediction KeyboardShowPredictionBar KeyboardInlinePredictions; do
   defaults write "$PREFS" "$K" -bool NO
@@ -107,6 +109,12 @@ for F in $FLOWS; do
   if [ $CODE -ne 0 ]; then
     FAILED=1
     echo "FAILED: $F (exit $CODE)."
+    # The simulated phone shutting itself down mid-flow is the Mac's fault, not the app's (APP-CHECKLIST 43fl):
+    # exit 75 so the workflow may start once more from a wiped phone. Every other failure stays a failure.
+    if ! xcrun simctl list devices | grep "$UDID" | grep -q "(Booted)"; then
+      echo "SIMULATOR DIED during $F: the phone shut down under the robot, so this run proves nothing either way."
+      exit 75
+    fi
     xcrun simctl io "$UDID" screenshot "$OUT/$F-at-failure.png" >/dev/null 2>&1 || true
     # Where the app's own code stood when the flow gave up (a stalled scan shows here as the line it waits on).
     python3 "$HERE/failure_report.py" "$OUT/$F" "$UDID" || true

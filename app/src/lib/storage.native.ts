@@ -10,7 +10,8 @@ import * as SecureStore from 'expo-secure-store';
  *  Bin). The caller reads the copy by its own name, and treats it as older. */
 export async function readText(name: string): Promise<string | null> {
   const f = new File(Paths.document, name);
-  if (f.exists) return await f.text();
+  // Timed (rule 43fc): a read the phone never answers counts as "could not read", never as "nothing saved".
+  if (f.exists) return await limit(f.text(), READ_MS, `${name}: no answer`);
   // "Not there" can also mean "there but out of reach just now" (the re-read 6 of 2026-11-25: iOS's existence check
   // answers no for a file it cannot get at). The folder's own list settles it: a file it names, or a list that cannot
   // be read, is never taken for "nothing saved", which the next save would write over in full.
@@ -150,15 +151,58 @@ export async function readSecret(key: string): Promise<string | null> {
   let last: unknown = null;
   for (let i = 0; i < 3; i++) {
     try {
-      return await SecureStore.getItemAsync(key);
+      // Rule 43fc: each try has its own time limit. One that ran out is not tried again (the keychain answers in
+      // turn, so a second try would only queue behind the first) and throws: "could not read", never "nothing".
+      return await limit(SecureStore.getItemAsync(key), SECRET_MS, `${key}: the keychain did not answer`);
     } catch (e) {
       last = e;
+      if (e instanceof NoAnswer) break;
     }
   }
   throw last;
 }
 
-/** Throws when the keychain refuses (C3, M1): the caller must know the value was not kept, so it can try again. */
-export async function writeSecret(key: string, value: string): Promise<void> {
-  await SecureStore.setItemAsync(key, value);
+/** Throws when the keychain refuses (C3, M1): the caller must know the value was not kept, so it can try again.
+ *  Rule 43fc: the caller is answered within SECRET_MS. A write that ran out is reported as not kept, and a newer
+ *  write of the same key is only sent once the older one has really finished, so a late older value can never land
+ *  over a newer one. */
+const secretTurns = new Map<string, Promise<unknown>>();
+export function writeSecret(key: string, value: string): Promise<void> {
+  const prev = secretTurns.get(key) ?? Promise.resolve();
+  const native = prev.then(() => SecureStore.setItemAsync(key, value));
+  const tail = native.catch(() => {});
+  secretTurns.set(key, tail);
+  void tail.then(() => {
+    if (secretTurns.get(key) === tail) secretTurns.delete(key);
+  });
+  return limit(native, SECRET_MS, `${key}: the keychain did not answer`);
+}
+
+const READ_MS = 8000;
+const SECRET_MS = 8000;
+class NoAnswer extends Error {}
+/** The promise's answer if it comes within ms; otherwise a NoAnswer error, and its late answer is dropped. */
+function limit<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
+  return new Promise<T>((res, rej) => {
+    let done = false;
+    const t = setTimeout(() => {
+      done = true;
+      rej(new NoAnswer(what));
+    }, ms);
+    (t as { unref?: () => void }).unref?.();
+    p.then(
+      v => {
+        if (done) return;
+        done = true;
+        clearTimeout(t);
+        res(v);
+      },
+      e => {
+        if (done) return;
+        done = true;
+        clearTimeout(t);
+        rej(e);
+      },
+    );
+  });
 }

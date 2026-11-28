@@ -70,7 +70,15 @@ jobs:
           maestro --version
           cat sim-app/BUILT-FROM.txt
           APP=$(ls -d sim-app/*.app | head -1)
-          bash e2e/run.sh "$APP" e2e-out
+          # One second try, only when run.sh says the simulator itself died (exit 75); the first try's files are kept.
+          set +e; bash e2e/run.sh "$APP" e2e-out; CODE=$?; set -e
+          if [ $CODE -eq 75 ]; then
+            echo "::warning::The simulator died during the robot run; trying once more on a wiped phone"
+            mv e2e-out e2e-out-simulator-died
+            E2E_ERASE=1 bash e2e/run.sh "$APP" e2e-out
+          else
+            exit $CODE
+          fi
 
       - name: Keep the screenshots and logs
         if: always()
@@ -81,5 +89,7 @@ jobs:
           if-no-files-found: ignore
           path: |
             e2e-out
+            e2e-out-simulator-died
             !e2e-out/photos
+            !e2e-out-simulator-died/photos
             ${{ runner.temp }}/xcodebuild-sim.log
