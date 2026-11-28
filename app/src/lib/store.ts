@@ -40,17 +40,20 @@ const binnable = (l: lib.Live | undefined) => !!l && !l.fav && !l.away && !l.pic
 
 // ---- calls to Photos and the keychain are timed (round 4 of 2026-11-25) ----
 /** One that has not answered in this long is abandoned: it counts as failed and its late answer is ignored. The
- *  database's writes are not timed: a transaction that has not answered may still commit, so the queue waits for it
- *  (the save warning shows after STALL_MS meanwhile). Its read is (LOAD_MS, readDb). */
+ *  database's reads are timed too (LOAD_MS, readDb). Its writes are timed only at start-up (SAVE_MS, write): later, a
+ *  transaction that has not answered may still commit, so the queue waits for it (the save warning shows after
+ *  STALL_MS meanwhile). */
 const IO_MS = 10_000;
 const CHECK_MS = 15_000;
 const LIST_MS = 60_000;
+/** What a call that ran out of time rejects with. */
+const LATE = new Error('timed out');
 function io<T>(p: Promise<T>, ms = IO_MS): Promise<T> {
   return new Promise<T>((res, rej) => {
     let done = false;
     const t = setTimeout(() => {
       done = true;
-      rej(new Error('timed out'));
+      rej(LATE);
     }, ms);
     (t as { unref?: () => void }).unref?.();
     p.then(
@@ -100,6 +103,10 @@ let stalled = false;
 const STALL_MS = 3000;
 /** How long a read of the database waits before it counts as failed (see readDb). */
 const LOAD_MS = 15_000;
+/** How long a write at start-up waits before the queue moves on without it (rule 43fc; see write). */
+const SAVE_MS = 15_000;
+/** A write that ran past SAVE_MS and has not answered yet. */
+let hung: Promise<unknown> | null = null;
 
 type Job = () => void | Promise<void>;
 const jobs: Job[] = [];
@@ -178,13 +185,35 @@ async function timed<T>(f: () => Promise<T>): Promise<T> {
 /** Writes what the model now holds, in one transaction. True when it committed. */
 async function write(want: db.Snap, src: string): Promise<boolean> {
   if (!saved) return false;
+  // One still out after SAVE_MS: a new transaction would only wait behind it, so the change stays owed until it answers.
+  if (hung) {
+    writeFailed = true;
+    return false;
+  }
   const base = saved;
   const check = unsure;
   let got: db.Snap;
+  const p = repo.save(base, want, Date.now(), src, check);
+  // Timed only before the app has opened: once it is open, a write that hangs is waited for with the save warning on
+  // (a commit is never given up on half-way, re-read 5 M6), but until then it would hold the splash screen up.
+  const limited = !model.s.ready;
   try {
-    got = await timed(() => repo.save(base, want, Date.now(), src, check));
-  } catch {
+    got = await timed(() => (limited ? io(p, SAVE_MS) : p));
+  } catch (e) {
     writeFailed = true;
+    // Not answered in time (Codex 1.1.1 read, H2: a stalled save kept the first launch on its splash screen): the
+    // queue moves on, the save warning shows with Try again. It may still commit, so it counts as unsure, and the
+    // next write reads what the database holds and merges. Once it answers, what is owed is written.
+    if (e === LATE) {
+      unsure = true;
+      hung = p;
+      const done = () => {
+        hung = null;
+        void flush();
+      };
+      p.then(done, done);
+      return false;
+    }
     if (!(await readBack(base, want))) return false;
     got = want;
   }
@@ -202,7 +231,7 @@ async function write(want: db.Snap, src: string): Promise<boolean> {
 async function readBack(base: db.Snap, want: db.Snap): Promise<boolean> {
   let now: db.Snap;
   try {
-    now = await timed(() => repo.read());
+    now = await timed(() => io(repo.read(), LOAD_MS));
   } catch {
     unsure = true;
     return false;
@@ -414,7 +443,26 @@ async function readDb(): Promise<void> {
   }
   saved = r.snap;
   unsure = false;
+  unanswered = r.unanswered ?? [];
   apply(C.loaded(model, r.snap, r.notice, listId, new Date()));
+}
+/** See db.Loaded: asked about once per launch, after start-up. */
+let unanswered: readonly string[] = [];
+/** Deletes an earlier run handed to Photos and never heard back about (Codex 1.1.1 read, M6): the photos Photos no longer
+ *  has, with full access before and after, are counted as deleted and their Tosses go (model.healUnanswered). Any
+ *  failure leaves them held, and the next launch asks again. */
+async function healUnanswered() {
+  const ids = unanswered.filter(id => model.s.held.has(id));
+  unanswered = [];
+  if (!ids.length || !lib.check || model.s.access !== 'all') return;
+  try {
+    if ((await io(lib.checkAccess(), CHECK_MS)) !== 'all') return;
+    const live = await check(ids, false);
+    if (!live || (await io(lib.checkAccess(), CHECK_MS)) !== 'all') return;
+    await dispatch(m => C.healUnanswered(m, ids, live), 'photos');
+  } catch {
+    // left held; asked again at the next launch
+  }
 }
 
 let started = false;
@@ -446,6 +494,7 @@ export async function init() {
   await dispatch(m => C.accessAtStart(m, n, access));
   if (C.isLive(model.s.access)) await reload();
   await dispatch(C.ready);
+  void healUnanswered();
 }
 
 // ---- the date: re-checked at midnight while open, and on every return to the app ----
@@ -537,14 +586,20 @@ export function freeLeft(now = new Date()) {
  *  otherwise the day the decision was charged to (null when it cost nothing), which Undo needs so it only gives back
  *  today's swipes. */
 export function decide(id: string, kind: 'keep' | 'toss', unlimited: boolean): Promise<false | C.Decided> {
-  return decided(m => C.decide(m, id, kind, unlimited, new Date()), false, kind);
+  return decided(m => C.decide(m, id, kind, unlimited, new Date()), false, kind).then(r => {
+    if (r !== false) keeping.delete(id);
+    return r;
+  });
 }
 
 /** Undo: the photo goes back into the pile. A free swipe is given back only if it was taken from today's allowance.
  *  Given the recorded choice, undo takes back only that choice: a newer one (a rescue from the bin) stays, unrefunded.
  *  False also when the Undo could not be saved (the choice stays, on screen and in the database). */
 export function unmark(id: string, charged: string | null, kind?: SetEntry['kind'], v?: number | null): Promise<boolean | 'deleting'> {
-  return decided(m => C.unmark(m, id, charged, kind, new Date(), v), false, 'undo');
+  return decided(m => C.unmark(m, id, charged, kind, new Date(), v), false, 'undo').then(r => {
+    if (r === true) keeping.delete(id);
+    return r;
+  });
 }
 
 /** Smart Clear: marks a whole set in one step. Only photos not yet marked are marked and charged (one each);
@@ -561,7 +616,10 @@ export function decideMany(entries: readonly SetEntry[], unlimited: boolean, res
         : C.decideMany(m, entries, unlimited, new Date()),
     false as const,
     'smart',
-  );
+  ).then(r => {
+    if (r && 'ids' in r) for (const id of r.ids) keeping.delete(id);
+    return r;
+  });
 }
 
 /** Of these photos, the ones Smart Clear must not offer for the bin as Photos has them right now: made a favourite,
@@ -619,8 +677,16 @@ export function unmarkMany(commit: SetCommit): Promise<true | 'deleting' | false
 
 /** From the bin: keep it after all. 'deleting': refused, Photos is deleting it now. False: not saved (it stays a Toss). */
 export function rescue(id: string): Promise<boolean | 'deleting'> {
-  return decided(m => C.rescue(m, id), false, 'rescue');
+  keeping.add(id);
+  return decided(m => C.rescue(m, id), false, 'rescue').then(r => {
+    if (r === true) keeping.delete(id);
+    return r;
+  });
 }
+/** Photos the person kept from the Bin whose Keep is waiting to be saved or could not be saved (Codex 1.1.1 read, H1):
+ *  Delete never sends one, even though it is still a Toss. A Keep that saved, a later choice about the photo, or Start
+ *  over clears it; otherwise it lasts until the app is closed (nothing is lost: it stays in the Bin, undeleted). */
+const keeping = new Set<string>();
 
 /** What a screen says when a change is refused because Photos is deleting those photos right now. */
 export const DELETING_MESSAGE = 'Photos is deleting these right now. Try again once it has finished.';
@@ -654,7 +720,7 @@ export async function emptyBin(shown?: readonly string[]): Promise<number | 'can
       apply(C.deleteEnd(model));
       return null;
     }
-    const list = C.deleteList(model, ids);
+    const list = C.deleteList(model, ids).filter(id => !keeping.has(id));
     if (!list.length || !writable()) {
       apply(C.deleteSend(model, []));
       return [];
@@ -710,7 +776,10 @@ export function scanStart(): ScanFrom {
  *  choices on the phone (blind-spot pilot, 2026-11-16). Deletes no photos. False: not saved, so nothing was forgotten. */
 export function startOver(): Promise<true | 'deleting' | false> {
   return decided<true | 'deleting' | false>(C.startOver, false, db.START_OVER).then(r => {
-    if (r === true) void enqueue(() => repo.seen()).catch(() => {});
+    if (r === true) {
+      keeping.clear();
+      void enqueue(() => repo.seen()).catch(() => {});
+    }
     return r;
   });
 }

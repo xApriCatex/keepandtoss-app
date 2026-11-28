@@ -129,8 +129,9 @@ it('a damaged main file falls back to the copy a save left aside; its Tosses are
   // (rule 43ev): it is shown in the Bin but held, never deleted until tossed again, and saved as held.
   expect(s.getState().tossed).toContain('c');
   expect(s.getState().held.has('c')).toBe(true);
-  // Today counts as used up: the copy's count may be behind.
-  expect(must()).toMatchObject({ kept: ['a', 'b'], tossed: ['c'], held: ['c'], deleted: 4, quota: { used: 100 } });
+  // The copy carries no count (1.1.0 kept it in the keychain alone): the keychain's word stands (Codex 1.1.1 M5).
+  expect(must()).toMatchObject({ kept: ['a', 'b'], tossed: ['c'], held: ['c'], deleted: 4 });
+  expect(s.freeLeft()).toBe(100);
   expect(aside()).toEqual(['{"v":1,"kept":["a"']);
   expect(s.getState().marksNotice).toBe('repaired');
   expect(s.getState().marksLocked).toBe(false);

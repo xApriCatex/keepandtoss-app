@@ -140,7 +140,8 @@ it('a cut-off main file beside 1.1.0 backup copy: the copy comes across, its Tos
   expect(st.marksNotice).toBe('repaired');
   expect([...st.kept].sort()).toEqual(KEPT);
   expect([...st.held].sort()).toEqual([FRAME1, id(4)].sort());
-  expect(store.freeLeft()).toBe(0); // the copy's count may be behind: today counts as used up, never as more free
+  // 1.1.0 kept the daily count in the keychain alone, untouched by the file's damage: its count stands (Codex 1.1.1 M5).
+  expect(store.freeLeft()).toBe(quota.FREE_PER_DAY - 7);
   const r = await store.emptyBin();
   expect(r).toBe(0);
   expect(mockDeleted).toEqual([]);

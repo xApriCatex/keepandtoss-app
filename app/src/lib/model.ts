@@ -928,3 +928,26 @@ export function deleteDone(m: Model, ids: readonly string[], r: lib.DeleteResult
   if (back.length) bp.back = new Map([...b.back, ...back.map(id => [id, s.hidden.get(id) as Item] as const)].slice(-BACK_MAX));
   return { m: put(m, p, bp, gone), out: gone.size, fx: ['reload'] };
 }
+/** After a launch (Codex 1.1.1 read, M6): of the Tosses an earlier run handed to Photos and never heard back about
+ *  (held since), the ones Photos no longer has, asked with full access before and after, were deleted by that request.
+ *  They leave and are counted, as deleteDone would have done, so one restored from Recently Deleted later comes back as
+ *  a new photo to sort, never as a held Toss. One Photos still has stays held. Nothing while a delete is out. */
+export function healUnanswered(m: Model, ids: readonly string[], live: ReadonlyMap<string, unknown>): Step<number> {
+  const { s, b } = m;
+  if (b.sending.size || s.access !== 'all') return { m, out: 0 };
+  const gone = new Set(ids.filter(id => s.tossedSet.has(id) && s.held.has(id) && !live.has(id)));
+  if (!gone.size) return { m, out: 0 };
+  const p: Patch = {
+    deleted: s.deleted + gone.size,
+    tossed: s.tossed.filter(id => !gone.has(id)),
+    held: new Set([...s.held].filter(id => !gone.has(id))),
+  };
+  const bp: Partial<Book> = { gone: new Set([...b.gone, ...gone]) };
+  const frames = [...gone].filter(id => s.hidden.has(id));
+  if (frames.length) {
+    p.hidden = new Map([...s.hidden].filter(([id]) => !gone.has(id)));
+    bp.pulled = new Map([...b.pulled, ...frames.map(id => [id, b.v + 1] as const)]);
+    bp.back = new Map([...b.back, ...frames.map(id => [id, s.hidden.get(id) as Item] as const)].slice(-BACK_MAX));
+  }
+  return { m: put(m, p, bp, gone), out: gone.size };
+}

@@ -7,7 +7,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { countOf, deletedLabel, formatDate, formatDuration, type Item } from '@/lib/sessions';
 import { askIfDue, noteEmptied } from '@/lib/review';
-import { DELETING_MESSAGE, emptyBin, rescue, tossAgain, useStore } from '@/lib/store';
+import { DELETING_MESSAGE, emptyBin, getState, rescue, tossAgain, UNSAVED_MESSAGE, useStore } from '@/lib/store';
 import { Button } from '@/ui/Button';
 import { useAnnounce } from '@/ui/announce';
 import { LookPhoto } from '@/ui/LookPhoto';
@@ -163,9 +163,12 @@ export default function Bin() {
         onKeep={() => {
           if (look) {
             haptic.decide();
-            // Shown once saved; one that could not be saved stays in the Bin, and the save warning says so.
-            void rescue(look).then(r => {
+            // Shown once saved; one that could not be saved stays in the Bin, is not deleted by Delete, and the person is
+            // told (Codex 1.1.1 read, H1).
+            const id = look;
+            void rescue(id).then(r => {
               if (r === 'deleting') Alert.alert('Not yet', DELETING_MESSAGE);
+              else if (r === false && getState().tossedSet.has(id)) Alert.alert('Not done', UNSAVED_MESSAGE);
             });
           }
           setLook(null);

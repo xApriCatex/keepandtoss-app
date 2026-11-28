@@ -1703,7 +1703,8 @@ describe('round 5 2026-11-25: the older copy and the last gate (each failed on 8
     expect(st().kept.has('B')).toBe(true); // the older copy's Keeps stand
     expect(s.binIds()).toEqual(['A']); // shown, held
     expect(st().held.has('A')).toBe(true);
-    expect(s.freeLeft(new Date(T0))).toBe(0); // its count may be behind: today is used up
+    // The copy carries no count (1.1.0 kept it in the keychain alone), so none of its own is in doubt (Codex 1.1.1 M5).
+    expect(s.freeLeft(new Date(T0))).toBe(100);
   });
 
   it('a newer main file always wins over the older copy beside it (a guard: this one passed before too)', async () => {

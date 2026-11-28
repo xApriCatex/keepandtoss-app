@@ -35,7 +35,9 @@ export const EMPTY: Snap = {
   starts: 0,
 };
 export type Notice = 'unreadable' | 'repaired' | null;
-export type Loaded = { snap: Snap; notice: Notice };
+/** `unanswered`: the held Tosses whose delete was handed to Photos by an earlier run that was killed before it heard
+ *  back (Photos may have deleted them). The store asks Photos about them once it can (store.healUnanswered). */
+export type Loaded = { snap: Snap; notice: Notice; unanswered?: readonly string[] };
 
 export interface Repo {
   /** Opens the database (creating or upgrading it), imports the 1.1.0 files the first time, turns deletes left
@@ -464,7 +466,9 @@ export function importOld(f: OldFiles, now: Date, name: (id: string) => string =
     out.deleted = found.marks.deleted;
     out.frames = found.frames ?? [];
     // Anything damaged, repaired or from the older copy: today counts as used up (a repair is no fresh allowance).
-    const doubt = out.from !== 'main' || out.notice !== null || !!found.quotaDamaged;
+    // Only a count the file itself carried is in doubt: 1.1.0 kept the count in the keychain alone, and that copy is
+    // undamaged by a file repair, so a file with no count leaves the keychain's word to stand (Codex 1.1.1 read, M5).
+    const doubt = (out.from !== 'main' || out.notice !== null || !!found.quotaDamaged) && (found.quota !== undefined || !!found.quotaDamaged);
     out.quota = doubt ? quota.atLeast(found.quota ?? null, usedUp, now) : (found.quota ?? null);
   } else if (out.notice !== null) out.quota = usedUp;
   // The burst frame index: frames saved with the marks win (the newer write); a damaged index adds none of its own,
@@ -663,7 +667,14 @@ function sqlRepo(open: () => Promise<SqlDb>, name: (id: string) => string): Repo
           await settleUnanswered(t, now);
           // The import's notice stays until it is seen (a kill before it showed must not hide it).
           const notice = (await metaOf(t, 'import.notice')) as Notice;
-          return { snap: await read(t), notice: notice === 'unreadable' || notice === 'repaired' ? notice : null };
+          const unanswered = await t.all<{ id: string }>(
+            "SELECT h.id FROM hold h JOIN decision d ON d.id = h.id AND d.kind = 'toss' WHERE h.why = 'unanswered delete'",
+          );
+          return {
+            snap: await read(t),
+            notice: notice === 'unreadable' || notice === 'repaired' ? notice : null,
+            unanswered: unanswered.map(r => r.id),
+          };
         });
       } catch (e) {
         // The next load opens it afresh (the phone may be unlocked by then).
