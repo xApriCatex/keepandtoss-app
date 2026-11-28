@@ -113,7 +113,7 @@ flow() {  # flow <name> [maestro -e args...]
   echo "==== $F ===="
   maestro --device "$UDID" test "$@" "$HERE/upgrade/$F.yaml" \
     --test-output-dir="$OUT/$F" --debug-output="$OUT/$F/debug" --flatten-debug-output \
-    --format=JUNIT --output="$OUT/$F.xml"
+    --format=JUNIT --output="$OUT/$F.xml" 2>&1 | tee "$OUT/$F.console.txt"
   local CODE=$?
   if [ $CODE -ne 0 ]; then
     echo "FAILED: $F (exit $CODE)."
@@ -134,7 +134,7 @@ crashes() {
 xcrun simctl install "$UDID" "$OLD_APP" || fail "could not install 1.1.0"
 flow u1-old-110 || fail "the 1.1.0 flow did not finish"
 wait_trashed 2 "after 1.1.0 emptied March's bin" || fail "1.1.0's deletion"
-FREE="$(grep -rhoa 'KT_FREE=[0-9]*' "$OUT/u1-old-110" 2>/dev/null | tail -1 | cut -d= -f2)"
+FREE="$(grep -rhoa 'KT_FREE=[0-9]*' "$OUT/u1-old-110" "$OUT/u1-old-110.console.txt" 2>/dev/null | tail -1 | cut -d= -f2)"
 [ -n "$FREE" ] || fail "could not read 1.1.0's free count off its screen (no KT_FREE= in the flow's log)"
 echo "1.1.0 shows $FREE of 100 free swipes left today"
 xcrun simctl terminate "$UDID" "$BUNDLE" 2>/dev/null || true
