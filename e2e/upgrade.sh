@@ -71,9 +71,11 @@ xcrun simctl addmedia "$UDID" "$OUT"/photos/*.jpg || exit 1
 DB="$HOME/Library/Developer/CoreSimulator/Devices/$UDID/data/Media/PhotoData/Photos.sqlite"
 q() { sqlite3 -readonly "$DB" "$1" 2>/dev/null; }
 N=""
-for _ in $(seq 1 30); do N="$(q 'select count(*) from ZASSET')"; [ "${N:-0}" -ge 19 ] && break; sleep 2; done
-[ "${N:-0}" -eq 19 ] || fail "the photo library holds '${N:-unreadable}' photos, needed 19"
-echo "Photo library: $N photos"
+# The simulator ships a few sample photos of its own; only the test photos are counted.
+KT_Q="select count(*) from ZASSET a join ZADDITIONALASSETATTRIBUTES x on x.ZASSET = a.Z_PK where lower(x.ZORIGINALFILENAME) like 'kt-%'"
+for _ in $(seq 1 30); do N="$(q "$KT_Q")"; [ "${N:-0}" -ge 19 ] && break; sleep 2; done
+[ "${N:-0}" -eq 19 ] || fail "the photo library holds '${N:-unreadable}' test photos, needed 19"
+echo "Photo library: $N test photos, $(q 'select count(*) from ZASSET') in all"
 
 # A simulator has no camera to shoot a burst, so the three frames are made one in the photo database itself, with
 # the phone off: kt-b1 the burst's own photo (key + default pick), kt-b2 and kt-b3 its spare frames.
