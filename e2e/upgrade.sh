@@ -83,13 +83,8 @@ xcrun simctl shutdown "$UDID" || true
 sleep 3
 echo "Burst columns in this iOS's photo database:"
 sqlite3 "$DB" "pragma table_info(ZASSET)" | awk -F'|' 'toupper($2) ~ /AVALANCHE|BURST|VISIB/ {print "  " $2 " " $3}'
-FRAMES="select a.Z_PK from ZASSET a join ZADDITIONALASSETATTRIBUTES x on x.ZASSET = a.Z_PK where lower(x.ZORIGINALFILENAME)"
 BURST_ID="$(uuidgen)"
-sqlite3 "$DB" "
-update ZASSET set ZAVALANCHEUUID = '$BURST_ID' where Z_PK in ($FRAMES in ('kt-b1.jpg', 'kt-b2.jpg', 'kt-b3.jpg'));
-update ZASSET set ZAVALANCHEPICKTYPE = 52, ZVISIBILITYSTATE = 0 where Z_PK in ($FRAMES = 'kt-b1.jpg');
-update ZASSET set ZAVALANCHEPICKTYPE = 2, ZVISIBILITYSTATE = 2 where Z_PK in ($FRAMES in ('kt-b2.jpg', 'kt-b3.jpg'));
-" || fail "could not mark the burst in the photo database"
+python3 "$HERE/mark_burst.py" "$DB" "$BURST_ID" || fail "could not mark the burst in the photo database"
 boot
 sleep 5
 BURST_Q="select lower(x.ZORIGINALFILENAME), a.ZAVALANCHEUUID, a.ZAVALANCHEPICKTYPE, a.ZVISIBILITYSTATE from ZASSET a join ZADDITIONALASSETATTRIBUTES x on x.ZASSET = a.Z_PK where lower(x.ZORIGINALFILENAME) like 'kt-b%' order by 1"
