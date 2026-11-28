@@ -1,0 +1,159 @@
+# Upgrade run, part 1, on Keep & Toss 1.1.0 (build 18, commit a944e03): the saved state a real person leaves behind.
+# March: Keep 1, Toss 2, and the bin emptied for real (2 deleted). April: Keep 1, Toss 1, two left unsorted.
+# August's burst: its two spare frames binned in Smart Clear (they wait in the bin, never deleted here).
+# Then the bin holds 3, home says 2 deleted, and the day's free count is read off the April card for part 2.
+appId: app.keepandtoss
+name: "Upgrade 1: make a 1.1.0 saved state"
+---
+- launchApp:
+    clearState: true
+    permissions:
+      photos: allow
+- runFlow:
+    when:
+      visible: "Show my photos"
+    commands:
+      - tapOn: "Show my photos"
+- extendedWaitUntil:
+    visible: "Smart Clear\..*"
+    timeout: 120000
+- takeScreenshot: u1-01-home
+
+# March: Keep, Toss, Toss, then empty the bin.
+- scrollUntilVisible:
+    element: "March 2025.*"
+    direction: DOWN
+    timeout: 30000
+- tapOn: "March 2025.*"
+- extendedWaitUntil:
+    visible:
+      id: "card-ok"
+    timeout: 45000
+- assertVisible: "1 of 3"
+- tapOn:
+    id: "btn-keep"
+- extendedWaitUntil:
+    visible:
+      id: "card-ok"
+    timeout: 30000
+- tapOn:
+    id: "btn-toss"
+- extendedWaitUntil:
+    visible:
+      id: "card-ok"
+    timeout: 30000
+- tapOn:
+    id: "btn-toss"
+- assertVisible: "All sorted"
+- tapOn: "Review bin"
+- extendedWaitUntil:
+    visible:
+      id: "photo-ok"
+    timeout: 30000
+- extendedWaitUntil:
+    notVisible:
+      id: "photo-wait"
+    timeout: 30000
+- tapOn: "Delete 2.*"
+- extendedWaitUntil:
+    visible: "Delete"
+    timeout: 60000
+- tapOn: "Delete"
+- extendedWaitUntil:
+    visible: "2 photos moved to Recently Deleted"
+    timeout: 30000
+- takeScreenshot: u1-02-deleted
+- tapOn: "Done"
+# Give the save a moment before the app is closed (a person does not quit within a second either).
+- extendedWaitUntil:
+    visible: "never shown, a pause"
+    timeout: 3000
+    optional: true
+
+# April: Keep one, Toss one, leave two.
+- launchApp
+- extendedWaitUntil:
+    visible: "Smart Clear\..*"
+    timeout: 120000
+- scrollUntilVisible:
+    element: "April 2025.*"
+    direction: DOWN
+    timeout: 30000
+- tapOn: "April 2025.*"
+- extendedWaitUntil:
+    visible:
+      id: "card-ok"
+    timeout: 45000
+- assertVisible: "1 of 4"
+- tapOn:
+    id: "btn-keep"
+- extendedWaitUntil:
+    visible:
+      id: "card-ok"
+    timeout: 30000
+- tapOn:
+    id: "btn-toss"
+- extendedWaitUntil:
+    visible:
+      id: "card-ok"
+    timeout: 30000
+- assertVisible: "3 of 4"
+- extendedWaitUntil:
+    visible: "never shown, a pause"
+    timeout: 3000
+    optional: true
+
+# The burst: Smart Clear's Bursts pile, its spare frames to the bin.
+- launchApp
+- extendedWaitUntil:
+    visible: "Smart Clear\..*"
+    timeout: 120000
+- tapOn: "Smart Clear\..*"
+- extendedWaitUntil:
+    visible: "\d+ to look at"
+    timeout: 300000
+- takeScreenshot: u1-03-piles
+- scrollUntilVisible:
+    element: "Bursts, .*"
+    direction: DOWN
+    timeout: 30000
+- tapOn: "Bursts, .*"
+- extendedWaitUntil:
+    visible:
+      id: "photo-ok"
+    timeout: 30000
+- extendedWaitUntil:
+    notVisible:
+      id: "photo-wait"
+    timeout: 30000
+- takeScreenshot: u1-04-burst
+- tapOn: "Bin 2, keep 1"
+- extendedWaitUntil:
+    visible: "Bursts: all done"
+    timeout: 15000
+- extendedWaitUntil:
+    visible: "never shown, a pause"
+    timeout: 3000
+    optional: true
+
+# What 1.1.0 shows now, after a restart: these are what part 2 must find unchanged.
+- launchApp
+- extendedWaitUntil:
+    visible: "Bin, 3.*"
+    timeout: 120000
+- assertVisible: "2 items moved to Recently Deleted so far"
+- takeScreenshot: u1-05-home-before-upgrade
+- scrollUntilVisible:
+    element: "April 2025.*"
+    direction: DOWN
+    timeout: 30000
+- tapOn: "April 2025.*"
+- extendedWaitUntil:
+    visible:
+      id: "card-ok"
+    timeout: 45000
+- assertVisible: "3 of 4"
+- copyTextFrom:
+    text: "\d+ of 100 free swipes left today"
+- evalScript: ${console.log('KT_FREE=' + maestro.copiedText.split(' ')[0])}
+- takeScreenshot: u1-06-april-before-upgrade

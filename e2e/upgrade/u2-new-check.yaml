@@ -1,0 +1,26 @@
+# Upgrade run, part 2, on the new build installed over 1.1.0 (nothing cleared): the first launch must show
+# everything part 1 left: the bin of 3 (two of them burst frames), 2 deleted, April at 3 of 4, and the same free
+# count for today (FREE, read off 1.1.0's own card by upgrade.sh). Looks only; changes nothing.
+appId: app.keepandtoss
+name: "Upgrade 2: the new build shows the 1.1.0 state"
+---
+- launchApp:
+    permissions:
+      photos: allow
+- extendedWaitUntil:
+    visible: "Bin, 3.*"
+    timeout: 120000
+- assertVisible: "2 items moved to Recently Deleted so far"
+- takeScreenshot: u2-01-home-after-upgrade
+- scrollUntilVisible:
+    element: "April 2025.*"
+    direction: DOWN
+    timeout: 30000
+- tapOn: "April 2025.*"
+- extendedWaitUntil:
+    visible:
+      id: "card-ok"
+    timeout: 45000
+- assertVisible: "3 of 4"
+- assertVisible: "${FREE} of 100 free swipes left today"
+- takeScreenshot: u2-02-april-after-upgrade
