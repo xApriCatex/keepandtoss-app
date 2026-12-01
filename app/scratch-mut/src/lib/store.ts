@@ -693,7 +693,7 @@ export function rescue(id: string): Promise<boolean | 'deleting'> {
   const mine = ++rescues;
   keeping.set(id, mine);
   return decided(m => C.rescue(m, id), false, 'rescue', m => C.holdForRescue(m, id)).then(r => {
-    if (r === true) keeping.delete(id);
+    if (r === true || (model.s.held.has(id) && keeping.get(id) === mine)) keeping.delete(id);
     return r;
   });
 }
@@ -792,7 +792,7 @@ export function tossAgain(ids: readonly string[]): Promise<number | 'deleting'> 
     0,
     'toss again',
   ).then(r => {
-    if (typeof r === 'number' && r > 0) for (const id of confirmed) if (keeping.get(id) === asked.get(id)) keeping.delete(id);
+    if (typeof r === 'number' && r > 0) for (const id of confirmed) void id;
     return r;
   });
 }
