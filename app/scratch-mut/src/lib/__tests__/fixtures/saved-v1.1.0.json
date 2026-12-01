@@ -1,0 +1,14 @@
+{
+  "note": "Saved by Keep & Toss 1.1.0's own code (commit a944e03, build 18) after: keep 2, toss 2, empty the bin, two burst frames found, toss 1, keep 1, toss one burst frame, list view, last month 2026-10, one emptied batch, 'Sorted' row shown. quota.day is replaced with today by the test.",
+  "files": {
+    "marks.json": "{\"v\":1,\"kept\":[\"ph://ID0-AAAA/L0/001\",\"ph://ID1-AAAA/L0/001\",\"ph://ID5-AAAA/L0/001\"],\"tossed\":[\"ph://ID4-AAAA/L0/001\",\"ph://FRAME1-BBBB/L0/001\"],\"deleted\":2}",
+    "hidden.json": "[{\"id\":\"ph://FRAME1-BBBB/L0/001\",\"time\":1792450800000,\"video\":false,\"duration\":null,\"screenshot\":false},{\"id\":\"ph://FRAME2-BBBB/L0/001\",\"time\":1792450800000,\"video\":false,\"duration\":null,\"screenshot\":false}]",
+    "view": "list",
+    "last": "2026-10",
+    "batches": "1",
+    "showSorted": "1"
+  },
+  "secrets": {
+    "quota": "{\"day\":\"2026-11-25\",\"used\":7}"
+  }
+}

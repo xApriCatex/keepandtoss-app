@@ -1957,6 +1957,50 @@ describe('SQLite read 1 2026-11-25', () => {
     expect(mockF.sent.flat()).toEqual(['B']);
   });
 
+  it('a rescue hold that landed while reported as failed does not block an explicit Toss again (1.1.2)', async () => {
+    mockF.files['marks.json'] = MAIN1;
+    await boot();
+    commitThenFail(true); // the hold's own commit, and the read after it
+    expect(await s.rescue('A')).toBe(false);
+    await toss('B'); // reads the database back: A is held
+    expect(st().held.has('A')).toBe(true);
+    expect(await s.tossAgain(['A'])).toBe(1);
+    expect(await s.emptyBin()).toBe(2);
+    expect(mockF.sent.flat().sort()).toEqual(['A', 'B']);
+  });
+
+  // Keep tapped again while a Toss again is being saved, and that Keep's hold cannot be saved: still never sent.
+  it.each(['the hold landed unseen', 'the hold is known'])('a Keep queued behind a Toss again stays guarded: %s (1.1.2)', async how => {
+    mockF.files['marks.json'] = MAIN1;
+    await boot();
+    const unseen = how === 'the hold landed unseen';
+    const c = sq();
+    if (unseen) commitThenFail(true);
+    else c.failWhen = (_n, sql) => keepWrite.test(sql);
+    const first = s.rescue('A');
+    if (unseen) {
+      expect(await first).toBe(false);
+      await toss('B'); // reads the database back: A is held
+      expect(st().held.has('A')).toBe(true);
+      c.failWhen = null;
+    }
+    const again = s.tossAgain(['A']);
+    const second = s.rescue('A');
+    // From the moment the hold has been taken off, no hold can be saved.
+    let off = false;
+    const prev = c.failWhen;
+    c.failWhen = (n, sql) => {
+      if (/^\s*DELETE FROM hold/i.test(sql)) off = true;
+      return (off && /^\s*INSERT INTO hold/i.test(sql)) || !!prev?.(n, sql);
+    };
+    expect(await first).toBe(false);
+    expect(await again).toBe(1);
+    expect(await second).toBe(false);
+    expect(st().held.has('A')).toBe(false);
+    await s.emptyBin();
+    expect(mockF.sent.flat()).not.toContain('A');
+  });
+
   it('the same, with Empty Bin straight after: the rescued photo is not sent (High 1)', async () => {
     mockF.files['marks.json'] = MAIN1;
     await boot();

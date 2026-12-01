@@ -1,0 +1,12 @@
+{
+  "note": "Saved by Keep & Toss 1.0.1's own code (commit d09eb2d) after: keep 2, toss 2, empty the bin, toss 1, keep 1, list view, last month 2026-10, one emptied batch. quota.day is replaced with today by the test.",
+  "files": {
+    "marks.json": "{\"v\":1,\"kept\":[\"ph://ID0-AAAA/L0/001\",\"ph://ID1-AAAA/L0/001\",\"ph://ID5-AAAA/L0/001\"],\"tossed\":[\"ph://ID4-AAAA/L0/001\"],\"deleted\":2}",
+    "view": "list",
+    "last": "2026-10",
+    "batches": "1"
+  },
+  "secrets": {
+    "quota": "{\"day\":\"2026-11-16\",\"used\":6}"
+  }
+}

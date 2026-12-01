@@ -690,15 +690,17 @@ export function unmarkMany(commit: SetCommit): Promise<true | 'deleting' | false
 
 /** From the bin: keep it after all. 'deleting': refused, Photos is deleting it now. False: the Keep did not save. */
 export function rescue(id: string): Promise<boolean | 'deleting'> {
-  keeping.add(id);
+  const mine = ++rescues;
+  keeping.set(id, mine);
   return decided(m => C.rescue(m, id), false, 'rescue', m => C.holdForRescue(m, id)).then(r => {
-    if (r === true || model.s.held.has(id)) keeping.delete(id);
+    if (r === true || (model.s.held.has(id) && keeping.get(id) === mine)) keeping.delete(id);
     return r;
   });
 }
 /** Protects a rescue while it is queued and for this run if even its hold could not be saved. Once committed, a hold
  *  protects the photo from Delete across restarts until the Keep saves or the person makes a new choice. */
-const keeping = new Set<string>();
+const keeping = new Map<string, number>();
+let rescues = 0;
 
 /** What a screen says when a change is refused because Photos is deleting those photos right now. */
 export const DELETING_MESSAGE = 'Photos is deleting these right now. Try again once it has finished.';
@@ -778,7 +780,21 @@ export async function emptyBin(shown?: readonly string[]): Promise<number | 'can
  *  deletable once saved. Returns how many (0 also when it could not be saved), or 'deleting' while Photos is deleting
  *  them. */
 export function tossAgain(ids: readonly string[]): Promise<number | 'deleting'> {
-  return decided(m => C.confirmHeld(m, ids), 0, 'toss again');
+  // The session's guard on a rescue ends with the hold it stood in for, unless a newer rescue has been asked for since
+  // (one queued behind this must stay guarded if its own hold cannot be saved).
+  const asked = new Map((ids ?? []).map(id => [id, keeping.get(id)]));
+  let confirmed: string[] = [];
+  return decided(
+    m => {
+      confirmed = (ids ?? []).filter(id => m.s.held.has(id));
+      return C.confirmHeld(m, ids);
+    },
+    0,
+    'toss again',
+  ).then(r => {
+    if (typeof r === 'number' && r > 0) for (const id of confirmed) if (keeping.get(id) === asked.get(id)) keeping.delete(id);
+    return r;
+  });
 }
 
 /** The scanner's full list of burst frames the photo list leaves out (see model.setHidden). */
