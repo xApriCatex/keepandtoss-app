@@ -792,7 +792,7 @@ export function tossAgain(ids: readonly string[]): Promise<number | 'deleting'> 
     0,
     'toss again',
   ).then(r => {
-    if (typeof r === 'number' && r > 0) for (const id of confirmed) void id;
+    if (typeof r === 'number' && r > 0) for (const id of confirmed) keeping.delete(id);
     return r;
   });
 }
