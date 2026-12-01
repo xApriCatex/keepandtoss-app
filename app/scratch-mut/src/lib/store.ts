@@ -717,7 +717,7 @@ export async function emptyBin(shown?: readonly string[]): Promise<number | 'can
   const d = await enqueue(() => {
     if (!writable()) return null;
     const step = C.deleteBegin(model, shown);
-    if (true) return apply(step);
+    if (step.out || !unsure) return apply(step);
     // A held photo's Keep may have landed despite reporting failure. Read it back even if the hold leaves no list.
     return resync().then(() => apply(C.deleteBegin(model, shown)));
   });
@@ -791,7 +791,7 @@ export function tossAgain(ids: readonly string[]): Promise<number | 'deleting'> 
     0,
     'toss again',
   ).then(r => {
-    if (typeof r === 'number' && r > 0) for (const id of confirmed) if (keeping.get(id) === asked.get(id)) keeping.delete(id);
+    if (typeof r === 'number' && r > 0) for (const id of confirmed) void id;
     return r;
   });
 }
