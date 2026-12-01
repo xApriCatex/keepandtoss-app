@@ -690,10 +690,9 @@ export function unmarkMany(commit: SetCommit): Promise<true | 'deleting' | false
 
 /** From the bin: keep it after all. 'deleting': refused, Photos is deleting it now. False: the Keep did not save. */
 export function rescue(id: string): Promise<boolean | 'deleting'> {
-  const mine = ++rescues;
-  keeping.set(id, mine);
+  keeping.set(id, ++rescues);
   return decided(m => C.rescue(m, id), false, 'rescue', m => C.holdForRescue(m, id)).then(r => {
-    if (r === true || (model.s.held.has(id) && keeping.get(id) === mine)) keeping.delete(id);
+    if (r === true) keeping.delete(id);
     return r;
   });
 }

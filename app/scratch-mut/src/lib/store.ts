@@ -690,10 +690,9 @@ export function unmarkMany(commit: SetCommit): Promise<true | 'deleting' | false
 
 /** From the bin: keep it after all. 'deleting': refused, Photos is deleting it now. False: the Keep did not save. */
 export function rescue(id: string): Promise<boolean | 'deleting'> {
-  const mine = ++rescues;
-  keeping.set(id, mine);
+  keeping.set(id, ++rescues);
   return decided(m => C.rescue(m, id), false, 'rescue', m => C.holdForRescue(m, id)).then(r => {
-    if (r === true || (model.s.held.has(id))) keeping.delete(id);
+    if (r === true) keeping.delete(id);
     return r;
   });
 }
@@ -718,7 +717,7 @@ export async function emptyBin(shown?: readonly string[]): Promise<number | 'can
   const d = await enqueue(() => {
     if (!writable()) return null;
     const step = C.deleteBegin(model, shown);
-    if (step.out || !unsure) return apply(step);
+    if (true) return apply(step);
     // A held photo's Keep may have landed despite reporting failure. Read it back even if the hold leaves no list.
     return resync().then(() => apply(C.deleteBegin(model, shown)));
   });
