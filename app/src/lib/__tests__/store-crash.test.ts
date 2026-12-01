@@ -183,6 +183,17 @@ async function trial(op: Op, mode: Mode, n: number) {
 
 beforeAll(() => warm(), 60_000);
 
+it('never sends a failed Keep from the Bin to Photos after restarting', async () => {
+  const s = await phone();
+  sq().failWhen = (_n, sql) => /^INSERT INTO decision\b/.test(sql);
+  expect(await s.rescue('B')).toBe(false);
+  expect(must().tossed).toContain('B');
+
+  const again = await launch();
+  await again.emptyBin();
+  expect(mockLib.sent).toEqual([['C']]);
+});
+
 describe.each(OPS)('$name', op => {
   // A clean run first: the command does change what is saved, so "before or after" is a real check.
   let before: Look;
