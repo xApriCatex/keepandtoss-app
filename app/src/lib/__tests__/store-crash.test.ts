@@ -3,7 +3,7 @@
 // phone holding a realistic mix (Keeps, free and held Tosses, a charged swipe), the app is killed before each database
 // statement in turn, killed just after it, or the statement fails, COMMIT included. After each, the app is opened
 // again and:
-// - what is saved is the state before the command or after it, never a mix (one transaction per command);
+// - what is saved is the state before the command, after it, or a committed safety step;
 // - a command that answered "done" is saved (a committed decision is never lost);
 // - a failed command leaves the screen showing exactly what is saved;
 // - no kept or rescued photo is ever sent to delete, nothing is sent twice, and Empty Bin on the new launch sends only
@@ -105,18 +105,26 @@ const shown = (s: Store) => {
   return { kept: [...st.kept].sort(), tossed: [...st.tossedSet].sort(), held: [...st.held].sort(), deleted: st.deleted };
 };
 const noUsed = ({ used: _u, ...rest }: Look) => rest;
+const writesDecision = (sql: string) => /^INSERT INTO decision\b/.test(sql);
 
 type Op = {
   name: string;
   run: (s: Store) => Promise<unknown>;
   ok: (out: unknown) => boolean;
+  protects?: string;
   /** Photos the user has said to keep by the end of this command: never sent. */
   keep: string[];
 };
 const OPS: Op[] = [
   { name: 'a paid Keep', run: s => s.decide('F', 'keep', true), ok: o => !!o, keep: ['A', 'E', 'F'] },
   { name: 'a paid Toss', run: s => s.decide('F', 'toss', true), ok: o => !!o, keep: ['A', 'E'] },
-  { name: 'a rescue from the Bin', run: s => s.rescue('B'), ok: o => o === true, keep: ['A', 'E', 'B'] },
+  {
+    name: 'a rescue from the Bin',
+    run: s => s.rescue('B'),
+    ok: o => o === true,
+    protects: 'B',
+    keep: ['A', 'E', 'B'],
+  },
   { name: 'Undo of a Keep', run: s => s.unmark('E', null, 'keep'), ok: o => o === true, keep: ['A'] },
   { name: 'Toss again of a held photo', run: s => s.tossAgain(['D']), ok: o => o === 1, keep: ['A', 'E'] },
   { name: 'Start over', run: s => s.startOver(), ok: o => o === true, keep: [] },
@@ -138,6 +146,9 @@ const OPS: Op[] = [
 
 type Mode = 'killAt' | 'killAfter' | 'failAt' | 'failAfter';
 
+const interrupted = (op: Op, before: Look) =>
+  op.protects ? { ...before, held: [...before.held, op.protects].sort() } : before;
+
 /** Runs `op` with the fault at its `n`th statement. Returns null once `n` is past the command's last statement. */
 async function trial(op: Op, mode: Mode, n: number) {
   const s = await phone();
@@ -155,12 +166,13 @@ async function trial(op: Op, mode: Mode, n: number) {
   const dead = sq().dead;
   expect(finished || dead).toBe(true);
   const reached = sq().count >= base + n;
+  const triedKeep = op.protects && sq().log.slice(base).some(writesDecision);
   const sentBefore = mockLib.sent.flat();
   if (!dead) {
     // Nothing on screen that is not saved, nothing saved that is not on screen.
     const d = must();
     expect(shown(s)).toEqual(noUsed(pick(d)));
-    if (!op.ok(out)) expect(pick(d)).toEqual(before);
+    if (!op.ok(out)) expect([before, interrupted(op, before)]).toContainEqual(pick(d));
   }
   const afterKill = pick(must());
   const again = await launch();
@@ -176,6 +188,7 @@ async function trial(op: Op, mode: Mode, n: number) {
   const sent = mockLib.sent.flat();
   // Kept as the reopened app reads it, and kept by the command if it said it was done.
   for (const id of [...now.kept, ...(finished && op.ok(out) ? op.keep : [])]) expect(sent).not.toContain(id);
+  if (triedKeep) expect(sent).not.toContain(op.protects);
   expect(new Set(sent).size).toBe(sent.length);
   for (const id of sent.slice(sentBefore.length)) expect(free).toContain(id);
   return { reached, before, now, finished, ok: op.ok(out) };
@@ -185,13 +198,31 @@ beforeAll(() => warm(), 60_000);
 
 it('never sends a failed Keep from the Bin to Photos after restarting', async () => {
   const s = await phone();
-  sq().failWhen = (_n, sql) => /^INSERT INTO decision\b/.test(sql);
+  sq().failWhen = (_n, sql) => writesDecision(sql);
   expect(await s.rescue('B')).toBe(false);
   expect(must().tossed).toContain('B');
 
   const again = await launch();
   await again.emptyBin();
   expect(mockLib.sent).toEqual([['C']]);
+  expect(again.getState().held.has('B')).toBe(true);
+});
+
+it('lets the user explicitly toss a protected photo again after a failed Keep commit', async () => {
+  const s = await phone();
+  let triedKeep = false;
+  sq().failWhen = (_n, sql) => {
+    if (writesDecision(sql)) triedKeep = true;
+    if (!triedKeep || sql !== 'COMMIT') return false;
+    triedKeep = false;
+    return true;
+  };
+  expect(await s.rescue('B')).toBe(false);
+  sq().failWhen = null;
+
+  expect(await s.tossAgain(['B'])).toBe(1);
+  expect(await s.emptyBin()).toBe(2);
+  expect(mockLib.sent).toEqual([['B', 'C']]);
 });
 
 describe.each(OPS)('$name', op => {
@@ -216,7 +247,7 @@ describe.each(OPS)('$name', op => {
         // again; or the answer saved; or nothing sent at all.
         const mid = { ...before, held: [...new Set([...before.held, 'B', 'C'])].sort() };
         expect([before, after, mid, { ...mid, held: ['D'] }]).toContainEqual(r.now);
-      } else expect([before, after]).toContainEqual(r.now);
+      } else expect([before, after, interrupted(op, before)]).toContainEqual(r.now);
       if (r.finished && r.ok) expect(r.now).toEqual(after);
       if (!r.reached) break;
     }

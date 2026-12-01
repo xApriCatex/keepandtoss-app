@@ -276,15 +276,28 @@ function dispatch<R>(cmd: (m: C.Model) => C.Step<R>, src = 'app'): Promise<R> {
 }
 /** A change the person makes: shown only once it is committed. Refused (`fail`) when the database is unread, or the
  *  transaction did not commit: the screen shows what is saved, and the save warning says why. */
-function decided<R>(cmd: (m: C.Model) => C.Step<R>, fail: R, src: string): Promise<R> {
+function decided<R>(cmd: (m: C.Model) => C.Step<R>, fail: R, src: string, before?: (m: C.Model) => C.Step): Promise<R> {
   return enqueue(async () => {
     if (!writable()) return fail;
     if (!(await resync())) {
       publish();
       return fail;
     }
-    const r = cmd(model);
+    let r = cmd(model);
     if (r.m === model) return r.out;
+    const hold = before?.(model);
+    if (hold && hold.m !== model) {
+      // Commit the hold in the same queue job, so Delete cannot get between the two writes.
+      if (!(await write(C.persisted(hold.m), 'rescue hold'))) {
+        catchUp();
+        publish();
+        return fail;
+      }
+      apply(hold);
+      catchUp();
+      r = cmd(model);
+      if (r.m === model) return r.out;
+    }
     const want = C.persisted(r.m);
     if (db.same(saved as db.Snap, want)) return apply(r);
     if (!(await write(want, src))) {
@@ -675,17 +688,16 @@ export function unmarkMany(commit: SetCommit): Promise<true | 'deleting' | false
   return decided<true | 'deleting' | false>(m => C.unmarkMany(m, commit, new Date()), false, 'undo');
 }
 
-/** From the bin: keep it after all. 'deleting': refused, Photos is deleting it now. False: not saved (it stays a Toss). */
+/** From the bin: keep it after all. 'deleting': refused, Photos is deleting it now. False: the Keep did not save. */
 export function rescue(id: string): Promise<boolean | 'deleting'> {
   keeping.add(id);
-  return decided(m => C.rescue(m, id), false, 'rescue').then(r => {
-    if (r === true) keeping.delete(id);
+  return decided(m => C.rescue(m, id), false, 'rescue', m => C.holdForRescue(m, id)).then(r => {
+    if (r === true || model.s.held.has(id)) keeping.delete(id);
     return r;
   });
 }
-/** Photos the person kept from the Bin whose Keep is waiting to be saved or could not be saved (Codex 1.1.1 read, H1):
- *  Delete never sends one, even though it is still a Toss. A Keep that saved, a later choice about the photo, or Start
- *  over clears it; otherwise it lasts until the app is closed (nothing is lost: it stays in the Bin, undeleted). */
+/** Protects a rescue while it is queued and for this run if even its hold could not be saved. Once committed, a hold
+ *  protects the photo from Delete across restarts until the Keep saves or the person makes a new choice. */
 const keeping = new Set<string>();
 
 /** What a screen says when a change is refused because Photos is deleting those photos right now. */
@@ -701,7 +713,13 @@ export function binIds(s: State = model.s): string[] {
 /** Deletes everything in the bin in one go. iOS asks first. Returns how many went, 'cancelled' when the person said
  *  no to iOS, or 'failed' when iOS could not delete them. Nothing is deleted in either of the last two. */
 export async function emptyBin(shown?: readonly string[]): Promise<number | 'cancelled' | 'failed'> {
-  const d = await enqueue(() => (writable() ? apply(C.deleteBegin(model, shown)) : null));
+  const d = await enqueue(() => {
+    if (!writable()) return null;
+    const step = C.deleteBegin(model, shown);
+    if (step.out || !unsure) return apply(step);
+    // A held photo's Keep may have landed despite reporting failure. Read it back even if the hold leaves no list.
+    return resync().then(() => apply(C.deleteBegin(model, shown)));
+  });
   if (!d) return 0;
   let ids = d.ids;
   if (d.limited) {

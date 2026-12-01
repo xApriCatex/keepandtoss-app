@@ -795,6 +795,11 @@ export function rescue(m: Model, id: string): Step<boolean | 'deleting'> {
   return { m: put(m, { tossed: s.tossed.filter(t => t !== id), kept: new Set(s.kept).add(id) }, {}, [id]), out: true };
 }
 
+/** After rescue has checked the Toss, protect it on disk before attempting the Keep. */
+export function holdForRescue(m: Model, id: string): Step {
+  return same(m.s.held.has(id) ? m : put(m, { held: new Set(m.s.held).add(id) }));
+}
+
 /** Forgets every keep/toss mark and hold, and the damaged copy kept aside, in one transaction. Keeps the daily charges
  *  and the lifetime deletion count. Deletes no photos. Refused ('deleting') while a delete request is out with Photos:
  *  its photos' choices are frozen until it answers. */

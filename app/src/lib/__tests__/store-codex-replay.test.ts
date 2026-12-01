@@ -1905,16 +1905,19 @@ describe('re-read 8 2026-11-25: a rescue that never reached the file, and held p
 // Codex SQLite read 1 (reports/kt-sqlite-read1-2026-11-25.md): each failed before its fix.
 describe('SQLite read 1 2026-11-25', () => {
   const MAIN1 = JSON.stringify({ v: 1, kept: [], tossed: ['A'], deleted: 0 });
+  const keepWrite = /^\s*INSERT INTO decision\b/i;
   /** The next COMMIT lands, then reports failure (iOS can fail a transaction after its COMMIT). `andRead`: the read
-   *  that follows it fails too. */
-  function commitThenFail(andRead = false) {
+   *  that follows it fails too. `after` skips commits before the statement under test. */
+  function commitThenFail(andRead = false, after?: RegExp) {
     const c = sq();
     const gate = c.gate;
     const fail = c.failWhen;
     let armed = true;
     let readArmed = false;
+    let ready = !after;
     c.gate = (n, sql) => {
-      if (armed && /^\s*COMMIT/i.test(sql)) {
+      if (after?.test(sql)) ready = true;
+      if (armed && ready && /^\s*COMMIT/i.test(sql)) {
         armed = false;
         c.failAfter = n;
         readArmed = andRead;
@@ -1933,7 +1936,7 @@ describe('SQLite read 1 2026-11-25', () => {
   it('a rescue whose commit lands but reports failure is read back as saved, and Empty Bin does not send it (High 1)', async () => {
     mockF.files['marks.json'] = MAIN1;
     await boot();
-    commitThenFail();
+    commitThenFail(false, keepWrite);
     expect(await s.rescue('A')).toBe(true);
     expect(disk().kept).toEqual(['A']);
     expect(st().kept.has('A')).toBe(true);
@@ -1944,7 +1947,7 @@ describe('SQLite read 1 2026-11-25', () => {
   it('the same with the read back failing too: the next change takes the rescue in, never undoes it, and Empty Bin sends only the new Toss (High 1)', async () => {
     mockF.files['marks.json'] = MAIN1;
     await boot();
-    commitThenFail(true);
+    commitThenFail(true, keepWrite);
     expect(await s.rescue('A')).toBe(false); // not known to be saved: not shown yet
     expect(disk().kept).toEqual(['A']); // but it landed
     await toss('B');
@@ -1957,7 +1960,7 @@ describe('SQLite read 1 2026-11-25', () => {
   it('the same, with Empty Bin straight after: the rescued photo is not sent (High 1)', async () => {
     mockF.files['marks.json'] = MAIN1;
     await boot();
-    commitThenFail(true);
+    commitThenFail(true, keepWrite);
     await s.rescue('A');
     expect(await s.emptyBin()).toBe(0);
     expect(mockF.sent.flat()).toEqual([]);
