@@ -692,8 +692,8 @@ export function unmarkMany(commit: SetCommit): Promise<true | 'deleting' | false
 export function rescue(id: string): Promise<boolean | 'deleting'> {
   const mine = ++rescues;
   keeping.set(id, mine);
-  return decided(m => C.rescue(m, id), false, 'rescue').then(r => {
-    if (r === true || (model.s.held.has(id) && keeping.get(id) === mine)) keeping.delete(id);
+  return decided(m => C.rescue(m, id), false, 'rescue', m => C.holdForRescue(m, id)).then(r => {
+    if (r === true) keeping.delete(id);
     return r;
   });
 }
