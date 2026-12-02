@@ -45,7 +45,10 @@ echo "Simulator: $UDID"
 # text already there (Replay, runs 16-19). Set before the phone starts (APP-CHECKLIST 43au).
 xcrun simctl shutdown "$UDID" 2>/dev/null || true
 # A second try after the simulator itself died starts from a wiped phone, so flow 01 again meets a first run.
-if [ "${E2E_ERASE:-0}" = 1 ]; then xcrun simctl erase "$UDID" && echo "Simulator wiped for the second try"; fi
+if [ "${E2E_ERASE:-0}" = 1 ]; then
+  xcrun simctl erase "$UDID" || exit $?
+  echo "Simulator wiped for the second try"
+fi
 PREFS="$HOME/Library/Developer/CoreSimulator/Devices/$UDID/data/Library/Preferences/com.apple.Preferences"
 for K in KeyboardAutocorrection KeyboardCheckSpelling KeyboardPrediction KeyboardShowPredictionBar KeyboardInlinePredictions; do
   defaults write "$PREFS" "$K" -bool NO
