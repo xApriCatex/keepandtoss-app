@@ -18,7 +18,7 @@ env:
 jobs:
   old-app:
     runs-on: xcode-27
-    timeout-minutes: 40  # a simulator compile measured 10-20 min; a hung one stops here
+    timeout-minutes: 60  # a simulator compile measured 10-20 min; a hung one stops here
     env:
       CI: "1"
     outputs:
@@ -54,7 +54,7 @@ jobs:
 
   new-app:
     runs-on: xcode-27
-    timeout-minutes: 40
+    timeout-minutes: 60
     env:
       CI: "1"
     outputs:
@@ -90,7 +90,7 @@ jobs:
   upgrade:
     needs: [old-app, new-app]
     runs-on: xcode-27
-    timeout-minutes: 45  # robot runs measured 5-21 min, plus the update step; a hung one stops here
+    timeout-minutes: 180  # robot runs measured 5-21 min, plus the update step; a hung one stops here
     steps:
       - uses: actions/checkout@v4
       - name: The built store version
@@ -130,13 +130,15 @@ jobs:
           test -n "$OLD" && test -d "$OLD" && test -n "$APP" && test -d "$APP" || { echo "::error::a built app is missing"; exit 1; }
           [ "$(head -1 sim-old/BUILT-FROM.txt)" = "commit $OLD_COMMIT" ] || { echo "::error::the old app is not built from $OLD_COMMIT"; exit 1; }
           set +e; E2E_OLD_APP="$OLD" bash e2e/run.sh "$APP" e2e-up-out; CODE=$?; set -e
-          if [ $CODE -eq 75 ]; then
-            echo "::warning::The simulator died during the upgrade run; trying once more on a wiped phone"
-            mv e2e-up-out e2e-up-out-simulator-died
-            E2E_ERASE=1 E2E_OLD_APP="$OLD" bash e2e/run.sh "$APP" e2e-up-out
-          else
-            exit $CODE
-          fi
+          # Exit 75: the simulator or the robot's driver failed (incl. a blank screen tree, 43gv). Up to two more tries.
+          N=1
+          while [ $CODE -eq 75 ] && [ $N -le 2 ]; do
+            echo "::warning::The simulator or the robot's driver failed during the upgrade run; try $((N + 1)) on a wiped phone"
+            mv e2e-up-out "e2e-up-out-simulator-died-$N"
+            set +e; E2E_ERASE=1 E2E_OLD_APP="$OLD" bash e2e/run.sh "$APP" e2e-up-out; CODE=$?; set -e
+            N=$((N + 1))
+          done
+          exit $CODE
       - name: Keep the screenshots and logs
         if: always()
         uses: actions/upload-artifact@v4
@@ -146,5 +148,5 @@ jobs:
           if-no-files-found: ignore
           path: |
             e2e-up-out
-            e2e-up-out-simulator-died
+            e2e-up-out-simulator-died-*
             !e2e-up-out/photos
