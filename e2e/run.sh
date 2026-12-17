@@ -143,15 +143,15 @@ for F in $FLOWS; do
   esac
   maestro --device "$UDID" test "$FLOW" \
     --test-output-dir="$OUT/$F" --debug-output="$OUT/$F/debug" --flatten-debug-output \
-    --format=JUNIT --output="$OUT/$F.xml"
-  CODE=$?
+    --format=JUNIT --output="$OUT/$F.xml" 2>&1 | tee "$OUT/$F.console"
+  CODE=${PIPESTATUS[0]}  # the console is kept: a driver that never starts leaves its words only there
   if [ $CODE -ne 0 ]; then
     FAILED=1
     echo "FAILED: $F (exit $CODE)."
     # The simulated phone (or the robot's driver on it) dying mid-flow is the Mac's fault, not the app's (APP-CHECKLIST 43fl):
     # exit 75 so the workflow may start once more from a wiped phone. Every other failure stays a failure.
     if ! xcrun simctl list devices | grep "$UDID" | grep -q "(Booted)" ||
-       { grep -rqs -e "DeviceUnreachableException" -e "Device became unreachable" -e "IOSDriverTimeoutException" "$OUT/$F" || python3 "$HERE/blank_view.py" "$OUT/$F"; }; then
+       { grep -rqs -e "DeviceUnreachableException" -e "Device became unreachable" -e "IOSDriverTimeoutException" -e "iOS driver not ready in time" "$OUT/$F" "$OUT/$F.console" || python3 "$HERE/blank_view.py" "$OUT/$F"; }; then
       echo "SIMULATOR DIED during $F: the phone or the robot's driver on it stopped answering, so this run proves nothing either way."
       exit 75
     fi
