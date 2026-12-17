@@ -1,17 +1,19 @@
-# Upgrade run: the real Keep & Toss 1.1.0 (build 18, commit a944e03) makes Keeps, Tosses, a real deletion and burst
-# frames in the bin on a simulated iPhone, then the current code is installed over it with its data kept (as an App
-# Store update does) and must carry every choice, the deleted count and today's free count across, and delete
-# exactly the Tosses and no Keep (e2e/upgrade.sh). Run before any release that changes how the app saves.
+# Upgrade run: the real Keep & Toss as live on the App Store (OLD_COMMIT) sorts a month on a simulated iPhone (Keeps,
+# two Tosses in the bin, the delete refused: flow 01), then the current code is installed over it with its data kept
+# (as an App Store update does); the new build must open the carried-over bin, delete exactly those two photos (iOS's
+# own photo database) and keep every Keep and today's free-swipe count unchanged in its database, then the rest of the
+# robot flows run on (e2e/run.sh with E2E_OLD_APP). Set OLD_COMMIT to the live build's commit before each release.
 #   gh workflow run ios-upgrade-test.yml
-# Not a job of ios-testflight.yml: it compiles two apps, so on a cold cache it would push that gate past its time
-# limit. Both built apps are cached (the old one by its commit, the new one under the same key as the robot run).
-name: iOS upgrade run from 1.1.0 on a simulator
+# The 1.1.0 -> 1.1.1 move from files to SQLite had its own run (e2e/upgrade.sh, run 46113848979); it is kept for history.
+# Not a job of ios-testflight.yml: it compiles two apps. The new app is kept under the robot run's own key, so a
+# TestFlight build on the same code right after reuses it.
+name: iOS upgrade run from the store version on a simulator
 
 on:
   workflow_dispatch:
 
 env:
-  OLD_COMMIT: a944e03b256d68e7edfc556c7d391f5b4746b3e6  # 1.1.0 build 18, as live on the App Store
+  OLD_COMMIT: a2208791106c121899f33a83c09e5ae0d4464bd6  # 1.1.1 build 20, as live on the App Store
 
 jobs:
   old-app:
@@ -28,7 +30,7 @@ jobs:
       - name: Which Xcode
         id: xc
         run: echo "v=$(xcodebuild -version | tr -c 'A-Za-z0-9.' '-')" >> "$GITHUB_OUTPUT"
-      - name: Built 1.1.0 from an earlier run
+      - name: Built store version from an earlier run
         id: built
         uses: actions/cache/restore@v4
         with:
@@ -40,10 +42,10 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: app/package-lock.json
-      - name: Build 1.1.0 for the simulator
+      - name: Build the store version for the simulator
         if: steps.built.outputs.cache-hit != 'true'
         run: bash ci/build-sim.sh
-      - name: Keep the built 1.1.0
+      - name: Keep the built store version
         if: steps.built.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
@@ -88,10 +90,10 @@ jobs:
   upgrade:
     needs: [old-app, new-app]
     runs-on: xcode-27
-    timeout-minutes: 35  # robot runs measured 5-21 min; a hung one stops here
+    timeout-minutes: 45  # robot runs measured 5-21 min, plus the update step; a hung one stops here
     steps:
       - uses: actions/checkout@v4
-      - name: The built 1.1.0
+      - name: The built store version
         uses: actions/cache/restore@v4
         with:
           path: sim-app
@@ -120,7 +122,17 @@ jobs:
       - name: Upgrade run
         run: |
           maestro --version
-          bash e2e/upgrade.sh "$(ls -d sim-old/*.app | head -1)" "$(ls -d sim-app/*.app | head -1)" e2e-up-out
+          cat sim-old/BUILT-FROM.txt sim-app/BUILT-FROM.txt
+          OLD=$(ls -d sim-old/*.app | head -1)
+          APP=$(ls -d sim-app/*.app | head -1)
+          set +e; E2E_OLD_APP="$OLD" bash e2e/run.sh "$APP" e2e-up-out; CODE=$?; set -e
+          if [ $CODE -eq 75 ]; then
+            echo "::warning::The simulator died during the upgrade run; trying once more on a wiped phone"
+            mv e2e-up-out e2e-up-out-simulator-died
+            E2E_ERASE=1 E2E_OLD_APP="$OLD" bash e2e/run.sh "$APP" e2e-up-out
+          else
+            exit $CODE
+          fi
       - name: Keep the screenshots and logs
         if: always()
         uses: actions/upload-artifact@v4
@@ -130,4 +142,5 @@ jobs:
           if-no-files-found: ignore
           path: |
             e2e-up-out
+            e2e-up-out-simulator-died
             !e2e-up-out/photos

@@ -67,7 +67,35 @@ xcrun simctl addmedia "$UDID" "$OUT"/photos/*.jpg || exit 1
 xcrun simctl shutdown "$UDID" || true
 xcrun simctl boot "$UDID" 2>/dev/null || true
 xcrun simctl bootstatus "$UDID" -b | tail -1
-xcrun simctl install "$UDID" "$APP" || exit 1
+# Upgrade run (APP-CHECKLIST 43ez; .github/workflows/ios-upgrade-test.yml): with E2E_OLD_APP set, the version live on
+# the store runs flow 01 (Keeps, two Tosses in the bin, the delete refused), then the app under test is installed over
+# it with its data kept, as an App Store update does. Flow 01b then runs on the new build: the carried-over bin must
+# be there after the update and delete exactly those two photos (iOS's own photo database), and every Keep and
+# today's free-swipe count saved by the old version must be unchanged in the new build's database.
+BUNDLE=app.keepandtoss
+OLD_APP="${E2E_OLD_APP:-}"
+plistof() { /usr/libexec/PlistBuddy -c "Print :$2" "$1/Info.plist" 2>/dev/null; }
+docs() { echo "$(xcrun simctl get_app_container "$UDID" "$BUNDLE" data)/Documents"; }
+# The rows an update must keep: every Keep, and the day's free-swipe charges.
+kt_rows() {
+  rm -rf "$OUT/db-copy"; mkdir -p "$OUT/db-copy"
+  cp "$(docs)/SQLite/keepandtoss.db"* "$OUT/db-copy/" 2>/dev/null || return 1
+  sqlite3 "$OUT/db-copy/keepandtoss.db" "pragma wal_checkpoint(TRUNCATE);" >/dev/null 2>&1 || true
+  sqlite3 "$OUT/db-copy/keepandtoss.db" "select 'keep', id, at, src from decision where kind = 'keep' order by id; select 'charge', day, used from charge order by day;"
+}
+if [ -n "$OLD_APP" ]; then
+  test -d "$OLD_APP" || { echo "ROBOT RUN FAILED: no old app at $OLD_APP"; exit 1; }
+  OLD_V="$(plistof "$OLD_APP" CFBundleShortVersionString)"; NEW_V="$(plistof "$APP" CFBundleShortVersionString)"
+  for A in "$OLD_APP" "$APP"; do
+    [ "$(plistof "$A" CFBundleIdentifier)" = "$BUNDLE" ] || { echo "ROBOT RUN FAILED: $A is not $BUNDLE"; exit 1; }
+  done
+  [ -n "$OLD_V" ] && [ -n "$NEW_V" ] && [ "$OLD_V" != "$NEW_V" ] ||
+    { echo "ROBOT RUN FAILED: old app version '$OLD_V' and new '$NEW_V' must both be set and differ"; exit 1; }
+  echo "UPGRADE RUN: old app $OLD_V ($(head -1 "$(dirname "$OLD_APP")/BUILT-FROM.txt" 2>/dev/null)) runs flow 01, then $NEW_V is installed over it"
+  xcrun simctl install "$UDID" "$OLD_APP" || exit 1
+else
+  xcrun simctl install "$UDID" "$APP" || exit 1
+fi
 NAME="$(basename "$APP" .app)"
 
 # The simulator's own photo database, read directly: the app's word that photos were deleted is not proof.
@@ -164,7 +192,32 @@ for F in $FLOWS; do
     *) echo "FAILED: flow $F has no check of the photo library after it"; FAILED=1 ;;
   esac
   python3 "$HERE/check_trash.py" "$DB" "$F" || { FAILED=1; case "$F" in 01-*|01b-*) break ;; esac; }
+  if [ -n "$OLD_APP" ] && [ "$F" = 01-sort-and-delete ]; then
+    echo "==== update: $NEW_V installed over $OLD_V, data kept ===="
+    xcrun simctl terminate "$UDID" "$BUNDLE" >/dev/null 2>&1 || true
+    sleep 2
+    kt_rows > "$OUT/rows-before-update.txt" || { echo "FAILED: the old version left no database"; FAILED=1; break; }
+    echo "The old version saved: $(grep -c '^keep|' "$OUT/rows-before-update.txt") Keeps, charges: $(grep '^charge|' "$OUT/rows-before-update.txt" | tr '\n' ' ')"
+    grep -q '^keep|' "$OUT/rows-before-update.txt" || { echo "FAILED: the old version saved no Keep to carry across"; FAILED=1; break; }
+    xcrun simctl install "$UDID" "$APP" || { echo "FAILED: installing the new build over the old one"; FAILED=1; break; }
+    NOW_V="$(plistof "$(xcrun simctl get_app_container "$UDID" "$BUNDLE" app)" CFBundleShortVersionString)"
+    [ "$NOW_V" = "$NEW_V" ] || { echo "FAILED: the installed version is '$NOW_V', not the new $NEW_V"; FAILED=1; break; }
+    echo "Installed now: $NOW_V"
+    UPDATED=1
+  fi
+  if [ "${UPDATED:-0}" = 1 ] && [ "$F" = 01b-delete ]; then
+    xcrun simctl terminate "$UDID" "$BUNDLE" >/dev/null 2>&1 || true
+    sleep 2
+    kt_rows > "$OUT/rows-after-update.txt" || { echo "FAILED: the new build's database could not be read"; FAILED=1; break; }
+    if diff "$OUT/rows-before-update.txt" "$OUT/rows-after-update.txt"; then
+      echo "Upgrade: every Keep and today's free-swipe count from $OLD_V unchanged in $NEW_V, and its bin deleted exactly its two Tosses (ok)"
+      UPGRADE_CHECKED=1
+    else
+      echo "FAILED: Keeps or free-swipe counts changed across the update (diff above)"; FAILED=1; break
+    fi
+  fi
 done
+if [ -n "$OLD_APP" ] && [ "${UPGRADE_CHECKED:-0}" != 1 ]; then echo "FAILED: the upgrade step never ran or was never checked"; FAILED=1; fi
 
 xcrun simctl spawn "$UDID" log show --start "$RUN_STARTED" --style compact \
   --predicate "processImagePath CONTAINS \"$NAME\"" > "$OUT/app.log" 2>/dev/null || true
