@@ -1969,6 +1969,23 @@ describe('SQLite read 1 2026-11-25', () => {
     expect(mockF.sent.flat().sort()).toEqual(['A', 'B']);
   });
 
+  // Codex 1.1.2 read, 1: the Toss again itself lands but reports failure. Once the database is read back (the hold is
+  // gone), Empty Bin sends the photo: it is an ordinary Toss again, and the Bin no longer offers Toss again for it.
+  it('a Toss again that landed while reported as failed lets Empty Bin send the photo once read back (1.1.2)', async () => {
+    mockF.files['marks.json'] = MAIN1;
+    await boot();
+    commitThenFail(true);
+    expect(await s.rescue('A')).toBe(false);
+    await toss('B'); // reads the database back: A is held
+    expect(st().held.has('A')).toBe(true);
+    commitThenFail(true, /DELETE FROM hold/i);
+    expect(await s.tossAgain(['A'])).toBe(0);
+    await toss('C'); // reads the database back: the hold is gone
+    expect(st().held.has('A')).toBe(false);
+    expect(await s.emptyBin()).toBe(3);
+    expect(mockF.sent.flat().sort()).toEqual(['A', 'B', 'C']);
+  });
+
   // Keep tapped again while a Toss again is being saved, and that Keep's hold cannot be saved: still never sent.
   it.each(['the hold landed unseen', 'the hold is known'])('a Keep queued behind a Toss again stays guarded: %s (1.1.2)', async how => {
     mockF.files['marks.json'] = MAIN1;

@@ -700,6 +700,17 @@ export function rescue(id: string): Promise<boolean | 'deleting'> {
  *  protects the photo from Delete across restarts until the Keep saves or the person makes a new choice. */
 const keeping = new Map<string, number>();
 let rescues = 0;
+/** Toss again asked for these while their rescue guard stood, and its save reported failure (Codex 1.1.2 read, 1): the
+ *  save may have landed. Once a read of the database shows the hold gone, the guard is lifted, unless a newer Keep was
+ *  asked for since; otherwise Delete would skip the photo for the rest of the session with no Toss again to offer. */
+const tossedAgain = new Map<string, number | undefined>();
+function settleTossAgain() {
+  for (const [id, asked] of tossedAgain) {
+    if (model.s.held.has(id)) continue;
+    tossedAgain.delete(id);
+    if (keeping.get(id) === asked) keeping.delete(id);
+  }
+}
 
 /** What a screen says when a change is refused because Photos is deleting those photos right now. */
 export const DELETING_MESSAGE = 'Photos is deleting these right now. Try again once it has finished.';
@@ -739,6 +750,7 @@ export async function emptyBin(shown?: readonly string[]): Promise<number | 'can
       apply(C.deleteEnd(model));
       return null;
     }
+    settleTossAgain();
     const list = C.deleteList(model, ids).filter(id => !keeping.has(id));
     if (!list.length || !writable()) {
       apply(C.deleteSend(model, []));
@@ -792,6 +804,7 @@ export function tossAgain(ids: readonly string[]): Promise<number | 'deleting'> 
     'toss again',
   ).then(r => {
     if (typeof r === 'number' && r > 0) for (const id of confirmed) if (keeping.get(id) === asked.get(id)) keeping.delete(id);
+    if (r === 0) for (const id of confirmed) if (keeping.has(id)) tossedAgain.set(id, asked.get(id));
     return r;
   });
 }
@@ -811,6 +824,7 @@ export function startOver(): Promise<true | 'deleting' | false> {
   return decided<true | 'deleting' | false>(C.startOver, false, db.START_OVER).then(r => {
     if (r === true) {
       keeping.clear();
+      tossedAgain.clear();
       void enqueue(() => repo.seen()).catch(() => {});
     }
     return r;

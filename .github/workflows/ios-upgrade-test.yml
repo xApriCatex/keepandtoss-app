@@ -125,6 +125,10 @@ jobs:
           cat sim-old/BUILT-FROM.txt sim-app/BUILT-FROM.txt
           OLD=$(ls -d sim-old/*.app | head -1)
           APP=$(ls -d sim-app/*.app | head -1)
+          # An empty lookup would make this an ordinary robot run that proves nothing about the update, and the old app
+          # must be the live build's own commit.
+          test -n "$OLD" && test -d "$OLD" && test -n "$APP" && test -d "$APP" || { echo "::error::a built app is missing"; exit 1; }
+          [ "$(head -1 sim-old/BUILT-FROM.txt)" = "commit $OLD_COMMIT" ] || { echo "::error::the old app is not built from $OLD_COMMIT"; exit 1; }
           set +e; E2E_OLD_APP="$OLD" bash e2e/run.sh "$APP" e2e-up-out; CODE=$?; set -e
           if [ $CODE -eq 75 ]; then
             echo "::warning::The simulator died during the upgrade run; trying once more on a wiped phone"

@@ -74,6 +74,7 @@ xcrun simctl bootstatus "$UDID" -b | tail -1
 # today's free-swipe count saved by the old version must be unchanged in the new build's database.
 BUNDLE=app.keepandtoss
 OLD_APP="${E2E_OLD_APP:-}"
+UPDATED=0; UPGRADE_CHECKED=0  # never taken from the caller's environment
 plistof() { /usr/libexec/PlistBuddy -c "Print :$2" "$1/Info.plist" 2>/dev/null; }
 docs() { echo "$(xcrun simctl get_app_container "$UDID" "$BUNDLE" data)/Documents"; }
 # The rows an update must keep: every Keep, and the day's free-swipe charges.
@@ -81,8 +82,10 @@ kt_rows() {
   rm -rf "$OUT/db-copy"; mkdir -p "$OUT/db-copy"
   cp "$(docs)/SQLite/keepandtoss.db"* "$OUT/db-copy/" 2>/dev/null || return 1
   sqlite3 "$OUT/db-copy/keepandtoss.db" "pragma wal_checkpoint(TRUNCATE);" >/dev/null 2>&1 || true
-  sqlite3 "$OUT/db-copy/keepandtoss.db" "select 'keep', id, at, src from decision where kind = 'keep' order by id; select 'charge', day, used from charge order by day;"
+  sqlite3 "$OUT/db-copy/keepandtoss.db" "select 'keep', id, at, src from decision where kind = 'keep' order by id; select 'charge', day, used from charge order by day; select 'deleted', coalesce((select n from tally where name = 'deleted'), 0);"
 }
+# The lifetime deleted count from a kt_rows listing.
+deleted_of() { grep '^deleted|' "$1" | cut -d'|' -f2; }
 if [ -n "$OLD_APP" ]; then
   test -d "$OLD_APP" || { echo "ROBOT RUN FAILED: no old app at $OLD_APP"; exit 1; }
   OLD_V="$(plistof "$OLD_APP" CFBundleShortVersionString)"; NEW_V="$(plistof "$APP" CFBundleShortVersionString)"
@@ -196,7 +199,12 @@ for F in $FLOWS; do
     echo "==== update: $NEW_V installed over $OLD_V, data kept ===="
     xcrun simctl terminate "$UDID" "$BUNDLE" >/dev/null 2>&1 || true
     sleep 2
+    # Codex 1.1.2 read: flow 01 deletes nothing, so the old version is given a lifetime deleted count of 5 to carry
+    # across (written while it is closed, as its own save would); after 01b it must read exactly 7.
+    sqlite3 "$(docs)/SQLite/keepandtoss.db" "INSERT INTO tally (name, n) VALUES ('deleted', 5) ON CONFLICT (name) DO UPDATE SET n = n + 5;" ||
+      { echo "FAILED: could not give the old version a deleted count"; FAILED=1; break; }
     kt_rows > "$OUT/rows-before-update.txt" || { echo "FAILED: the old version left no database"; FAILED=1; break; }
+    grep -q '^charge|[^|]*|[1-9]' "$OUT/rows-before-update.txt" || { echo "FAILED: the old version recorded no free swipes used today"; FAILED=1; break; }
     echo "The old version saved: $(grep -c '^keep|' "$OUT/rows-before-update.txt") Keeps, charges: $(grep '^charge|' "$OUT/rows-before-update.txt" | tr '\n' ' ')"
     grep -q '^keep|' "$OUT/rows-before-update.txt" || { echo "FAILED: the old version saved no Keep to carry across"; FAILED=1; break; }
     xcrun simctl install "$UDID" "$APP" || { echo "FAILED: installing the new build over the old one"; FAILED=1; break; }
@@ -209,11 +217,13 @@ for F in $FLOWS; do
     xcrun simctl terminate "$UDID" "$BUNDLE" >/dev/null 2>&1 || true
     sleep 2
     kt_rows > "$OUT/rows-after-update.txt" || { echo "FAILED: the new build's database could not be read"; FAILED=1; break; }
-    if diff "$OUT/rows-before-update.txt" "$OUT/rows-after-update.txt"; then
-      echo "Upgrade: every Keep and today's free-swipe count from $OLD_V unchanged in $NEW_V, and its bin deleted exactly its two Tosses (ok)"
+    BEFORE_DEL="$(deleted_of "$OUT/rows-before-update.txt")"; AFTER_DEL="$(deleted_of "$OUT/rows-after-update.txt")"
+    if diff <(grep -v '^deleted|' "$OUT/rows-before-update.txt") <(grep -v '^deleted|' "$OUT/rows-after-update.txt") &&
+      [ -n "$BEFORE_DEL" ] && [ "$AFTER_DEL" = "$((BEFORE_DEL + 2))" ]; then
+      echo "Upgrade: every Keep and today's free-swipe count from $OLD_V unchanged in $NEW_V, the deleted count went $BEFORE_DEL -> $AFTER_DEL, and its bin deleted exactly its two Tosses (ok)"
       UPGRADE_CHECKED=1
     else
-      echo "FAILED: Keeps or free-swipe counts changed across the update (diff above)"; FAILED=1; break
+      echo "FAILED: Keeps or free-swipe counts changed across the update (diff above), or the deleted count went $BEFORE_DEL -> $AFTER_DEL, not +2"; FAILED=1; break
     fi
   fi
 done
