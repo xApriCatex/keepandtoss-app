@@ -222,6 +222,9 @@ for F in $FLOWS; do
       [ -n "$BEFORE_DEL" ] && [ "$AFTER_DEL" = "$((BEFORE_DEL + 2))" ]; then
       echo "Upgrade: every Keep and today's free-swipe count from $OLD_V unchanged in $NEW_V, the deleted count went $BEFORE_DEL -> $AFTER_DEL, and its bin deleted exactly its two Tosses (ok)"
       UPGRADE_CHECKED=1
+      # The 5 given to the old version come off again (the app is closed), so later flows see the counts they expect.
+      sqlite3 "$(docs)/SQLite/keepandtoss.db" "UPDATE tally SET n = n - 5 WHERE name = 'deleted';" ||
+        { echo "FAILED: could not take the seeded deleted count back off"; FAILED=1; break; }
     else
       echo "FAILED: Keeps or free-swipe counts changed across the update (diff above), or the deleted count went $BEFORE_DEL -> $AFTER_DEL, not +2"; FAILED=1; break
     fi
