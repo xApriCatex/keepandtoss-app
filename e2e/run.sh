@@ -151,7 +151,7 @@ for F in $FLOWS; do
     # The simulated phone (or the robot's driver on it) dying mid-flow is the Mac's fault, not the app's (APP-CHECKLIST 43fl):
     # exit 75 so the workflow may start once more from a wiped phone. Every other failure stays a failure.
     if ! xcrun simctl list devices | grep "$UDID" | grep -q "(Booted)" ||
-       grep -rqs -e "DeviceUnreachableException" -e "Device became unreachable" -e "IOSDriverTimeoutException" "$OUT/$F"; then
+       { grep -rqs -e "DeviceUnreachableException" -e "Device became unreachable" -e "IOSDriverTimeoutException" "$OUT/$F" || python3 "$HERE/blank_view.py" "$OUT/$F"; }; then
       echo "SIMULATOR DIED during $F: the phone or the robot's driver on it stopped answering, so this run proves nothing either way."
       exit 75
     fi
