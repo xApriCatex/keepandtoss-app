@@ -185,7 +185,10 @@ export default function SetReview() {
     const skippedLeft = groups.length;
     const binned = history.reduce((t, h) => t + h.binned, 0);
     return (
-      <View style={[styles.center, { backgroundColor: c.bg, paddingBottom: insets.bottom + 24 }]}>
+      <ScrollView
+        contentInsetAdjustmentBehavior="automatic"
+        style={{ backgroundColor: c.bg }}
+        contentContainerStyle={[styles.center, { flex: 0, flexGrow: 1, paddingBottom: insets.bottom + 24 }]}>
         <SaveBanner />
         <DoneArt done={handled > 0} />
         <Text style={[styles.big, { color: c.text, marginTop: 20 }]} accessibilityRole="header">
@@ -205,7 +208,7 @@ export default function SetReview() {
           {history.length > 0 && <Button label="Undo last set" kind="secondary" onPress={undo} />}
           <Button label="Back to Smart Clear" kind="secondary" onPress={() => router.back()} />
         </View>
-      </View>
+      </ScrollView>
     );
   }
 
