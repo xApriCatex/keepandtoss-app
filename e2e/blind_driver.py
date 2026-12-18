@@ -5,7 +5,8 @@ something to be visible AND the logs prove the robot's driver, not the app, miss
   a. No app in sight: while it waited, the driver answered "No foreground app found" nearly every time, yet the screen
      tree saved as the wait ended holds the very thing it waited for (Keep & Toss run 50106321290, try 5: two minutes).
   b. Delete box unseen: the wait was for iOS's own Delete button, and the phone's log shows the app's delete request and
-     iOS opening its confirm box within 10 s of the tap before it (same run, try 4: 0.13 s after the touch).
+     iOS opening its confirm box within 10 s of the tap before it (same run, try 4: 0.13 s after the touch), and a
+     fresh read of the screen after the failure (still-on-screen.txt, saved by run.sh) still shows that box.
 Anything else, or a log that is missing or unreadable, exits 1, so a real failure stays a failure.
 Copied into an app's e2e folder by hand from App Pipeline/tools/e2e/blind_driver.py; keep the copies the same.
 """
@@ -16,6 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 STAMP = re.compile(r'^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+)([+-]\d{4})')
+BOX = re.compile(r'Allow .* to delete .*(photo|item|video).*', re.S)
 NO_APP = 'No foreground app found'
 ASKED = 'request: POST /viewHierarchy'
 MIN_LOOKS, SHARE, BOX_SECONDS = 20, 0.95, 10
@@ -92,7 +94,10 @@ def delete_box_unseen(folder, want, start, tapped):
             opened = t
     if sent is None or opened is None or opened - tapped > BOX_SECONDS:
         return None
-    return f'the app asked iOS to delete {sent - tapped:.1f} s after the tap step began and iOS opened its box at {opened - tapped:.1f} s'
+    raw = (folder / 'still-on-screen.txt').read_text(encoding='utf-8', errors='replace')
+    if '{' not in raw or not any(BOX.fullmatch(t) for t in texts(json.loads(raw[raw.index('{'):]))):
+        return None
+    return f'the app asked iOS to delete {sent - tapped:.1f} s after the tap step began and iOS opened its box at {opened - tapped:.1f} s; it is still on screen'
 
 
 def main(folder):

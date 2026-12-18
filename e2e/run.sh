@@ -60,6 +60,7 @@ xcrun simctl bootstatus "$UDID" -b | tail -2
 # The checks that judge the run are first tried on hand-made samples, some of which must fail (APP-CHECKLIST 43ad).
 python3 "$HERE/test_check_trash.py" || { echo "ROBOT RUN FAILED: check_trash.py misjudges its samples"; exit 1; }
 python3 "$HERE/test_blind_driver.py" || { echo "ROBOT RUN FAILED: blind_driver.py misjudges its samples"; exit 1; }
+python3 "$HERE/state_intact.py" --selftest || { echo "ROBOT RUN FAILED: state_intact.py misjudges its samples"; exit 1; }
 python3 "$HERE/check_same.py" --selftest || { echo "ROBOT RUN FAILED: check_same.py misjudges its samples"; exit 1; }
 python3 "$HERE/make_photos.py" "$OUT/photos" || exit 1
 xcrun simctl addmedia "$UDID" "$OUT"/photos/*.jpg || exit 1
@@ -132,7 +133,17 @@ for X in "$HERE"/flows/*.yaml; do
   case " $FLOWS " in *" $(basename "$X" .yaml) "*) ;; *) echo "FAILED: flow $(basename "$X") is not in the list in run.sh"; FAILED=1 ;; esac
 done
 TRASHED=2
+app_db() { echo "$(docs)/SQLite/keepandtoss.db"; }
+# "The Mac's fault" (exit 75, a fresh try on a wiped phone) throws this run's evidence away, so it is refused when an
+# earlier check already failed or the photos are not as this flow may leave them (APP-CHECKLIST 43gx).
+mac_fault() {
+  if [ "$EARLIER" -ne 0 ]; then echo "An earlier check had already FAILED, so this is not put down to the Mac."; echo "ROBOT RUN FAILED"; exit 1; fi
+  python3 "$HERE/state_intact.py" photos "$DB" "$OUT/state-$1.json" "$1" || { echo "ROBOT RUN FAILED"; exit 1; }
+  echo "SIMULATOR DIED during $1: the phone or the robot's driver on it stopped answering, so this run proves nothing either way."
+  exit 75
+}
 for F in $FLOWS; do
+  EARLIER=$FAILED
   FLOW="$HERE/flows/$F.yaml"
   if [ ! -f "$FLOW" ]; then echo "FAILED: flow $F.yaml is missing"; FAILED=1; continue; fi
   if [ "${SKIP_03:-0}" = 1 ] && [ "${F#03-}" != "$F" ]; then echo "==== $F ==== SKIPPED: it needs the scan that 02 could not finish"; continue; fi
@@ -142,26 +153,28 @@ for F in $FLOWS; do
   case "$F" in
     01b-*|03-*|04-*) python3 "$HERE/check_same.py" dump "$DB" "$OUT/before-$F.json" --query "$SAME_Q" || { FAILED=1; break; } ;;
   esac
+  python3 "$HERE/state_intact.py" dump "$DB" "$(app_db)" "$OUT/state-$F.json" || { echo "FAILED: no snapshot before $F"; FAILED=1; break; }
   for FTRY in 1 2; do
     maestro --device "$UDID" test "$FLOW" \
       --test-output-dir="$OUT/$F" --debug-output="$OUT/$F/debug" --flatten-debug-output \
       --format=JUNIT --output="$OUT/$F.xml" 2>&1 | tee "$OUT/$F.console"
     CODE=${PIPESTATUS[0]}  # the console is kept: a driver that never starts leaves its words only there
     [ $CODE -ne 0 ] && [ $FTRY = 1 ] || break
-    # The robot's own driver lost sight of the screen, proven by its log or the phone's (APP-CHECKLIST 43gx). The flow
-    # runs once more on the same phone, restarted, but only if it changed nothing: either it had only looked, or it is
-    # 01b stopped at iOS's question, with every photo still exactly as before it.
-    python3 "$HERE/blind_driver.py" "$OUT/$F" || break
+    # The robot's own driver lost sight of the screen, proven by the logs (APP-CHECKLIST 43gx). The flow runs once more
+    # on the same phone, restarted, only if it had just looked, or is 01b stopped at iOS's own question with that
+    # question still on screen; and only if every photo and every record of the app is exactly as before the flow.
+    # Anything else stays a real failure, with the phone left as it was for the report below.
+    if [ "$F" = 01b-delete ]; then maestro --device "$UDID" hierarchy > "$OUT/$F/still-on-screen.txt" 2>/dev/null || true; fi
+    WHY="$(python3 "$HERE/blind_driver.py" "$OUT/$F")" || break
+    echo "$WHY"
+    case "$F:$WHY" in
+      01b-delete:*"opened its box"*) ;;
+      *) python3 "$HERE/nothing_done.py" "$OUT/$F" || break ;;
+    esac
+    python3 "$HERE/state_intact.py" same "$DB" "$(app_db)" "$OUT/state-$F.json" "$F" || break
     xcrun simctl io "$UDID" screenshot "$OUT/$F-blind.png" >/dev/null 2>&1 || true
     xcrun simctl terminate "$UDID" "$BUNDLE" >/dev/null 2>&1 || true
     xcrun simctl shutdown "$UDID" >/dev/null 2>&1 || true
-    if [ "$F" = 01b-delete ]; then
-      python3 "$HERE/check_same.py" same "$DB" "$OUT/before-$F.json" --query "$SAME_Q" ||
-        { echo "FAILED: photos changed before anyone said yes to iOS's question"; echo "ROBOT RUN FAILED"; exit 1; }
-    elif ! python3 "$HERE/nothing_done.py" "$OUT/$F"; then
-      echo "SIMULATOR DIED during $F: the robot went blind part way, so this run proves nothing either way."
-      exit 75
-    fi
     echo "$F once more on the same phone, restarted: the robot was blind, and nothing had changed."
     mkdir -p "$OUT/blind-tries"
     mv "$OUT/$F" "$OUT/blind-tries/$F"; mv "$OUT/$F.console" "$OUT/blind-tries/$F.console"
@@ -175,8 +188,7 @@ for F in $FLOWS; do
     # exit 75 so the workflow may start once more from a wiped phone. Every other failure stays a failure.
     if ! xcrun simctl list devices | grep "$UDID" | grep -q "(Booted)" ||
        { grep -rqs -e "DeviceUnreachableException" -e "Device became unreachable" -e "IOSDriverTimeoutException" -e "iOS driver not ready in time" "$OUT/$F" "$OUT/$F.console" || python3 "$HERE/blank_view.py" "$OUT/$F"; }; then
-      echo "SIMULATOR DIED during $F: the phone or the robot's driver on it stopped answering, so this run proves nothing either way."
-      exit 75
+      mac_fault "$F"
     fi
     xcrun simctl io "$UDID" screenshot "$OUT/$F-at-failure.png" >/dev/null 2>&1 || true
     # Where the app's own code stood when the flow gave up (a stalled scan shows here as the line it waits on).
