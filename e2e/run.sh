@@ -59,6 +59,7 @@ xcrun simctl bootstatus "$UDID" -b | tail -2
 
 # The checks that judge the run are first tried on hand-made samples, some of which must fail (APP-CHECKLIST 43ad).
 python3 "$HERE/test_check_trash.py" || { echo "ROBOT RUN FAILED: check_trash.py misjudges its samples"; exit 1; }
+python3 "$HERE/test_blind_driver.py" || { echo "ROBOT RUN FAILED: blind_driver.py misjudges its samples"; exit 1; }
 python3 "$HERE/check_same.py" --selftest || { echo "ROBOT RUN FAILED: check_same.py misjudges its samples"; exit 1; }
 python3 "$HERE/make_photos.py" "$OUT/photos" || exit 1
 xcrun simctl addmedia "$UDID" "$OUT"/photos/*.jpg || exit 1
@@ -141,10 +142,32 @@ for F in $FLOWS; do
   case "$F" in
     01b-*|03-*|04-*) python3 "$HERE/check_same.py" dump "$DB" "$OUT/before-$F.json" --query "$SAME_Q" || { FAILED=1; break; } ;;
   esac
-  maestro --device "$UDID" test "$FLOW" \
-    --test-output-dir="$OUT/$F" --debug-output="$OUT/$F/debug" --flatten-debug-output \
-    --format=JUNIT --output="$OUT/$F.xml" 2>&1 | tee "$OUT/$F.console"
-  CODE=${PIPESTATUS[0]}  # the console is kept: a driver that never starts leaves its words only there
+  for FTRY in 1 2; do
+    maestro --device "$UDID" test "$FLOW" \
+      --test-output-dir="$OUT/$F" --debug-output="$OUT/$F/debug" --flatten-debug-output \
+      --format=JUNIT --output="$OUT/$F.xml" 2>&1 | tee "$OUT/$F.console"
+    CODE=${PIPESTATUS[0]}  # the console is kept: a driver that never starts leaves its words only there
+    [ $CODE -ne 0 ] && [ $FTRY = 1 ] || break
+    # The robot's own driver lost sight of the screen, proven by its log or the phone's (APP-CHECKLIST 43gx). The flow
+    # runs once more on the same phone, restarted, but only if it changed nothing: either it had only looked, or it is
+    # 01b stopped at iOS's question, with every photo still exactly as before it.
+    python3 "$HERE/blind_driver.py" "$OUT/$F" || break
+    xcrun simctl io "$UDID" screenshot "$OUT/$F-blind.png" >/dev/null 2>&1 || true
+    xcrun simctl terminate "$UDID" "$BUNDLE" >/dev/null 2>&1 || true
+    xcrun simctl shutdown "$UDID" >/dev/null 2>&1 || true
+    if [ "$F" = 01b-delete ]; then
+      python3 "$HERE/check_same.py" same "$DB" "$OUT/before-$F.json" --query "$SAME_Q" ||
+        { echo "FAILED: photos changed before anyone said yes to iOS's question"; echo "ROBOT RUN FAILED"; exit 1; }
+    elif ! python3 "$HERE/nothing_done.py" "$OUT/$F"; then
+      echo "SIMULATOR DIED during $F: the robot went blind part way, so this run proves nothing either way."
+      exit 75
+    fi
+    echo "$F once more on the same phone, restarted: the robot was blind, and nothing had changed."
+    mkdir -p "$OUT/blind-tries"
+    mv "$OUT/$F" "$OUT/blind-tries/$F"; mv "$OUT/$F.console" "$OUT/blind-tries/$F.console"
+    xcrun simctl boot "$UDID" 2>/dev/null || true
+    xcrun simctl bootstatus "$UDID" -b | tail -1
+  done
   if [ $CODE -ne 0 ]; then
     FAILED=1
     echo "FAILED: $F (exit $CODE)."
