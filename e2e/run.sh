@@ -171,7 +171,7 @@ for F in $FLOWS; do
       01b-delete:*"opened its box"*) ;;
       *) python3 "$HERE/nothing_done.py" "$OUT/$F" || break ;;
     esac
-    python3 "$HERE/state_intact.py" same "$DB" "$(app_db)" "$OUT/state-$F.json" "$F" || break
+    python3 "$HERE/state_intact.py" same "$DB" "$(app_db)" "$OUT/state-$F.json" "$F" || { echo "ROBOT RUN FAILED"; exit 1; }
     xcrun simctl io "$UDID" screenshot "$OUT/$F-blind.png" >/dev/null 2>&1 || true
     xcrun simctl terminate "$UDID" "$BUNDLE" >/dev/null 2>&1 || true
     xcrun simctl shutdown "$UDID" >/dev/null 2>&1 || true
@@ -180,6 +180,8 @@ for F in $FLOWS; do
     mv "$OUT/$F" "$OUT/blind-tries/$F"; mv "$OUT/$F.console" "$OUT/blind-tries/$F.console"
     xcrun simctl boot "$UDID" 2>/dev/null || true
     xcrun simctl bootstatus "$UDID" -b | tail -1
+    # Again after the restart: closing the app or the phone may not have changed anything either.
+    python3 "$HERE/state_intact.py" same "$DB" "$(app_db)" "$OUT/state-$F.json" "$F" || { echo "ROBOT RUN FAILED"; exit 1; }
   done
   if [ $CODE -ne 0 ]; then
     FAILED=1

@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 STAMP = re.compile(r'^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+)([+-]\d{4})')
-BOX = re.compile(r'Allow .* to delete .*(photo|item|video).*', re.S)
+BOX = r'Allow .* to delete {} (photo|item|video)s?\?'
 NO_APP = 'No foreground app found'
 ASKED = 'request: POST /viewHierarchy'
 MIN_LOOKS, SHARE, BOX_SECONDS = 20, 0.95, 10
@@ -51,7 +51,9 @@ def failed_wait(folder):
     if not want:
         return None
     start = c['metadata']['timestamp'] / 1000
-    return want, start, start + c['metadata']['duration'] / 1000, before['metadata']['timestamp'] / 1000
+    # How many the button before it said it would delete ("Delete 2.*"): iOS must have been asked for just that many.
+    many = re.search(r'\d+', ((before['command'].get('tapOnElement') or {}).get('selector') or {}).get('textRegex') or '')
+    return want, start, start + c['metadata']['duration'] / 1000, before['metadata']['timestamp'] / 1000, many and many[0]
 
 
 def lines(folder, pattern):
@@ -78,8 +80,8 @@ def no_app_in_sight(folder, want, start, end):
     return f'the driver found no foreground app in {none} of {asked} looks, with "{want}" on screen when the wait ended'
 
 
-def delete_box_unseen(folder, want, start, tapped):
-    if want != 'Delete':
+def delete_box_unseen(folder, want, start, tapped, many):
+    if want != 'Delete' or not many:
         return None
     sent = opened = None
     for line in lines(folder, 'device-simulator.log'):
@@ -88,14 +90,14 @@ def delete_box_unseen(folder, want, start, tapped):
         t = when(line)
         if t is None or not tapped <= t <= start + BOX_SECONDS:
             continue
-        if sent is None and 'Request sent' in line and 'deletes: [Asset:' in line:
+        if sent is None and 'Request sent' in line and f'deletes: [Asset: {many}]' in line:
             sent = t
         elif sent is not None and opened is None and 'Activating scene' in line and 'DestructiveChangeConfirmation' in line:
             opened = t
     if sent is None or opened is None or opened - tapped > BOX_SECONDS:
         return None
     raw = (folder / 'still-on-screen.txt').read_text(encoding='utf-8', errors='replace')
-    if '{' not in raw or not any(BOX.fullmatch(t) for t in texts(json.loads(raw[raw.index('{'):]))):
+    if '{' not in raw or not any(re.fullmatch(BOX.format(many), t, re.S) for t in texts(json.loads(raw[raw.index('{'):]))):
         return None
     return f'the app asked iOS to delete {sent - tapped:.1f} s after the tap step began and iOS opened its box at {opened - tapped:.1f} s; it is still on screen'
 
@@ -105,8 +107,8 @@ def main(folder):
         got = failed_wait(folder)
         if not got:
             return 1
-        want, start, end, tapped = got
-        why = no_app_in_sight(folder, want, start, end) or delete_box_unseen(folder, want, start, tapped)
+        want, start, end, tapped, many = got
+        why = no_app_in_sight(folder, want, start, end) or delete_box_unseen(folder, want, start, tapped, many)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, re.error):
         return 1
     if not why:

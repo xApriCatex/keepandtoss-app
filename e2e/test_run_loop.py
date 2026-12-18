@@ -40,6 +40,7 @@ out.mkdir(parents=True, exist_ok=True)
 blind = lambda: t.sample(r'Smart Clear\..*', 50, 50, t.HOME)
 if flow.startswith('01b'):
     if case == 'box' and n == 1: fail(t.sample('Delete', 0, 50, ['Bin'], box=2), 1)
+    if case == 'asked-one' and n == 1: fail(t.sample('Delete', 0, 50, ['Keep & Toss', 'Bin'], box=2, asked=1), 1)
     if case == 'says-deleted' and n == 1: fail(t.sample('2 photos moved.*', 50, 50, ['Keep & Toss', 'Bin', '2 photos moved x']), 1)
     trash('02', '03')
 if flow.startswith('02'):
@@ -49,6 +50,10 @@ if flow.startswith('02'):
     if case == 'flag02' and n == 1: photos("update ZASSET set ZFAVORITE=1 where ZUUID='kt-01.jpg'"); fail(blind())
     if case == 'lostkeep02' and n == 1:
         c = sqlite3.connect(W / 'data/Documents/SQLite/keepandtoss.db'); c.execute('delete from decision'); c.commit(); c.close(); fail(blind())
+    if case == 'lostkeepdead02' and n == 1:
+        c = sqlite3.connect(W / 'data/Documents/SQLite/keepandtoss.db'); c.execute('delete from decision'); c.commit(); c.close()
+        out.mkdir(exist_ok=True); (out / 'x.log').write_text('DeviceUnreachableException'); fail(blind())
+    if case == 'shutdown02' and n == 1: fail(blind())
     if case == 'dead02': (out / 'x.log').write_text('DeviceUnreachableException'); sys.exit(1)
 if flow.startswith('03'):
     if case == 'wrong03': trash('04'); fail(blind(), 1)
@@ -58,9 +63,11 @@ if flow.startswith('03'):
 if flow.startswith('04') and case == 'flag03dead04': (out / 'x.log').write_text('DeviceUnreachableException'); sys.exit(1)
 '''
 XCRUN = '''#!/bin/bash
-case "$*" in *"list devices"*) echo "x ($UDID) (Booted)";; *get_app_container*) echo "$W/data";; esac
+case "$*" in *"list devices"*) echo "x ($UDID) (Booted)";; *get_app_container*) echo "$W/data";;
+  *shutdown*) [ "$CASE" != shutdown02 ] || python3 -c "import sqlite3,os; c=sqlite3.connect(os.environ['W']+'/data/Documents/SQLite/keepandtoss.db'); c.execute('delete from decision'); c.commit()";; esac
 '''
-CASES = {'clean': (0, {}), 'box': (0, {'01b-delete': 2}), 'says-deleted': (1, {'01b-delete': 1}),
+CASES = {'clean': (0, {}), 'box': (0, {'01b-delete': 2}), 'says-deleted': (1, {'01b-delete': 1}), 'asked-one': (1, {'01b-delete': 1}),
+         'lostkeepdead02': (1, {'02-smart-clear': 1}), 'shutdown02': (1, {'02-smart-clear': 1}),
          'blind02': (0, {'02-smart-clear': 2}), 'blind02twice': (1, {'02-smart-clear': 2}), 'real02': (1, {'02-smart-clear': 1}),
          'flag02': (1, {'02-smart-clear': 1}), 'lostkeep02': (1, {'02-smart-clear': 1}), 'dead02': (75, {'02-smart-clear': 1}),
          'wrong03': (1, {'03-similar-and-delete': 1}), 'wrongdead03': (1, {'03-similar-and-delete': 1}),
