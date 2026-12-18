@@ -16,6 +16,7 @@ import { left as quotaLeft, shortfall } from '@/lib/quota';
 import { commitSet, dayDate, DELETING_MESSAGE, getState, unmarkMany, useStore, type SetCommit } from '@/lib/store';
 import { isUnlimited, useUnlock } from '@/lib/unlock';
 import { Button } from '@/ui/Button';
+import { DoneArt } from '@/ui/DoneArt';
 import { Icon } from '@/ui/Icon';
 import { LookPhoto } from '@/ui/LookPhoto';
 import { SaveBanner } from '@/ui/SaveBanner';
@@ -186,7 +187,8 @@ export default function SetReview() {
     return (
       <View style={[styles.center, { backgroundColor: c.bg, paddingBottom: insets.bottom + 24 }]}>
         <SaveBanner />
-        <Text style={[styles.big, { color: c.text }]} accessibilityRole="header">
+        <DoneArt done={handled > 0} />
+        <Text style={[styles.big, { color: c.text, marginTop: 20 }]} accessibilityRole="header">
           {handled ? `${info.title}: all done` : `No ${info.title.toLowerCase()} left`}
         </Text>
         <Text style={[styles.body, { color: c.muted }]}>

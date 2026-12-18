@@ -36,6 +36,7 @@ import {
 import { setLast } from "@/lib/viewPref";
 import { isUnlimited, useUnlock } from "@/lib/unlock";
 import { Button } from "@/ui/Button";
+import { DoneArt } from "@/ui/DoneArt";
 import { Icon } from "@/ui/Icon";
 import { SaveBanner } from "@/ui/SaveBanner";
 import { SwipeCard, type CardHandle, type Decision } from "@/ui/SwipeCard";
@@ -560,9 +561,9 @@ function Finished({
       style={styles.panelScroll}
       contentContainerStyle={[styles.panel, { backgroundColor: c.card }]}
     >
-      <Icon name="checkmark" size={40} color={c.keep} />
+      <DoneArt />
       <Text
-        style={[styles.big, { color: c.text, marginTop: 12 }]}
+        style={[styles.big, { color: c.text, marginTop: 16 }]}
         accessibilityRole="header"
       >
         All sorted

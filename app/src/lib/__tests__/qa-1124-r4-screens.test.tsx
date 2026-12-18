@@ -112,6 +112,7 @@ jest.mock('@/lib/smartclear/results', () => ({
 }));
 
 jest.mock('@/ui/Icon', () => ({ Icon: () => null }));
+jest.mock('@/ui/DoneArt', () => ({ DoneArt: () => null }));
 jest.mock('@/ui/Thumb', () => ({ Thumb: () => null, useShown: () => [undefined, () => {}] }));
 jest.mock('@/ui/LookPhoto', () => ({ LookPhoto: () => null }));
 jest.mock('@/ui/Welcome', () => ({ Welcome: () => null }));

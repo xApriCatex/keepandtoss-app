@@ -2,7 +2,7 @@
 // (iOS asks first).
 import { useRouter } from 'expo-router';
 import { useEffect, useId, useMemo, useState } from 'react';
-import { Alert, FlatList, Modal, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { Alert, FlatList, Modal, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { countOf, deletedLabel, formatDate, formatDuration, type Item } from '@/lib/sessions';
@@ -10,6 +10,7 @@ import { askIfDue, noteEmptied } from '@/lib/review';
 import { DELETING_MESSAGE, emptyBin, getState, rescue, tossAgain, UNSAVED_MESSAGE, useStore } from '@/lib/store';
 import { Button } from '@/ui/Button';
 import { useAnnounce } from '@/ui/announce';
+import { DoneArt } from '@/ui/DoneArt';
 import { LookPhoto } from '@/ui/LookPhoto';
 import { SaveBanner } from '@/ui/SaveBanner';
 import { Thumb, useShown } from '@/ui/Thumb';
@@ -63,8 +64,12 @@ export default function Bin() {
 
   if (!ids.length) {
     return (
-      <View style={[styles.center, { backgroundColor: c.bg }]}>
-        <Text style={[styles.big, { color: c.text }]} accessibilityRole="header">
+      <ScrollView
+        contentInsetAdjustmentBehavior="automatic"
+        style={{ backgroundColor: c.bg }}
+        contentContainerStyle={[styles.center, { paddingBottom: insets.bottom + 24 }]}>
+        <DoneArt done={!!done} />
+        <Text style={[styles.big, { color: c.text, marginTop: 20 }]} accessibilityRole="header">
           {done ? `${done} moved to Recently Deleted` : 'The bin is empty'}
         </Text>
         <Text style={[styles.body, { color: c.muted }]}>
@@ -75,11 +80,11 @@ export default function Bin() {
         <SaveBanner style={{ marginTop: 16, alignSelf: 'stretch' }} />
         <Button
           label="Done"
-          kind="secondary"
+          kind={done ? 'primary' : 'secondary'}
           onPress={() => router.back()}
-          style={{ marginTop: 24, alignSelf: 'stretch' }}
+          style={{ marginTop: 28, alignSelf: 'stretch' }}
         />
-      </View>
+      </ScrollView>
     );
   }
 
@@ -250,7 +255,7 @@ function Look({ item, onKeep, onClose }: { item?: Item; onKeep: () => void; onCl
 }
 
 const styles = StyleSheet.create({
-  center: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24 },
+  center: { flexGrow: 1, alignItems: 'center', justifyContent: 'center', padding: 24 },
   big: { fontSize: 24, lineHeight: 30, fontWeight: '700', textAlign: 'center' },
   body: { fontSize: 16, lineHeight: 22, textAlign: 'center', marginTop: 8 },
   note: { fontSize: 15, lineHeight: 21, paddingHorizontal: 16, paddingTop: 4, paddingBottom: 12 },
