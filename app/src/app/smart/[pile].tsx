@@ -2,7 +2,7 @@
 // tap a photo to change it, press and hold to see it big. One button decides the whole set; Undo takes it back.
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { AccessibilityInfo, Alert, FlatList, Modal, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { AccessibilityInfo, Alert, FlatList, Modal, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { formatDate, formatDuration, photos } from '@/lib/sessions';
@@ -188,7 +188,7 @@ export default function SetReview() {
       <ScrollView
         contentInsetAdjustmentBehavior="automatic"
         style={{ backgroundColor: c.bg }}
-        contentContainerStyle={[styles.center, { flex: 0, flexGrow: 1, paddingBottom: insets.bottom + 24 }]}>
+        contentContainerStyle={[styles.finish, { paddingBottom: insets.bottom + 24 }]}>
         <SaveBanner />
         <DoneArt done={handled > 0} />
         <Text style={[styles.big, { color: c.text, marginTop: 20 }]} accessibilityRole="header">
@@ -426,6 +426,7 @@ function Center({ title, body, onBack }: { title: string; body: string; onBack: 
 }
 
 const styles = StyleSheet.create({
+  finish: { flexGrow: 1, alignItems: 'center', justifyContent: 'center', padding: 24 },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24 },
   big: { fontSize: 24, lineHeight: 30, fontWeight: '700', textAlign: 'center' },
   body: { fontSize: 16, lineHeight: 22, textAlign: 'center', marginTop: 8 },
